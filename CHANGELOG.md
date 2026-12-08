@@ -2,6 +2,17 @@
 
 语义化版本；每条对应 `package.json` 里的 `version`。
 
+## 0.4.0 — 2026-12-08
+
+bot 不再只能是 DSH 会话，也可以把任务/对话交给电脑上装着的编程 agent（ACP 协议）。
+
+- **外部 agent 接入（v47/v48）**：新增 `runtime: {kind:'acp', agentId|command}`；任务派发和私聊会自动改走 ACP 客户端，按 ACP v1（JSON-RPC over stdio）与 Claude Code、Codex、Gemini、Antigravity、Cursor、Copilot、OpenCode、Qwen、Kimi、Kiro、Droid、Junie 等 20 个 agent 对接。
+- **自动发现**：`GET /agents` 扫描 PATH / npm 全局 / `npx` 适配器，给出「可用 / 已安装但没 ACP 子命令 / 没装」和启动命令；UI 侧栏可直接扫描并选择。
+- **看板工具走 MCP**：派发任务时临时起一个 stdio MCP server（`board_task_get/comment/complete/block`、`board_inbox`），用一次性 token 回调本地 bridge，外部 agent 交回结果后自动收口到任务（`in_review` / `blocked`）。
+- **执行记录**：每轮输出、工具调用、权限结果都落盘到 `<storageDir>/acp-runs/`，UI 里可以查看历史记录；支持停止运行。
+- **权限与超时**：自动放行 ACP 的 allow 选项（`approval:'never'` 时直接拒绝）；聊天 20 分钟空闲回收，任务 30 分钟超时。
+- **兼容**：`runtime` 缺省仍是 DSH 会话，老 bot 行为不变；`assignee_bot_id` 与 `assignee` 两种写法都接受。
+
 ## 0.3.0 — 2026-11-28
 
 主控 bot 的上下文注入与任务收尾通知成形。

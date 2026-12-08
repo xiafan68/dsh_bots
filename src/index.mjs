@@ -4,6 +4,7 @@ import { BotsStore } from './store.mjs'
 import { createService } from './service.mjs'
 import { createApi } from './bff.mjs'
 import { registerTools } from './tools.mjs'
+import { createAcpRuntime } from './acp/runtime.mjs'
 
 export const name = '@dsh-external/dsh-bots'
 export const inject = []
@@ -51,11 +52,19 @@ export function apply(ctx, config = {}) {
   const service = createService({ ctx, store, log })
   const api = createApi({ ctx, store, service, log })
 
+  // External coding agents (Claude Code, Codex, Gemini CLI, Antigravity, …) run
+  // as ACP child processes; the runtime also hosts the loopback board bridge
+  // their MCP server talks to.
+  const acp = createAcpRuntime({ store, service, log, storageDir })
+  service.setAcpRuntime(acp)
+  void acp.start().catch((error) => log('dsh-bots: acp bridge failed', error))
+
   let disposeTools = () => {}
 
   ctx.effect(() => () => {
     disposeTools()
     service.dispose()
+    void acp.dispose().catch((error) => log('dsh-bots: acp dispose failed', error))
   }, 'dsh-bots: cleanup')
 
   ctx.on('agent/created', (payload) => {

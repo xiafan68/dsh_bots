@@ -10,6 +10,10 @@ out/
 .DS_Store
 Thumbs.db
 
+# keep-awake 运行时状态
+keep-awake/.state/
+keep-awake/logs/
+
 # Blender 备份
 *.blend1
 
@@ -17,3 +21,6 @@ Thumbs.db
 docs/T-0024-*.md
 # transient commit messages / scratch
 tmp-*.txt
+
+# 隔离测试用的 DSH home（e2e 用的假 agent 环境）
+.testhome/

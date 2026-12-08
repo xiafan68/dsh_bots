@@ -1,8 +1,8 @@
 {
   "name": "@dsh-external/dsh-bots",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "Bots and a shared human/agent task board for DSH: create bots with their own persona and skills, give them private chats, assign tasks on a kanban board and let an orchestrator bot dispatch and report. Bot 与任务看板：给 bot 配人格与技能，私聊派活，主控 bot 分派与汇报。",
+  "description": "Bots and a shared human/agent task board for DSH: create bots with their own persona and skills, give them private chats, assign tasks on a kanban board and let an orchestrator bot dispatch and report. Bots can also drive locally installed coding agents (Claude Code / Codex / Gemini CLI / Antigravity …) over ACP. Bot 与任务看板：给 bot 配人格与技能，私聊派活，主控 bot 分派与汇报；支持把活交给本机 ACP 编程 agent。",
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -12,6 +12,10 @@
     "kanban",
     "taskboard",
     "orchestrator",
+    "acp",
+    "agent-client-protocol",
+    "claude-code",
+    "codex",
     "机器人",
     "任务看板"
   ],
@@ -52,7 +56,7 @@
     }
   },
   "scripts": {
-    "test": "node tests/chat-flow.test.mjs && node tests/store.test.mjs && node tests/roster.test.mjs && node tests/notify.test.mjs",
+    "test": "node tests/chat-flow.test.mjs && node tests/store.test.mjs && node tests/roster.test.mjs && node tests/notify.test.mjs && node tests/acp.test.mjs",
     "test:api": "node tests/e2e-chat-api.mjs",
     "test:ui": "node tests/e2e-ui-chat.mjs",
     "test:matrix": "node tests/e2e-chat-matrix.mjs"

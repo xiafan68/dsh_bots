@@ -154,6 +154,7 @@ export class BotsStore {
         isOrchestrator: Boolean(input.isOrchestrator),
         workspaceId: input.workspaceId || null,
         sessionId: input.sessionId || null,
+        runtime: normalizeRuntime(input.runtime),
         archived: false,
         createdAt: now,
         updatedAt: now,
@@ -177,6 +178,7 @@ export class BotsStore {
         if (patch[key] !== undefined) bot[key] = patch[key]
       }
       if (patch.skills !== undefined) bot.skills = Array.isArray(patch.skills) ? patch.skills.map(String) : []
+      if (patch.runtime !== undefined) bot.runtime = normalizeRuntime(patch.runtime)
       if (patch.isOrchestrator !== undefined) bot.isOrchestrator = Boolean(patch.isOrchestrator)
       if (patch.archived !== undefined) bot.archived = Boolean(patch.archived)
       bot.updatedAt = Date.now()
@@ -229,6 +231,7 @@ export class BotsStore {
         workspaceId: input.workspaceId || null,
         sessionId: input.sessionId || null,
         activeRoundId: null,
+        acpRunId: null,
         result: null,
         comments: [],
         createdAt: now,
@@ -243,7 +246,7 @@ export class BotsStore {
     return this.write((db) => {
       const task = db.tasks.find((item) => item.id === id)
       if (!task) return null
-      for (const key of ['title', 'brief', 'workspaceId', 'sessionId', 'result']) {
+      for (const key of ['title', 'brief', 'workspaceId', 'sessionId', 'result', 'acpRunId']) {
         if (patch[key] !== undefined) task[key] = patch[key]
       }
       if (patch.status !== undefined) {
@@ -424,4 +427,20 @@ export function normalizeAssignee(value) {
 }
 
 export const STATUSES = TASK_STATUSES
+
+// A bot either runs as a DSH session (runtime === null) or hands its work to a
+// locally installed coding agent over ACP. The stored shape is deliberately
+// small: which registry agent to use, or a verbatim command for anything the
+// registry does not know about.
+export function normalizeRuntime(value) {
+  if (!value || typeof value !== 'object' || value.kind !== 'acp') return null
+  const runtime = { kind: 'acp', agentId: null, command: null, args: [], label: '', approval: 'auto' }
+  if (typeof value.agentId === 'string' && value.agentId.trim()) runtime.agentId = value.agentId.trim()
+  if (typeof value.command === 'string' && value.command.trim()) runtime.command = value.command.trim()
+  if (Array.isArray(value.args)) runtime.args = value.args.map(String).filter(Boolean)
+  if (!runtime.agentId && !runtime.command) return null
+  if (typeof value.label === 'string' && value.label.trim()) runtime.label = value.label.trim().slice(0, 80)
+  if (value.approval === 'never' || value.approval === 'auto') runtime.approval = value.approval
+  return runtime
+}
 export const PRIORITY_LIST = PRIORITIES

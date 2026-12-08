@@ -50,6 +50,14 @@ function sessionIdOfAgent(agent) {
 
 export function createService({ ctx, store, log }) {
   const ns = { agents: null, llm: null }
+  // Set by index.mjs once the ACP runtime (external coding agents) is up.
+  let acpRuntime = null
+  function setAcpRuntime(runtime) {
+    acpRuntime = runtime
+  }
+  function isAcpBot(bot) {
+    return Boolean(bot && bot.runtime && bot.runtime.kind === 'acp')
+  }
   const traces = []
   function trace(line) {
     traces.push(line)
@@ -496,6 +504,13 @@ export function createService({ ctx, store, log }) {
       }
     }
     trace('attach ' + sessionId + ' -> ' + bot.id + ' (' + (bot.isOrchestrator ? 'orchestrator' : 'worker') + ')')
+    // An external-agent bot has no DSH session to shape: nobody should apply a
+    // persona or a tool deny-list to a conversation that only exists to keep an
+    // old binding around after the runtime was switched.
+    if (isAcpBot(bot)) {
+      trace('attach ' + sessionId + ' skipped: bot runs on an external ACP agent')
+      return
+    }
     grantFullAccess(agent)
     const text = botPrompt(bot)
     const disposePersona = applyPersona(agent, text)
@@ -705,6 +720,16 @@ export function createService({ ctx, store, log }) {
   async function openBotChat(botId, options = {}) {
     const bot = await store.getBot(botId)
     if (!bot) throw new Error('bot not found')
+    if (isAcpBot(bot)) {
+      if (!acpRuntime) throw new Error('外部 agent 运行时还没就绪')
+      if (options.peek) return { sessionId: `acp:${bot.id}`, kind: 'acp', created: false, peek: true }
+      if (options.reset) {
+        acpRuntime.resetChat(bot.id)
+        trace('reset acp chat for ' + bot.id)
+      }
+      const opened = await acpRuntime.openChat(bot.id)
+      return { sessionId: opened.sessionId, kind: 'acp', botId: bot.id, agent: opened.agent, cwd: opened.cwd, created: false }
+    }
     // A bot owns exactly one private conversation: once it exists, every open
     // reuses it. The Web client only creates one when there is nothing to reuse.
     if (options.peek) {
@@ -801,6 +826,15 @@ export function createService({ ctx, store, log }) {
   }
 
   async function deliver(sessionId, text) {
+    if (typeof sessionId === 'string' && sessionId.startsWith('acp:')) {
+      if (!acpRuntime) throw new Error('外部 agent 运行时还没就绪')
+      const botId = sessionId.slice(4)
+      const bot = await store.getBot(botId)
+      if (!bot || !isAcpBot(bot)) throw new Error(`会话 ${sessionId} 没有对应的外部 agent bot`)
+      await acpRuntime.sendChat(botId, text)
+      trace('delivered to acp chat ' + botId)
+      return 'acp'
+    }
     const controller = ctx.get('sessionController', false)
     if (controller && typeof controller.prompt === 'function') {
       try {
@@ -934,6 +968,7 @@ export function createService({ ctx, store, log }) {
     if (task.status === 'done' || task.status === 'canceled') return { ok: false, error: `任务 ${task.id} 已结束（${task.status}）` }
     const bot = task.assignee && task.assignee.kind === 'bot' ? await store.getBot(task.assignee.id) : null
     if (!bot) return { ok: false, error: `任务 ${task.id} 还没有指派给具体 bot；先 task_assign 再新开会话` }
+    if (isAcpBot(bot)) return { ok: false, error: `${bot.name} 是外部 agent（ACP），没有 DSH 会话可换；直接 task_dispatch 重新执行即可` }
     if (task.activeRoundId) {
       // The abandoned conversation must not keep editing the wrong directory while
       // its replacement starts.
@@ -957,6 +992,11 @@ export function createService({ ctx, store, log }) {
   async function openTaskSession(taskId) {
     const task = await store.getTask(taskId)
     if (!task) return { ok: false, error: `任务 ${taskId} 不存在` }
+    const assignee = task.assignee && task.assignee.kind === 'bot' ? await store.getBot(task.assignee.id) : null
+    if (isAcpBot(assignee)) {
+      if (!task.acpRunId) return { ok: false, error: `任务 ${task.id} 由外部 agent 执行，还没有执行记录；先派发一次` }
+      return { ok: true, kind: 'acp', taskId: task.id, runId: task.acpRunId }
+    }
     if (!task.sessionId) return { ok: false, error: `任务 ${task.id} 还没有执行会话；先派发，或用「新开会话」建一个` }
     const agent = await liveAgent(task.sessionId)
     if (!agent) {
@@ -1065,6 +1105,11 @@ export function createService({ ctx, store, log }) {
     }
     if (bot.archived) return { ok: false, error: `bot ${bot.name} 已归档` }
 
+    // External coding agents (Claude Code / Codex / Gemini CLI / Antigravity …)
+    // run over ACP in the task's workspace instead of a DSH session. They get
+    // the same round lifecycle, only the executor is a child process.
+    if (isAcpBot(bot)) return dispatchAcpTask(task, bot)
+
     const { sessionId } = await ensureTaskAgent(task, bot)
     // The agent is created before the session->bot binding exists, so its first
     // attach saw "no bot binding". Re-apply persona, tool set and skill guard now
@@ -1080,6 +1125,30 @@ export function createService({ ctx, store, log }) {
 
     void watchRound(task.id, round.id, sessionId, bot)
     return { ok: true, taskId: task.id, sessionId, roundId: round.id, botId: bot.id }
+  }
+
+  // Hand the task to a local coding agent through ACP. The runtime owns the
+  // child process and calls finishRound back when the agent's turn ends, so the
+  // board behaves exactly as it does for a DSH worker session.
+  async function dispatchAcpTask(task, bot) {
+    if (!acpRuntime) return { ok: false, error: '外部 agent 运行时不可用（插件未初始化完成）' }
+    const launch = await acpRuntime.resolveLaunch(bot)
+    if (!launch) {
+      return {
+        ok: false,
+        error: `bot ${bot.name} 配置的外部 agent 不可用：${bot.runtime.agentId || bot.runtime.command}（可能没安装，或命令不在 PATH 里）`,
+      }
+    }
+    const round = await store.startRound({ taskId: task.id, botId: bot.id, sessionId: null })
+    const started = await acpRuntime.startTaskRun({ task, bot, roundId: round.id })
+    if (!started.ok) {
+      await finishRound(task.id, { status: 'failed', note: started.error }).catch((error) =>
+        log('dsh-bots: acp dispatch failure notice failed', error),
+      )
+      return started
+    }
+    trace(`dispatched ${task.id} to acp ${bot.id} (${launch.label}) run=${started.run.id}`)
+    return { ok: true, taskId: task.id, runId: started.run.id, roundId: round.id, botId: bot.id, runtime: 'acp' }
   }
 
   async function orchestratorSession() {
@@ -1148,6 +1217,19 @@ export function createService({ ctx, store, log }) {
     const task = await store.getTask(taskId)
     if (!task) return { ok: false, error: `任务 ${taskId} 不存在` }
     if (!task.activeRoundId) return { ok: false, error: `任务 ${task.id} 当前没有进行中的轮次` }
+    const assignee = task.assignee && task.assignee.kind === 'bot' ? await store.getBot(task.assignee.id) : null
+    if (isAcpBot(assignee)) {
+      const roundId = task.activeRoundId
+      if (!acpRuntime) return { ok: false, error: '外部 agent 运行时不可用' }
+      if (task.acpRunId) {
+        const result = await acpRuntime.cancelRun(task.acpRunId).catch((error) => ({ ok: false, error: String(error.message || error) }))
+        if (!result.ok) await finishRound(task.id, { status: 'failed', note: reason, silent })
+      } else {
+        await finishRound(task.id, { status: 'failed', note: reason, silent })
+      }
+      trace(`stopped acp round ${roundId} on ${task.id}`)
+      return { ok: true, taskId: task.id, roundId }
+    }
     const roundId = task.activeRoundId
     if (task.sessionId) {
       const agent = await liveAgent(task.sessionId)
@@ -1170,7 +1252,8 @@ export function createService({ ctx, store, log }) {
       store.listBindings(),
       listWorkspaces(),
     ])
-    return { bots, tasks, bindings, workspaces }
+    const acp = acpRuntime ? { ...acpRuntime.state(), scan: acpRuntime.cachedScan() } : null
+    return { bots, tasks, bindings, workspaces, acp }
   }
 
   async function dispose() {
@@ -1201,6 +1284,9 @@ export function createService({ ctx, store, log }) {
     attach,
     detach,
     dispose,
+    setAcpRuntime,
+    isAcpBot,
+    acp: () => acpRuntime,
     roleOfSession,
     agentCwdOf,
     workspaceIdForCwd,

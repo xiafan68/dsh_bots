@@ -2,7 +2,7 @@ import { STATUSES, PRIORITY_LIST } from './store.mjs'
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v46-round-notices'
+export const BUILD = 'v48-acp-agents'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)
@@ -56,6 +56,17 @@ function asBool(value, fallback = false) {
   return typeof value === 'boolean' ? value : fallback
 }
 
+// 客户端可能用 assignee / assigneeBotId / assignee_bot_id 三种写法，统一归一。
+function assigneeOf(body) {
+  if (!body) return null
+  if (body.assignee && typeof body.assignee === 'object') return body.assignee
+  const botId = body.assigneeBotId || body.assignee_bot_id
+  if (typeof botId === 'string' && botId.trim()) return { kind: 'bot', id: botId.trim() }
+  if (body.assignee === null) return null
+  if (body.assignee === 'human' || body.assignee === 'me') return { kind: 'human', id: 'me' }
+  return undefined
+}
+
 export function createApi({ ctx, store, service, log }) {
   async function handle(req, res) {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
@@ -71,6 +82,14 @@ export function createApi({ ctx, store, service, log }) {
         return sendJson(res, 200, { ...state, inbox, build: BUILD, statuses: STATUSES, priorities: PRIORITY_LIST, trace: typeof service.debug === 'function' ? service.debug() : [] })
       }
 
+      if (path === '/agents' && method === 'GET') {
+        const acp = typeof service.acp === 'function' ? service.acp() : null
+        if (!acp) return sendJson(res, 200, { ok: false, error: '外部 agent 运行时不可用', agents: [] })
+        const refresh = url.searchParams.get('refresh') === '1'
+        const data = await acp.scan({ refresh })
+        return sendJson(res, 200, data)
+      }
+
       if (path === '/bots' && method === 'POST') {
         const body = await readBody(req)
         const bot = await store.createBot({
@@ -80,6 +99,7 @@ export function createApi({ ctx, store, service, log }) {
           skills: Array.isArray(body.skills) ? body.skills : asString(body.skills).split(',').map((item) => item.trim()).filter(Boolean),
           isOrchestrator: asBool(body.isOrchestrator),
           workspaceId: body.workspaceId ? String(body.workspaceId) : null,
+          runtime: body.runtime || null,
         })
         return sendJson(res, 200, { bot })
       }
@@ -109,13 +129,71 @@ export function createApi({ ctx, store, service, log }) {
         return sendJson(res, 200, result)
       }
 
+      // External agent (ACP) chat: the browser polls the run for streaming text.
+      const acpChatMatch = path.match(/^\/bots\/([^/]+)\/acp\/send$/)
+      if (acpChatMatch && method === 'POST') {
+        const acp = typeof service.acp === 'function' ? service.acp() : null
+        if (!acp) return sendJson(res, 409, { error: '外部 agent 运行时不可用' })
+        const body = await readBody(req)
+        const botId = acpChatMatch[1]
+        const bot = await store.getBot(botId)
+        if (!bot) return sendJson(res, 404, { error: 'bot not found' })
+        if (!bot.runtime || bot.runtime.kind !== 'acp') return sendJson(res, 409, { error: `${bot.name} 不是外部 agent bot` })
+        try {
+          const run = await acp.sendChat(botId, asString(body.text))
+          return sendJson(res, 200, { ok: true, run })
+        } catch (error) {
+          return sendJson(res, 500, { error: error && error.message ? error.message : String(error) })
+        }
+      }
+      const acpResetMatch = path.match(/^\/bots\/([^/]+)\/acp\/reset$/)
+      if (acpResetMatch && method === 'POST') {
+        const acp = typeof service.acp === 'function' ? service.acp() : null
+        if (!acp) return sendJson(res, 409, { error: '外部 agent 运行时不可用' })
+        await acp.resetChat(acpResetMatch[1])
+        return sendJson(res, 200, { ok: true })
+      }
+      const botRunsMatch = path.match(/^\/bots\/([^/]+)\/runs$/)
+      if (botRunsMatch && method === 'GET') {
+        const acp = typeof service.acp === 'function' ? service.acp() : null
+        if (!acp) return sendJson(res, 200, { runs: [] })
+        const runs = await acp.listRunsForBot(botRunsMatch[1], Number(url.searchParams.get('limit') || 20))
+        return sendJson(res, 200, { runs })
+      }
+      const runMatch = path.match(/^\/runs\/([^/]+)$/)
+      if (runMatch && method === 'GET') {
+        const acp = typeof service.acp === 'function' ? service.acp() : null
+        if (!acp) return sendJson(res, 409, { error: '外部 agent 运行时不可用' })
+        const since = Number(url.searchParams.get('since') || 0)
+        let run = await acp.getRun(runMatch[1], { since })
+        if (!run) {
+          // 进程重启后内存里没有这轮了，从落盘记录里补读
+          const saved = await acp.readRunFile(runMatch[1])
+          if (saved) {
+            run = {
+              ...saved,
+              events: (saved.events || []).slice(Math.max(0, since)),
+              online: false,
+            }
+          }
+        }
+        return sendJson(res, run ? 200 : 404, run ? { run } : { error: 'run not found' })
+      }
+      const runCancelMatch = path.match(/^\/runs\/([^/]+)\/cancel$/)
+      if (runCancelMatch && method === 'POST') {
+        const acp = typeof service.acp === 'function' ? service.acp() : null
+        if (!acp) return sendJson(res, 409, { error: '外部 agent 运行时不可用' })
+        const result = await acp.cancelRun(runCancelMatch[1])
+        return sendJson(res, result.ok ? 200 : 409, result)
+      }
+
       if (path === '/tasks' && method === 'POST') {
         const body = await readBody(req)
         const task = await store.createTask({
           title: asString(body.title, '未命名任务'),
           brief: asString(body.brief),
           status: body.status,
-          assignee: body.assignee || (body.assigneeBotId ? { kind: 'bot', id: body.assigneeBotId } : null),
+          assignee: assigneeOf(body) ?? null,
           agentRequired: body.agentRequired,
           priority: body.priority,
           notify: body.notify,
@@ -128,6 +206,9 @@ export function createApi({ ctx, store, service, log }) {
       const taskMatch = path.match(/^\/tasks\/([^/]+)$/)
       if (taskMatch && method === 'PATCH') {
         const body = await readBody(req)
+        const assignee = assigneeOf(body)
+        if (assignee !== undefined) body.assignee = assignee
+        else delete body.assignee
         const task = await store.updateTask(taskMatch[1], body)
         if (!task) return sendJson(res, 404, { error: 'task not found' })
         return sendJson(res, 200, { task })

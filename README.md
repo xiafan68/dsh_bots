@@ -42,6 +42,19 @@ Bots + 共享任务看板，作为 DSH 插件安装在侧栏。人可以直接�
 - 右侧栏协作台（v44，接替 v18/v19 的 Bots 标签页）：会话右侧栏里一页完整的协作台（任务 + Bots 两个页签），点行即开私聊、点「+ 任务」即建任务；不再需要从面板头部顶出侧栏。
 - **主控的 bot 名单**：主控 bot 每次请求前都会在系统提示末尾拿到「当前可用的其他 bots」（名字 · id · 主控标记 · 在办/空闲 · 技能 · 是否已有会话）。名单走 system-prompt 变量，每一步重新求值，新建/删除 bot 不需要重启或新会话。
 
+## 外部 agent（ACP，v47）
+
+除了 DSH 自己的 bot 会话，现在每个 bot 还可以选择「本机外部 agent」作为执行引擎：Claude Code、Codex CLI、Gemini CLI、Antigravity、Cursor、Copilot CLI、OpenCode、Qwen Code、Kimi CLI、Kiro、Factory Droid、Junie、OpenClaw、Poolside、Qoder、iFlow、Trae、Devin 等。对接的是标准协议 **ACP（Agent Client Protocol，agentclientprotocol.com）**：agent 作为 stdio JSON-RPC 子进程启动，消息格式与 Zed / acpx 等客户端一致，不依赖各家的私有 API。
+
+- **能力探测**：打开 bot 编辑框时后端扫一遍 PATH（`GET /dsh-bots/api/agents`，含 npx、`where.exe`），列出每个 agent 是否安装、是否可用、启动方式；Claude Code / Codex 通过官方 npm adapter（`@agentclientprotocol/claude-agent-acp`、`@agentclientprotocol/codex-acp`）用 `npx -y` 拉起，其余直接调用各自 CLI 的 ACP 子命令（如 `gemini --acp`、`agy acp`、`opencode acp`）。扫不到也可以手填启动命令 + 参数。
+- **任务板接入**：任务派发时，插件起一个本机回环 bridge，并把内置的 `board-mcp.mjs`（stdio MCP server）作为 `mcpServers` 传给 `session/new`。外部 agent 因此拿到 `board_task_get / board_task_comment / board_task_complete / board_task_block / board_inbox` 五个工具——和 DSH bot 用的是同一套交回语义（完成/受阻都会走 `finishRound` + 通知主控）。
+- **私聊**：点外部 agent bot 的「私聊」打开 ACP 对话弹窗，消息逐条投递，正文、思考、工具调用、权限请求、状态实时滚动显示；支持「停止」与「重置会话」（结束进程、清空上下文）。
+- **执行记录**：任务详情里「执行会话」一行会显示为「外部 agent · 名字」，可打开执行记录，看到这次跑的完整事件流、最终输出、错误与 cwd。
+- **权限策略**：目前对 ACP 的 `session/request_permission` 一律按 allow 处理（等价于 DSH 任务的 `danger-full-access`），权限请求会作为一条事件出现在记录里；需要人工审批的细粒度策略留待后续。
+- **冷却与隔离**：私聊的 ACP 进程按 bot 复用，空闲 20 分钟自动退出；任务执行 30 分钟超时；每次任务执行落盘到 `$DSH_HOME/storages/dsh-bots/acp-runs/<runId>.json` 方便复盘。任务会话 cwd 取任务/ bot 的 workspace 路径，取不到时退回宿主 cwd。
+- **边界**：外部 agent 没有 DSH 会话可「打开会话 / 新开会话」，所以这两个按钮对它隐藏；bot 的「技能」白名单只对 DSH bot 生效；system prompt 以 ACP 的 `append` 方式注入，仅当 agent 声明 `sessionCapabilities.systemPrompt` 时生效。ACP 仍在演进，个别 CLI 的方言差异可能需要改 `src/acp/agents.mjs` 里的启动表。
+- **回归用例**：`node tests/acp.test.mjs`（假 ACP agent + 假任务板，覆盖握手、prompt、工具事件、权限、失败/受阻、bridge token 与探测结构）。
+
 ## 安装
 
 ```powershell
