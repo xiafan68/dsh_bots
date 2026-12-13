@@ -2,6 +2,20 @@
 
 语义化版本；每条对应 `package.json` 里的 `version`。
 
+## 0.5.0 — 2026-12-13
+
+适配 DSH 0.3.0-rc.1 的 Host 服务契约，旧版 DSH 的 bot/任务行为保持不变。
+
+- **Web 路由鉴权**：插件 BFF 注册 `auth: 'anonymous'`，修复升级后 `/dsh-bots/api/*` 一律 401（0.3 默认 required）。
+- **会话模型选择**：新建会话后先按 `agentDefaultModel.currentSelection()`（或现有 agent / `agent-default-model` 配置）调用 `sessionController.selectModel`，修复每轮报 `has no provider/model`。
+- **prompt 必须带 AbortSignal**：`sessionController.prompt(request, signal)`；不再回退 `agent.followup`。
+- **轮次收口**：`watchRound` 改轮询 `sessionController.state()`（running / active / queue），`stopRound` 用 `sessionController.cancel({sessionId})`。
+- **工具注册**：`ctx.tools.register(ToolDefinition)` 单参 + `execute`，移除旧的 `defineTool`/双参调用。
+- **会话身份兜底**：`agent.session.id || agent.sessionId || agent.id`；`agent/disposed` 与工具守卫同样兜底。
+- **权限**：`grantFullAccess` 先试 `permissionPresets.setPreset({sessionId,preset})`，再回退 Session 对象 / `approval`。
+- **rename**：`sessionController.rename({sessionId,title})` 优先，回退 `sessionTitle.rename`。
+- 已在隔离 profile + DSH 0.3.0-rc.1 上做过端到端派单验证（agent 实际调用 `board_task_complete` 并写回结果/评论）。
+
 ## 0.4.0 — 2026-12-08
 
 bot 不再只能是 DSH 会话，也可以把任务/对话交给电脑上装着的编程 agent（ACP 协议）。

@@ -97,8 +97,18 @@ export function createService({ ctx, store, log }) {
   async function renameSession(sessionId, title, agent) {
     const clean = String(title || '').trim().slice(0, 80)
     if (!clean) return
-    // rename() takes a Session object, not an id: passing the id makes the
-    // controller try to resume "undefined". Resolve a live agent first.
+    // DSH 0.3 rename API: sessionController.rename({ sessionId, title }).
+    // Older releases took a Session object; keep that as a fallback.
+    const controller = ctx.get('sessionController', false)
+    if (controller && typeof controller.rename === 'function') {
+      try {
+        await controller.rename({ sessionId, title: clean })
+        trace('controller.rename ' + sessionId + ' -> ' + clean)
+        return
+      } catch (error) {
+        trace('controller.rename failed: ' + String(error && error.message ? error.message : error))
+      }
+    }
     let holder = agent || null
     if (!holder) {
       const registry = agents()
@@ -112,18 +122,8 @@ export function createService({ ctx, store, log }) {
       try {
         await titles.rename(session, clean)
         trace('renamed ' + sessionId + ' -> ' + clean)
-        return
       } catch (error) {
         trace('sessionTitle.rename failed: ' + String(error && error.message ? error.message : error))
-      }
-    }
-    const controller = ctx.get('sessionController', false)
-    if (controller && typeof controller.rename === 'function') {
-      try {
-        await controller.rename(session, clean)
-        trace('controller.rename ' + sessionId + ' -> ' + clean)
-      } catch (error) {
-        trace('controller.rename failed: ' + String(error && error.message ? error.message : error))
       }
     }
   }
@@ -204,6 +204,18 @@ export function createService({ ctx, store, log }) {
     if (!agent) return 'none'
     const session = agent.session
     const presets = permissionPresetService()
+    const sessionId = sessionIdOfAgent(agent)
+    // DSH 0.3 exposes setPreset({ sessionId, preset }) on the controller-style
+    // surface; the older set(Session, name) path is kept for pre-0.3 hosts.
+    if (presets && sessionId && typeof presets.setPreset === 'function') {
+      try {
+        presets.setPreset({ sessionId, preset: 'danger-full-access' })
+        trace(`full-access preset for ${sessionId}`)
+        return 'danger-full-access'
+      } catch (error) {
+        trace(`full-access setPreset failed: ${error && error.message ? error.message : error}`)
+      }
+    }
     if (presets && session && typeof session === 'object' && session.id) {
       try {
         presets.set(session, 'danger-full-access')
@@ -577,6 +589,17 @@ export function createService({ ctx, store, log }) {
   // A session announced through sessionController has no model route of its own:
   // without a selectModel record every turn fails with "has no provider/model".
   async function defaultModelSelection() {
+    // DSH 0.3 keeps the profile-wide default in `ctx.agentDefaultModel`; the
+    // agent-default-model plugin records it there before any Session starts.
+    try {
+      const defaults = ctx.get('agentDefaultModel', false)
+      const current = defaults && typeof defaults.currentSelection === 'function' ? defaults.currentSelection() : null
+      if (current && current.provider && current.model) {
+        return { provider: current.provider, model: current.model, ...(current.reasoningEffort ? { reasoningEffort: current.reasoningEffort } : {}) }
+      }
+    } catch (error) {
+      trace('agentDefaultModel failed: ' + String(error && error.message ? error.message : error))
+    }
     const controller = ctx.get('sessionController', false)
     if (controller && typeof controller.modelCatalog === 'function') {
       try {
@@ -836,44 +859,49 @@ export function createService({ ctx, store, log }) {
       return 'acp'
     }
     const controller = ctx.get('sessionController', false)
-    if (controller && typeof controller.prompt === 'function') {
-      try {
-        await controller.prompt({
-          requestId: randomUUID(),
-          sessionId,
-          mode: 'queue',
-          content: [{ type: 'text', text }],
-        })
-        trace('delivered via controller.prompt ' + sessionId)
-        return 'prompt'
-      } catch (error) {
-        // The controller path is preferred (clients see the text live), but it
-        // is not always usable from a plugin call site; fall back to the agent
-        // queue, which persists the same identified message.
-        trace('controller.prompt failed (' + String(error && error.message ? error.message : error) + '), falling back to followup')
-      }
+    if (!controller || typeof controller.prompt !== 'function') {
+      throw new Error('sessionController.prompt 不可用，无法投递消息')
     }
-    const registry = agents()
-    const agent = (registry && typeof registry.get === 'function' ? registry.get(sessionId) : null) || (await resumeSession(sessionId))
-    if (!agent) throw new Error('会话还没有可用的 agent')
-    const sent = agent.followup ? agent.followup(userMessage(text)) : null
-    if (sent && typeof sent.then === 'function') await sent
-    trace('delivered via agent.followup ' + sessionId)
-    return 'followup'
+    // DSH 0.3 delivers prompts through sessionController.prompt; the old
+    // agent.followup() surface is gone.
+    await controller.prompt({
+      requestId: randomUUID(),
+      sessionId,
+      mode: 'queue',
+      content: [{ type: 'text', text }],
+    }, new AbortController().signal)
+    trace('delivered via controller.prompt ' + sessionId)
+    return 'prompt'
   }
 
-  async function watchRound(taskId, roundId, sessionId, bot) {
+  async function watchRound(taskId, roundId, sessionId) {
     try {
-      let agent = null
-      for (let attempt = 0; attempt < 40 && !agent; attempt += 1) {
-        const registry = agents()
-        if (registry && typeof registry.get === 'function') agent = registry.get(sessionId)
-        if (!agent) await new Promise((resolve) => setTimeout(resolve, 750))
+      const controller = ctx.get('sessionController', false)
+      if (!controller || typeof controller.state !== 'function') {
+        throw new Error('sessionController.state 不可用')
       }
-      if (agent) {
-        if (typeof agent.whenIdle === 'function') await agent.whenIdle()
-      } else {
-        await new Promise((resolve) => setTimeout(resolve, 15000))
+      let seenRunning = false
+      let idleTicks = 0
+      // Poll the session runtime state: prompt() queues a turn asynchronously,
+      // so wait for it to start, then for two consecutive idle samples.
+      for (let tick = 0; tick < 3600; tick += 1) {
+        let snapshot = null
+        try {
+          snapshot = await controller.state({ sessionId })
+        } catch (error) {
+          trace('round watcher state failed: ' + String(error && error.message ? error.message : error))
+        }
+        const running = !!(snapshot && (snapshot.running || snapshot.active || (Array.isArray(snapshot.queue) && snapshot.queue.length)))
+        if (running) {
+          seenRunning = true
+          idleTicks = 0
+        } else if (seenRunning) {
+          idleTicks += 1
+          if (idleTicks >= 2) break
+        } else if (tick >= 30) {
+          break
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1000))
       }
       const fresh = await store.getTask(taskId)
       if (fresh && fresh.activeRoundId === roundId) {
@@ -1232,12 +1260,24 @@ export function createService({ ctx, store, log }) {
     }
     const roundId = task.activeRoundId
     if (task.sessionId) {
-      const agent = await liveAgent(task.sessionId)
-      if (agent && typeof agent.cancel === 'function') {
+      const controller = ctx.get('sessionController', false)
+      const cancel = controller && typeof controller.cancel === 'function'
+        ? (request) => controller.cancel(request)
+        : null
+      if (cancel) {
         try {
-          await agent.cancel({ kind: 'user' })
+          await cancel({ sessionId: task.sessionId })
         } catch (error) {
           log('dsh-bots: cancel failed', error)
+        }
+      } else {
+        const agent = await liveAgent(task.sessionId)
+        if (agent && typeof agent.cancel === 'function') {
+          try {
+            await agent.cancel({ kind: 'user' })
+          } catch (error) {
+            log('dsh-bots: cancel failed', error)
+          }
         }
       }
     }

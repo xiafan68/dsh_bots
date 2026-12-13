@@ -369,7 +369,10 @@ export function createApi({ ctx, store, service, log }) {
       void handle(req, res)
     },
     registerWebServer(webServer) {
-      return webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, handler: (req, res) => void handle(req, res) })
+      // DSH 0.3 gates WebRoute behind an explicit auth policy (default
+      // "required" yields 401 for browser fetches). The panel is a local
+      // plugin UI, so anonymous access matches the pre-0.3 behavior.
+      return webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, auth: 'anonymous', handler: (req, res) => void handle(req, res) })
     },
   }
 }

@@ -63,6 +63,10 @@ plugin_manager install_bundle target=D:\codes\dsh-bots
 
 改动 Host 代码后，`install_bundle` 对已安装包会返回 `already-installed`；用 `remove_bundle` + `install_bundle` 触发重新加载（会立即生效，`GET /dsh-bots/api/state` 的 `build` 字段可用于确认）。
 
+### DSH 版本兼容
+
+0.5.0 起同时兼容 DSH 0.2.x 与 0.3.0-rc.1：BFF 路由显式声明匿名访问、会话创建后通过 `sessionController.selectModel` 落默认模型、`prompt` 带 AbortSignal、工具按 `ToolDefinition` 单参注册。升级 Host 后若侧栏接口 401 或派单报 `has no provider/model`，先确认装的是 ≥ 0.5.0。`build` 字段当前为 `v48-acp-agents`。
+
 ## 数据
 
 `$DSH_HOME/storages/dsh-bots/db.json`（原子写）。删除它等于清空 bot、任务、绑定与通知。

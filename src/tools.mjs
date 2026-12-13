@@ -65,7 +65,9 @@ export function registerTools({ ctx, store, service, log }) {
 
   async function roleOf(exec) {
     const agent = exec && exec.agent
-    const sessionId = agent && agent.session && typeof agent.session === 'object' ? agent.session.id : agent && agent.sessionId
+    const sessionId = agent && agent.session && typeof agent.session === 'object'
+      ? agent.session.id
+      : agent && (agent.sessionId || agent.id)
     if (!sessionId) return { role: 'orchestrator', sessionId: null }
     const role = await service.roleOfSession(sessionId)
     const bot = await service.botForSession(sessionId)
@@ -73,10 +75,13 @@ export function registerTools({ ctx, store, service, log }) {
   }
 
   function register(decl, options = {}) {
-    const definition = defineTool({
-      name: decl.name,
-      description: decl.description,
-      parameters: decl.parameters || {},
+    const compiled = compileDeclaration(decl)
+    // DSH 0.3 ToolDefinition: JSON-Schema `parameters` plus a mandatory
+    // `output` definition; registration takes the definition only.
+    const definition = {
+      name: compiled.name,
+      description: compiled.description,
+      parameters: compiled.parameters,
       output: textOutput(decl),
       timeoutMs: decl.timeoutMs || 20000,
       async execute(args, exec) {
@@ -90,9 +95,9 @@ export function registerTools({ ctx, store, service, log }) {
           return `失败：${error && error.message ? error.message : error}`
         }
       },
-    })
+    }
     try {
-      const dispose = registry.register(definition, `dsh-bots:${decl.name}`)
+      const dispose = registry.register(definition)
       if (typeof dispose === 'function') disposers.push(dispose)
     } catch (error) {
       log(`dsh-bots: failed to register tool ${decl.name}`, error)

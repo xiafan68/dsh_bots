@@ -75,7 +75,7 @@ export function apply(ctx, config = {}) {
   ctx.on('agent/disposed', (payload) => {
     const agent = pickAgent(payload)
     const session = agent && agent.session
-    const sessionId = session && typeof session === 'object' ? session.id : agent && agent.sessionId
+    const sessionId = session && typeof session === 'object' ? session.id : agent && (agent.sessionId || agent.id)
     if (sessionId) service.detach(sessionId)
   })
 
