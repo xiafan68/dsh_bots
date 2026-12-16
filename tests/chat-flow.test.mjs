@@ -3,6 +3,8 @@
 // The rule it pins down: opening an existing conversation never creates a new one.
 import assert from 'node:assert/strict'
 
+const body = {}
+const layouts = []
 const module_ = await loadClient()
 const chatFlow = module_.__chatFlow
 assert.equal(typeof chatFlow, 'function', 'client exposes __chatFlow for tests')
@@ -84,20 +86,38 @@ const children = module_.__executionChildren({
 },'main')
 assert.equal(children.map(c=>c.id).join(','),'a,b')
 
+// The composer in a populated conversation is a fixed containing block.
+const taskDialog = module_.__NewTaskDialog({bots:[], workspaces:[], source:'s1', onClose() {}})
+const portal = taskDialog.tag({...taskDialog.props, children:taskDialog.children})
+assert.equal(portal.target, body, '新建任务必须挂在页面根部，不能跟随底部输入栏定位')
+assert.equal(portal.node.tag, 'dialog')
+const events = []
+portal.node.props.ref.current = {
+  showModal() { events.push('open') },
+  querySelector() { return {focus(){ events.push('focus') }} },
+  close() { events.push('close') },
+}
+const unmount = layouts.pop()()
+assert.deepEqual(events, ['open','focus'])
+unmount()
+assert.deepEqual(events, ['open','focus','close'])
+console.log('task-dialog: PASS portal, modal and focus')
+
 async function loadClient() {
   const fs = await import('node:fs')
   const vm = await import('node:vm')
   const code = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   let exported = null
-  const proto = { jsx() {}, jsxs() {}, Fragment: 'fragment', createElement(tag,props,...children) { return {tag,props,children} }, useState(v) { return [v, () => {}] }, useCallback(f) { return f }, useEffect() {}, useRef(v) { return { current: v } } }
+  const proto = { jsx() {}, jsxs() {}, Fragment: 'fragment', createElement(tag,props,...children) { return {tag,props,children} }, useState(v) { return [v, () => {}] }, useCallback(f) { return f }, useEffect() {}, useLayoutEffect(fn) { layouts.push(fn) }, useRef(v) { return { current: v } } }
   const require = (name) => {
+    if (name === 'react-dom') return {createPortal: (node, target) => ({node,target})}
     if (name === 'react') return proto
     if (name === 'react/jsx-runtime') return { jsx: proto.jsx, jsxs: proto.jsxs, Fragment: 'fragment' }
     throw new Error('unexpected require: ' + name)
   }
   const sandbox = {
     window: { __ModuleLoader__: { load(def) { exported = def.factory(require) } } },
-    document: { createElement: () => ({ set textContent(v) {}, appendChild() {} }), head: { appendChild() {} }, querySelector: () => null, addEventListener() {} },
+    document: { body, createElement: () => ({ set textContent(v) {}, appendChild() {} }), head: { appendChild() {} }, querySelector: () => null, addEventListener() {} },
     fetch: async () => ({ ok: true, json: async () => ({}) }),
     console, URL, setTimeout, clearTimeout, setInterval, clearInterval,
   }
