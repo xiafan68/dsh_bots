@@ -1,3 +1,5 @@
+import { ALIGNMENTS } from './store.mjs'
+
 function compileDeclaration(decl) {
   const properties = {}
   const required = []
@@ -44,6 +46,8 @@ function fmtTask(task) {
     `${task.id}  [${task.status}]  ${task.title}`,
     `指派 ${assignee} · 优先级 ${task.priority} · agentRequired ${task.agentRequired ? 'yes' : 'no'}${task.workspaceId ? ` · workspace ${task.workspaceId}` : ''}${task.sessionId ? ` · 会话 ${task.sessionId}` : ''}`,
   ]
+  if (task.humanReview) lines.push('由用户验收，交付或受阻时请等待用户在协作台处理。')
+  if (task.alignment) lines.push('协作约定：' + ALIGNMENTS[task.alignment])
   if (task.brief.trim()) lines.push(`说明：${task.brief.trim()}`)
   if (task.result) lines.push(`结果：${task.result}`)
   if (task.comments.length) {
@@ -156,6 +160,7 @@ export function registerTools({ ctx, store, service, log }) {
       agent_required: { type: 'boolean', description: '是否要求 agent 执行（默认 true）；false 表示人可以自己干' },
       priority: { type: 'string', description: 'low / normal / high / urgent，默认 normal' },
       labels: { type: 'string', description: '标签，逗号分隔' },
+      alignment: { type: 'string', enum: Object.keys(ALIGNMENTS), description: '对齐方式：decision 关键决定、stage 分阶段、exception 异常、delivery 交付验收、explore 仅探索' },
       status: { type: 'string', description: 'backlog / todo，默认 todo（todo 表示可以派了）' },
       notify: { type: 'string', description: '任务结束时怎么通知主控：silent（只进收件箱）/ visible（发可见通知）；留空按默认' },
       workspace_id: { type: 'string', description: '任务绑定的 workspace（id 或绝对路径）；留空继承你当前会话所在的 workspace。可选的 id 见系统提示里的「可用的 workspace」清单。执行 bot 的会话会开在这个 workspace 里' },
@@ -184,6 +189,8 @@ export function registerTools({ ctx, store, service, log }) {
         title: args.title,
         brief: args.brief || '',
         assignee,
+        alignment: args.alignment,
+        humanReview: !!args.alignment,
         agentRequired: args.agent_required,
         priority: args.priority,
         labels: String(args.labels || '').split(',').map((item) => item.trim()).filter(Boolean),
@@ -245,12 +252,17 @@ export function registerTools({ ctx, store, service, log }) {
     async run({ args, store, service }) {
       const before = await store.getTask(args.task_id)
       if (!before) return `没有任务 ${args.task_id}。`
+      if (before.humanReview && args.status && args.status !== before.status &&
+          (args.status === 'done' || ['in_review', 'blocked'].includes(before.status))) {
+        return '由用户验收，请等待用户在协作台处理。'
+      }
       let workspaceId
       if (args.workspace_id) {
         workspaceId = await service.normalizeWorkspace(String(args.workspace_id))
         if (!workspaceId) return `没法把 workspace「${args.workspace_id}」解析成已知工作区；用 workspace 的 id 或绝对路径。`
       }
       const task = await store.updateTask(args.task_id, {
+        expectedUpdatedAt: before.updatedAt,
         status: args.status,
         title: args.title,
         brief: args.brief,
@@ -344,7 +356,7 @@ export function registerTools({ ctx, store, service, log }) {
     roles: ['orchestrator', 'worker'],
     parameters: {
       task_id: { type: 'string', required: true, description: '任务 id' },
-      text: { type: 'string', required: true, description: '评论内容' },
+      text: { type: 'string', required: true, description: '支持 Markdown。结论放在前面，可用表格和代码块。截图请用相对任务工作区的路径，例如 ![验收截图](artifacts/check.png)' },
     },
     async run({ args, role, bot, store }) {
       const author = bot ? bot.id : role === 'worker' ? 'worker' : 'human'
@@ -364,7 +376,7 @@ export function registerTools({ ctx, store, service, log }) {
     parameters: {
       task_id: { type: 'string', required: true, description: '任务 id' },
       summary: { type: 'string', required: true, description: '做了什么：改了哪些文件、关键行为如何变化' },
-      evidence: { type: 'string', description: '怎么验证的：命令、输出、截图路径、对比结果' },
+      evidence: { type: 'string', description: '怎么验证的：命令、输出、对比结果。支持 Markdown，截图例 ![验收截图](artifacts/check.png)' },
       gaps: { type: 'string', description: '没做到的、已知风险、需要主控决策的点' },
     },
     async run({ args, bot, store, service }) {
@@ -374,7 +386,7 @@ export function registerTools({ ctx, store, service, log }) {
       const lines = [`【${bot ? bot.name : '执行 bot'} 交回】`, args.summary.trim()]
       if (args.evidence) lines.push(`验证：${args.evidence.trim()}`)
       if (args.gaps) lines.push(`未完成/风险：${args.gaps.trim()}`)
-      const result = lines.join('\n')
+      const result = lines.join('\n\n')
       await store.addComment(task.id, bot ? bot.id : 'worker', result)
       const finished = await service.finishRound(task.id, { status: 'completed', note: args.summary.slice(0, 200), result })
       return finished && finished.task ? `已交回 ${task.id}，等待验收。` : `已交回 ${task.id}。`

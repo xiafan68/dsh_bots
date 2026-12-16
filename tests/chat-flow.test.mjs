@@ -48,12 +48,48 @@ assert.deepEqual(calls, ['request:reset', 'open:session-next'], '重置不应该
 
 console.log('chat-flow: 4/4 PASS')
 
+// Markdown is tokenized locally and never inserted as an HTML string.
+const {lexer} = await import('../lib/vendor/marked.esm.js')
+const {imagePath,webUrl,renderTokens} = module_.__markdown
+assert.equal(imagePath('artifacts/done%20now.png','D:/work'),'artifacts/done now.png')
+assert.equal(imagePath('D:/work/image.webp','d:/work'),'image.webp')
+for (const unsafe of ['%2E%2E/x.png','../secret.jpg','x.svg','D:/other/image.png','/etc/data.png','//other/image.png','file:///work/file.png','x.png%00.png']) {
+  assert.equal(imagePath(unsafe,'D:/work'),null)
+}
+for (const unsafe of ['javascript:alert(1)','data:text/html,danger','file:///tmp','https://user:pw@host']) {
+  assert.equal(webUrl(unsafe),null)
+}
+assert.equal(webUrl('https://example.org/test').host,'example.org')
+const tree=renderTokens(lexer('**OK** [unsafe](javascript:alert(1))\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n<img src=x onerror=alert(1)>\n\n![结果](ok.png)',{gfm:true}),{})
+const tags=[]
+function visit(node) {
+  if (Array.isArray(node)) return node.forEach(visit)
+  if (!node || typeof node!=='object') return
+  tags.push(node.tag)
+  assert.equal(node.props?.dangerouslySetInnerHTML,undefined)
+  visit(node.children)
+}
+visit(tree)
+assert.ok(tags.includes('strong') && tags.includes('table'))
+assert.ok(!tags.includes('img') && !tags.includes('a'))
+assert.ok(tags.some(t=>t?.name==='EvidenceImage'))
+console.log('markdown: PASS rendering and image path checks')
+
+const children = module_.__executionChildren({
+  a:{id:'a',origin:'subagent',parentId:'main'},
+  b:{id:'b',origin:'subagent',parentId:'a'},
+  c:{id:'c',origin:'side',parentId:'main'},
+  d:{id:'d',origin:'subagent',parentId:'other'},
+  loop:{id:'loop',origin:'subagent',parentId:'loop'},
+},'main')
+assert.equal(children.map(c=>c.id).join(','),'a,b')
+
 async function loadClient() {
   const fs = await import('node:fs')
   const vm = await import('node:vm')
   const code = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   let exported = null
-  const proto = { jsx() {}, jsxs() {}, Fragment: 'fragment', createElement() {}, useState(v) { return [v, () => {}] }, useCallback(f) { return f }, useEffect() {}, useRef(v) { return { current: v } } }
+  const proto = { jsx() {}, jsxs() {}, Fragment: 'fragment', createElement(tag,props,...children) { return {tag,props,children} }, useState(v) { return [v, () => {}] }, useCallback(f) { return f }, useEffect() {}, useRef(v) { return { current: v } } }
   const require = (name) => {
     if (name === 'react') return proto
     if (name === 'react/jsx-runtime') return { jsx: proto.jsx, jsxs: proto.jsxs, Fragment: 'fragment' }

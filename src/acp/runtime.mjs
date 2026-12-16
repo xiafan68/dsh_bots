@@ -1,3 +1,4 @@
+import { delegationGuide } from '../store.mjs'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
@@ -217,6 +218,7 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     if (task.labels && task.labels.length) lines.push(`标签：${task.labels.join('、')}`)
     lines.push(`指派人：${bot.name}　优先级：${task.priority}`)
     lines.push('')
+    lines.push(delegationGuide(task))
     lines.push('你在本机任务板（dsh-bots）上接活，通过 MCP 工具 board_* 操作任务板：')
     lines.push('- 开始前先 board_task_get 读一遍任务全文；')
     lines.push('- 完成后必须 board_task_complete，附上改动、验证方式、未做到的部分；没有证据的「已完成」会被打回；')

@@ -1,8 +1,9 @@
-import { STATUSES, PRIORITY_LIST } from './store.mjs'
+import { readFile } from 'node:fs/promises'
+import { ALIGNMENTS, STATUSES, PRIORITY_LIST } from './store.mjs'
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v48-acp-agents'
+export const BUILD = 'v49-workbench'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)
@@ -75,11 +76,18 @@ export function createApi({ ctx, store, service, log }) {
     try {
       if (method !== 'GET' && !sameOrigin(req)) return sendJson(res, 403, { error: 'cross-origin write rejected' })
 
+      // Static, packaged parser. The browser renders tokens as React elements.
+      if (method === 'GET' && path === '/marked-18.4.2.mjs') {
+        const source = await readFile(new URL('../lib/vendor/marked.esm.js', import.meta.url))
+        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'x-content-type-options': 'nosniff' })
+        return res.end(source)
+      }
+
       if (method === 'GET' && (path === '/' || path === '/state')) {
         const state = await service.state()
         const pending = await store.pendingNotifications()
         const inbox = pending.filter((item) => item.target === 'orchestrator' && !item.urgent).length
-        return sendJson(res, 200, { ...state, inbox, build: BUILD, statuses: STATUSES, priorities: PRIORITY_LIST, trace: typeof service.debug === 'function' ? service.debug() : [] })
+        return sendJson(res, 200, { ...state, alignments: ALIGNMENTS, inbox, build: BUILD, statuses: STATUSES, priorities: PRIORITY_LIST, trace: typeof service.debug === 'function' ? service.debug() : [] })
       }
 
       if (path === '/agents' && method === 'GET') {
@@ -193,6 +201,9 @@ export function createApi({ ctx, store, service, log }) {
           title: asString(body.title, '未命名任务'),
           brief: asString(body.brief),
           status: body.status,
+          humanReview: true,
+          sourceSessionId: asString(body.sourceSessionId),
+          alignment: asString(body.alignment),
           assignee: assigneeOf(body) ?? null,
           agentRequired: body.agentRequired,
           priority: body.priority,
@@ -201,6 +212,13 @@ export function createApi({ ctx, store, service, log }) {
           workspaceId: body.workspaceId || null,
         })
         return sendJson(res, 200, { task })
+      }
+
+      const reviewMatch = path.match(/^\/tasks\/([^/]+)\/review$/)
+      if (reviewMatch && method === 'POST') {
+        const task = await store.reviewTask(reviewMatch[1], await readBody(req))
+        return task ? sendJson(res, 200, { task }) :
+          sendJson(res, 409, { error: '任务状态已变化或缺少答复，请刷新确认本轮交付。' })
       }
 
       const taskMatch = path.match(/^\/tasks\/([^/]+)$/)
@@ -326,7 +344,8 @@ export function createApi({ ctx, store, service, log }) {
       }
       const dispatchMatch = path.match(/^\/tasks\/([^/]+)\/dispatch$/)
       if (dispatchMatch && method === 'POST') {
-        const result = await service.dispatchTask(dispatchMatch[1])
+        const body = await readBody(req)
+        const result = await service.dispatchTask(dispatchMatch[1], { expectedUpdatedAt: body.expectedUpdatedAt })
         if (result.ok && result.queued) return sendJson(res, 202, result)
         return sendJson(res, result.ok ? 200 : 409, result)
       }
@@ -359,6 +378,7 @@ export function createApi({ ctx, store, service, log }) {
 
       return sendJson(res, 404, { error: `no route for ${method} ${path}` })
     } catch (error) {
+      if (error.message?.startsWith('任务刚刚更新')) return sendJson(res, 409, { error: error.message })
       log('dsh-bots api error', error)
       return sendJson(res, 500, { error: error && error.message ? error.message : String(error) })
     }

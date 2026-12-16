@@ -2,6 +2,20 @@ import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const TASK_STATUSES = ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'blocked', 'canceled']
+export const ALIGNMENTS = {
+  decision: '关键决定前确认，其他步骤自行推进',
+  stage: '阶段性汇报，等我确认方向后再进入下一阶段',
+  exception: '仅遇到异常或需要授权时提醒我',
+  delivery: '按已确认的目标推进，交付时请我验收',
+  explore: '先独立探索不同方案，汇报证据与分歧，不自行实施',
+}
+
+export function delegationGuide(task) {
+  const alignment = ALIGNMENTS[task.alignment] || ALIGNMENTS.decision
+  return ['协作约定：' + alignment + '。需要用户决定时，说明问题、选项和建议，按任务板协议报告受阻。此约定不替代权限审批。',
+    task.feedback && '用户本轮补充：' + task.feedback].filter(Boolean).join('\n')
+}
+
 const PRIORITIES = ['low', 'normal', 'high', 'urgent']
 
 const DEFAULT_DB = () => ({
@@ -220,6 +234,10 @@ export class BotsStore {
         id: taskIdOf(n),
         title: String(input.title || '').trim() || '未命名任务',
         brief: String(input.brief || ''),
+        humanReview: input.humanReview === true,
+        alignment: Object.hasOwn(ALIGNMENTS, input.alignment) ? input.alignment : 'decision',
+        // A reference for navigation only. Never attach a bot persona to this session.
+        sourceSessionId: typeof input.sourceSessionId === 'string' ? input.sourceSessionId.trim().slice(0, 256) || null : null,
         status: TASK_STATUSES.includes(input.status) ? input.status : 'backlog',
         assignee: normalizeAssignee(input.assignee),
         agentRequired: input.agentRequired !== false,
@@ -246,6 +264,10 @@ export class BotsStore {
     return this.write((db) => {
       const task = db.tasks.find((item) => item.id === id)
       if (!task) return null
+      if (patch.expectedUpdatedAt !== undefined && patch.expectedUpdatedAt !== task.updatedAt) {
+        throw new Error('任务刚刚更新，请重新打开后再修改。')
+      }
+      if (Object.hasOwn(ALIGNMENTS, patch.alignment)) task.alignment = patch.alignment
       for (const key of ['title', 'brief', 'workspaceId', 'sessionId', 'result', 'acpRunId']) {
         if (patch[key] !== undefined) task[key] = patch[key]
       }
@@ -262,7 +284,7 @@ export class BotsStore {
       if (patch.agentRequired !== undefined) task.agentRequired = Boolean(patch.agentRequired)
       if (patch.labels !== undefined) task.labels = Array.isArray(patch.labels) ? patch.labels.map(String) : []
       if (patch.activeRoundId !== undefined) task.activeRoundId = patch.activeRoundId
-      task.updatedAt = Date.now()
+      task.updatedAt = Math.max(Date.now(), task.updatedAt + 1)
       return clone(task)
     })
   }
@@ -273,7 +295,7 @@ export class BotsStore {
       if (!task) return null
       const comment = { id: `c${nextSeq(db, 'comment')}`, author: String(author || 'human'), text: String(text || ''), at: Date.now() }
       task.comments.push(comment)
-      task.updatedAt = Date.now()
+      task.updatedAt = Math.max(Date.now(), task.updatedAt + 1)
       return clone(comment)
     })
   }
@@ -295,9 +317,12 @@ export class BotsStore {
         note: '',
       }
       db.rounds.push(round)
+      task.result = null
+      // The dispatcher holds a snapshot of the answer for this round.
+      task.feedback = ''
       task.activeRoundId = round.id
       task.status = 'in_progress'
-      task.updatedAt = Date.now()
+      task.updatedAt = Math.max(Date.now(), task.updatedAt + 1)
       return clone(round)
     })
   }
@@ -309,7 +334,7 @@ export class BotsStore {
       const task = db.tasks.find((item) => item.id === taskId)
       if (!task) return null
       task.pendingDispatch = { at: Date.now(), botId: info.botId || null }
-      task.updatedAt = Date.now()
+      task.updatedAt = Math.max(Date.now(), task.updatedAt + 1)
       return task.pendingDispatch
     })
   }
@@ -333,6 +358,8 @@ export class BotsStore {
         round.status = status
         round.endedAt = Date.now()
         round.note = note
+        round.result = result
+        round.acpRunId = round.sessionId ? null : task.acpRunId || null
       }
       task.activeRoundId = null
       if (status === 'completed') {
@@ -341,8 +368,30 @@ export class BotsStore {
       } else if (status === 'failed') {
         task.status = 'blocked'
       }
-      task.updatedAt = Date.now()
+      task.updatedAt = Math.max(Date.now(), task.updatedAt + 1)
       return { task: clone(task), round: round ? clone(round) : null }
+    })
+  }
+
+  // A human decision only applies to the revision they actually saw.
+  async reviewTask(id, { action, text, expectedUpdatedAt }) {
+    return this.write((db) => {
+      const task = db.tasks.find(item => item.id === id)
+      if (!task || task.activeRoundId || task.updatedAt !== expectedUpdatedAt) return null
+      const note = typeof text === 'string' ? text.trim().slice(0, 4000) : ''
+      const accept = action === 'accept'
+      if (accept ? task.status !== 'in_review' :
+          action !== 'reply' || !note || !['in_review', 'blocked'].includes(task.status)) return null
+      const now = Math.max(Date.now(), task.updatedAt + 1)
+      const comment = {
+        id: 'c' + nextSeq(db, 'comment'), author: 'human', at: now,
+        text: accept ? '已验收本次交付' : (task.status === 'blocked' ? '决定：' : '修改要求：') + note,
+      }
+      task.comments.push(comment)
+      task.status = accept ? 'done' : 'todo'
+      task.feedback = accept ? '' : note
+      task.updatedAt = now
+      return clone(task)
     })
   }
 

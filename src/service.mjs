@@ -1,3 +1,4 @@
+import { delegationGuide } from './store.mjs'
 import { randomUUID } from 'node:crypto'
 
 const ORCHESTRATOR_TOOLS = ['bot_list', 'task_create', 'task_list', 'task_get', 'task_update', 'task_assign', 'task_dispatch', 'task_new_session', 'task_comment']
@@ -9,12 +10,12 @@ const ORCHESTRATOR_DENY = ['session_list', 'session_get']
 const ROLE_ORCHESTRATOR = `你是这台 DSH 里的**主控 bot**（私人助理）。用户大多数时候只跟你说话。
 
 你的职责：
-1. 把用户的要求**记录成任务**，而不是自己直接动手做。除非它只花几十秒（查一个值、解释一句话），否则调用 task_create。
+1. 可以直接解答和讨论。用户明确委托时再调用 task_create，并确认执行工作区。
 2. 任务描述必须自包含：背景、目标、验收标准、相关位置、禁止事项。执行者看不到你和用户的对话。
 3. 决策由你来做：能自己决定，就不要「问一下用户」；只有涉及不可逆、花钱、改变既有约定时才问。
 4. 分派前先看看 task_list，能合并的就合并，别造一堆重复任务。
 5. 用户问「进展如何」时用 task_list 读真实状态，不要凭印象汇报；被验收通过的任务再说「完成」。
-6. 任务每轮结束（交回、受阻、被停止、超时）都会以「任务板通知」的形式发给你，里面带着任务 id、执行方、结果与当前状态。收到后：先 task_get 读真实结果与评论 → 够格就 task_update status=done 验收，不够就补一句说明再 task_dispatch 打回重跑 → 需要用户知道时才用两三句话说结论，不要整段转述执行者的报告。
+6. 任务每轮结束（交回、受阻、被停止、超时）都会以「任务板通知」的形式发给你，里面带着任务 id、执行方、结果与当前状态。收到后：先 task_get 读真实结果与评论 → 标有「由用户验收」的任务只汇报，等用户处理；其余任务够格就 task_update status=done 验收，不够就补一句说明再 task_dispatch 打回重跑 → 需要用户知道时才用两三句话说结论，不要整段转述执行者的报告。
 7. 没有通知时不要空转轮询：只有在用户问进展、或你要做派发决策时才 task_list / inbox_list。
 
 关于你手上的工具：task_create / task_list / task_get / task_update / task_assign / task_dispatch / task_new_session / task_comment / bot_list。
@@ -91,6 +92,7 @@ export function createService({ ctx, store, log }) {
     if (!value) return null
     const text = String(value)
     if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text)) return text
+    if ((await listWorkspaces()).some(w => w.id === text)) return text
     return workspaceIdForCwd(text)
   }
 
@@ -252,10 +254,12 @@ export function createService({ ctx, store, log }) {
     return pending.slice(-8).map((item) => '- ' + String(item.text || '').replace(/\s+/g, ' ').slice(0, 180)).join('\n')
   }
 
-  function botPrompt(bot) {
+  function botPrompt(bot, privateChat) {
     const parts = []
     if (bot.systemPrompt.trim()) parts.push(bot.systemPrompt.trim())
-    parts.push(bot.isOrchestrator ? ROLE_ORCHESTRATOR : ROLE_WORKER)
+    parts.push(bot.isOrchestrator ? ROLE_ORCHESTRATOR : privateChat
+      ? '这是你和用户的固定私聊。可以直接解答、讨论方案或整理任务要求。需要单独跟进时，引导用户点「建任务」并选择执行工作区。私聊内容不会随任务自动转发。'
+      : ROLE_WORKER)
     if (bot.skills.length) {
       parts.push(`你被额外启用了这些技能：${bot.skills.join('、')}。需要时直接按技能说明使用；项目工作区自带的技能同样可用。`)
     }
@@ -272,6 +276,7 @@ export function createService({ ctx, store, log }) {
     if (task.labels.length) lines.push(`标签：${task.labels.join('、')}`)
     lines.push(`指派人：${bot ? bot.name : '未指派'}　优先级：${task.priority}`)
     lines.push('')
+    lines.push(delegationGuide(task))
     lines.push('开始前先 task_get 读一遍任务；完成后必须 task_complete 并附上证据；做不下去就 task_block 说明缺什么。')
     return lines.join('\n')
   }
@@ -523,8 +528,9 @@ export function createService({ ctx, store, log }) {
       trace('attach ' + sessionId + ' skipped: bot runs on an external ACP agent')
       return
     }
-    grantFullAccess(agent)
-    const text = botPrompt(bot)
+    const privateChat = binding?.kind === 'private'
+    if (!privateChat) grantFullAccess(agent)
+    const text = botPrompt(bot, privateChat)
     const disposePersona = applyPersona(agent, text)
     const disposeRoster = bot.isOrchestrator ? applyRoster(agent, bot) : () => {}
     const disposeTools = restrictTools(agent, bot.isOrchestrator ? ORCHESTRATOR_DENY : WORKER_DENY)
@@ -709,9 +715,9 @@ export function createService({ ctx, store, log }) {
       agent = result && result.agent ? result.agent : result
       if (!agent) throw new Error('failed to create agent')
     }
-    grantFullAccess(agent)
+    if (taskId) grantFullAccess(agent)
     if (botId) {
-      await store.bindSession({ sessionId, botId, kind: taskId ? 'task' : 'private', taskId: taskId || null, workspaceId: await normalizeWorkspace(workspaceId) })
+      await store.bindSession({ sessionId, botId, kind: taskId ? 'task' : 'private', taskId: taskId || null, workspaceId })
       // The persona/tool guard attach ran on agent creation, before this binding
       // told us which bot owns the session. Re-apply it now so the bot's first
       // reply is in character instead of the profile default.
@@ -740,7 +746,25 @@ export function createService({ ctx, store, log }) {
     await attach(agent)
   }
 
+  // Serialize creation across the sidebar, bot directory and multiple Web clients.
+  const chatLocks = new Map()
   async function openBotChat(botId, options = {}) {
+    const before = chatLocks.get(botId) || Promise.resolve()
+    const operation = before.catch(() => {}).then(() => openPrivateChat(botId, options))
+    chatLocks.set(botId, operation)
+    try { return await operation }
+    finally { if (chatLocks.get(botId) === operation) chatLocks.delete(botId) }
+  }
+
+  async function createPrivate(bot) {
+    const home = (await listWorkspaces()).find(w => w.default)
+    if (!home?.id || !home.path) throw new Error('默认工作区不可用，请先在 DSH 中设置默认工作区。')
+    const created = await ensureSession({ botId: bot.id, title: bot.name, workspacePath: home.path, workspaceId: home.id })
+    await store.updateBot(bot.id, { sessionId: created.sessionId })
+    return { sessionId: created.sessionId, created: true }
+  }
+
+  async function openPrivateChat(botId, options) {
     const bot = await store.getBot(botId)
     if (!bot) throw new Error('bot not found')
     if (isAcpBot(bot)) {
@@ -761,19 +785,7 @@ export function createService({ ctx, store, log }) {
     // Reset: start a fresh private conversation for this bot. The host creates it
     // (so it is announced to every client) and the caller opens it by id.
     if (options.reset) {
-      const resetWs = await workspaceIdForCwd(bot.workspaceId || options.cwd || null)
-      const created = await ensureSession({
-        botId: bot.id,
-        workspacePath: bot.workspaceId || options.cwd || undefined,
-        workspaceId: resetWs,
-        title: bot.name,
-      })
-      await store.updateBot(bot.id, { sessionId: created.sessionId })
-      // ensureSession already bound this session with the workspace it resolved;
-      // re-binding here with resetWs would clobber it when that lookup was empty.
-      trace('reset session of ' + bot.id + ' -> ' + created.sessionId)
-      await renameSession(created.sessionId, bot.name)
-      return { sessionId: created.sessionId, created: true, reset: true }
+      return { ...await createPrivate(bot), reset: true }
     }
 
     // Explicit rebuild: the caller knows the stored conversation cannot be shown in
@@ -813,27 +825,7 @@ export function createService({ ctx, store, log }) {
       await renameSession(attached, bot.name)
       return { sessionId: attached, created: false, attached: true }
     }
-    if (!bot.workspaceId && options.cwd) {
-      await store.updateBot(bot.id, { workspaceId: String(options.cwd) })
-      bot.workspaceId = String(options.cwd)
-    }
-    const registry = agents()
-    const finish = (sessionId, created) => {
-      if (bot.isOrchestrator) void flushPendingNotifications().catch((error) => log('dsh-bots: flush failed', error))
-      return { sessionId, created }
-    }
-    if (bot.sessionId && registry && typeof registry.get === 'function') {
-      // Older conversations were created before titles existed; opening the
-      // chat is a good moment to give them the bot's name.
-      void renameSession(bot.sessionId, bot.name).catch(() => {})
-      const live = registry.get(bot.sessionId)
-      if (live) return finish(bot.sessionId, false)
-      const resolved = await resumeSession(bot.sessionId)
-      if (resolved) return finish(bot.sessionId, false)
-    }
-    const { sessionId } = await ensureSession({ botId: bot.id, workspacePath: bot.workspaceId || undefined, workspaceId: await workspaceIdForCwd(bot.workspaceId), title: bot.name })
-    await store.updateBot(bot.id, { sessionId })
-    return finish(sessionId, true)
+    return createPrivate(bot)
   }
 
   async function resumeSession(sessionId) {
@@ -963,7 +955,7 @@ export function createService({ ctx, store, log }) {
       const boundId = binding && binding.workspaceId ? String(binding.workspaceId) : null
       // The workspace was corrected after this conversation was born: keep going
       // would edit the old directory, so rebuild in the right one.
-      if (wantedId && boundId && boundId !== wantedId) {
+      if ((binding && (binding.kind !== 'task' || binding.botId !== bot.id || binding.taskId !== task.id)) || (wantedId && boundId && boundId !== wantedId)) {
         trace(`task ${task.id} session ${task.sessionId} bound to ${boundId} but wants ${wantedId}: rebuilding`)
         const rebuilt = await rebuildTaskSession(task, bot)
         return { agent: rebuilt.agent, sessionId: rebuilt.sessionId, rebuilt: true }
@@ -1086,7 +1078,8 @@ export function createService({ ctx, store, log }) {
     if (options.note) lines.push(`说明：${options.note}`)
     lines.push(`当前状态：${task.status}`)
     lines.push(
-      options.status === 'completed'
+      task.humanReview ? '由用户验收。请向用户汇报结果或需要决定的问题，等待用户在协作台处理。'
+      : options.status === 'completed'
         ? '下一步：task_get 看结果与评论，够了就 task_update status=done 验收；不够就补一句说明再 task_dispatch 重跑。'
         : '下一步：task_get 看卡在哪，补信息后 task_update status=todo 再 task_dispatch；确实做不了就向用户说明。',
     )
@@ -1108,8 +1101,22 @@ export function createService({ ctx, store, log }) {
     }
   }
 
-  async function dispatchTask(taskId, { byBotId = null } = {}) {
+  const launching = new Set()
+  async function dispatchTask(taskId, options = {}) {
+    if (launching.has(taskId)) return {ok: false, error: '该任务正在派发，请稍候。'}
+    launching.add(taskId)
+    try { return await dispatchOnce(taskId, options) }
+    finally { launching.delete(taskId) }
+  }
+
+  async function dispatchOnce(taskId, { byBotId = null, expectedUpdatedAt } = {}) {
     const task = await store.getTask(taskId)
+    if (expectedUpdatedAt !== undefined && task?.updatedAt !== expectedUpdatedAt) {
+      return { ok: false, error: '任务刚刚更新，请先确认最新的主责和工作区。' }
+    }
+    if (byBotId && task?.humanReview && (['in_review', 'blocked'].includes(task.status) || task.feedback)) {
+      return { ok: false, error: '请等待用户在协作台处理该任务。' }
+    }
     if (!task) return { ok: false, error: `任务 ${taskId} 不存在` }
     if (task.status === 'done' || task.status === 'canceled') return { ok: false, error: `任务 ${task.id} 已结束（${task.status}）` }
     if (task.activeRoundId) {
@@ -1293,7 +1300,9 @@ export function createService({ ctx, store, log }) {
       listWorkspaces(),
     ])
     const acp = acpRuntime ? { ...acpRuntime.state(), scan: acpRuntime.cachedScan() } : null
-    return { bots, tasks, bindings, workspaces, acp }
+    const rounds = await store.read(db => db.rounds.map(({id, taskId, sessionId, botId, status, startedAt, endedAt, note, result, acpRunId}) =>
+      ({ id, taskId, sessionId, botId, status, startedAt, endedAt, note: String(note || result || '').slice(0, 500), acpRunId })))
+    return { bots, tasks, bindings, workspaces, acp, rounds }
   }
 
   async function dispose() {
