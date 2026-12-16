@@ -32,8 +32,89 @@ async function setup(t) {
     },
   }
   const service = createService({ctx:{get:name=>host[name]},store,log:()=>{}})
-  return {store,service,bot,registry,calls,prompts}
+  return {store,service,bot,registry,calls,prompts,host,agents}
 }
+
+test('任务用标题命名，私聊保留 Bot 名，只有精确匹配的旧自动标题才更新',async t=>{
+  const {store,service,bot,host,agents}=await setup(t)
+  const titles=new Map()
+  host.sessionController.rename=async({sessionId,title})=>titles.set(sessionId,title)
+  host.sessionTitle={
+    get:session=>({title:titles.get(session.id)}),
+    rename:(session,title)=>titles.set(session.id,title),
+  }
+  const dm=await service.openBotChat(bot.id)
+  const task=await store.createTask({title:'对账差异分析',workspaceId:'work',assignee:bot.id,status:'todo'})
+  const run=await service.newTaskSession(task.id)
+  assert.equal(titles.get(dm.sessionId),bot.name)
+  assert.equal(titles.get(run.sessionId),task.title)
+  const agent=agents.get(run.sessionId)
+  async function reopen(previous) {
+    titles.set(run.sessionId,previous)
+    service.detach(run.sessionId)
+    await service.attach(agent)
+    return titles.get(run.sessionId)
+  }
+  assert.equal(await reopen(bot.name+' · '+task.id),task.title)
+  assert.equal(await reopen('我的自定义标题'),'我的自定义标题')
+  assert.equal(await reopen(bot.name+' · T-9999'),bot.name+' · T-9999')
+})
+
+test('宿主提供会话恢复时保留 DSH 预设和技能提供者',async t=>{
+  const {host,service,bot,agents}=await setup(t)
+  const restored=[]
+  host.sessionController.resolveAgent=async id=>{
+    restored.push(id)
+    return {agent:agents.get(id)}
+  }
+  host.agents.resume=()=>assert.fail('unexpected raw resume')
+  const chat=await service.openBotChat(bot.id)
+  assert.deepEqual(restored,[chat.sessionId])
+})
+
+test('技能目录按工作区和模型可调用性过滤，使用已打开的会话读取文件技能，不创建新会话',async t=>{
+  const {host,service,calls}=await setup(t)
+  const live={session:{id:'existing'}}
+  host.skills={list:async({cwd,scope})=>[
+    {name:'office',description:'文档',source:'bundled',path:'private'},
+    {name:'manual',invocation:{modelInvocable:false}},
+    ...(scope===live?[{name:'team',source:'user-agents'},{name:'session-only',source:'runtime'}]:[]),
+    ...(cwd==='/work'?[{name:'project',source:'project-dsh'}]:[]),
+  ]}
+  assert.equal((await service.skillCatalog()).scoped,false)
+  host.agents.list=()=>[live]
+  const base=await service.skillCatalog()
+  assert.deepEqual(base.items.map(s=>s.name),['office','team'])
+  assert.ok(!('path' in base.items[0]))
+  const preview=await service.skillCatalog({workspaceId:'work'})
+  assert.equal(preview.items[0].name,'project')
+  assert.equal(preview.items[0].project,true)
+  await assert.rejects(service.skillCatalog({workspaceId:'../other'}),/工作区不可用/)
+  assert.deepEqual(calls,[])
+})
+
+test('技能留空时不限制，选定技能后允许当前任务项目技能，恢复默认后移除限制',async t=>{
+  const {host,service,store,bot,agents}=await setup(t)
+  const task=await store.createTask({title:'检查',workspaceId:'work',assignee:bot.id,status:'todo'})
+  const run=await service.newTaskSession(task.id)
+  const agent=agents.get(run.sessionId)
+  let guard
+  agent.ctx={get:name=>name==='tools'?{guard(fn){guard=fn;return ()=>{guard=undefined}}}:null}
+  host.skills={list:({cwd,scope})=>{
+    assert.equal(cwd,'/work')
+    assert.equal(scope,agent)
+    return [{name:'local',source:'project-agents'},{name:'other',source:'user-dsh'}]
+  }}
+  await store.updateBot(bot.id,{skills:['office']})
+  await service.refreshBot(bot.id)
+  const trySkill=name=>guard({name:'skill',arguments:{name}})
+  assert.equal(trySkill('local'),undefined)
+  assert.equal(trySkill('office'),undefined)
+  assert.equal(trySkill('other').info.code,'SKILL_NOT_ALLOWED')
+  await store.updateBot(bot.id,{skills:[]})
+  await service.refreshBot(bot.id)
+  assert.equal(guard,undefined)
+})
 
 test('私聊并发打开、跨工作区复用、显式重置与缺失默认工作区',async t=>{
   const {store,service,bot,registry,calls} = await setup(t)

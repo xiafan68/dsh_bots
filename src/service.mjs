@@ -261,7 +261,7 @@ export function createService({ ctx, store, log }) {
       ? '这是你和用户的固定私聊。可以直接解答、讨论方案或整理任务要求。需要单独跟进时，引导用户点「建任务」并选择执行工作区。私聊内容不会随任务自动转发。'
       : ROLE_WORKER)
     if (bot.skills.length) {
-      parts.push(`你被额外启用了这些技能：${bot.skills.join('、')}。需要时直接按技能说明使用；项目工作区自带的技能同样可用。`)
+      parts.push(`你的技能选择范围：${bot.skills.join('、')}。需要时直接按技能说明使用；项目工作区自带的技能同样可用。`)
     }
     parts.push(`你的名字是「${bot.name}」。`)
     return parts.join('\n\n')
@@ -444,41 +444,73 @@ export function createService({ ctx, store, log }) {
     }
   }
 
-  // Bots declare a user-level skill whitelist; skills that come from the bot's
-  // own workspace are always allowed (requirement: whitelist ∪ project skills).
-  // The guard is synchronous, so the project set is resolved once up front and
-  // refreshed on every (re)attach; a failed lookup fails open for project skills
-  // but never widens the user-level whitelist.
-  function guardSkills(agent, bot) {
-    const agentCtx = agent && agent.ctx
-    if (!agentCtx || typeof agentCtx.get !== 'function') return () => {}
-    const tools = agentCtx.get('tools', false)
-    if (!tools || typeof tools.guard !== 'function') return () => {}
-    const allowed = new Set((bot.skills || []).map((item) => String(item).trim()).filter(Boolean))
-    if (allowed.size === 0) return () => {}
-    const workspace = String(bot.workspaceId || '').replace(/\\/g, '/').toLowerCase()
-    let project = new Set()
-    try {
-      const skills = agentCtx.get('skills', false)
-      if (skills && typeof skills.list === 'function') {
-        void Promise.resolve()
-          .then(() => skills.list({ cwd: bot.workspaceId || undefined }))
-          .then((items) => {
-            const names = new Set()
-            for (const item of items || []) {
-              if (!item || !item.name) continue
-              const base = item.resourceBase && item.resourceBase.path
-              const where = String(base || item.path || '').replace(/\\/g, '/').toLowerCase()
-              if (workspace && where.startsWith(workspace)) names.add(String(item.name))
-            }
-            project = names
-            trace('skill guard: project skills under ' + workspace + ' = [' + [...names].join(',') + ']')
-          })
-          .catch((error) => trace('skill guard list failed: ' + (error && error.message)))
-      }
-    } catch {
-      /* ignore */
+  // Only expose the resolved catalog, never skill files or caller-supplied paths.
+  async function skillCatalog({ workspaceId, botId } = {}) {
+    const workspaces = await listWorkspaces()
+    const workspace = workspaceId ? workspaces.find(w => w.id === workspaceId) : null
+    if (workspaceId && !workspace?.path) throw new Error('工作区不可用，请重新选择。')
+    const skills = ctx.get('skills', false)
+    if (!skills?.list) throw new Error('DSH 技能服务尚未就绪，请稍后刷新。')
+    const bindings = botId ? await store.listBindings() : []
+    const binding = bindings.find(b => b.botId === botId && attached.has(b.sessionId) &&
+      (workspace ? b.workspaceId === workspace.id : b.kind === 'private'))
+    // DSH mounts the filesystem provider in an agent scope. A new bot has no
+    // session yet. Borrow only filesystem metadata from a live local scope,
+    // never the session's runtime tools, messages or workspace selection.
+    const own = binding && attached.get(binding.sessionId)
+    const candidates = [...new Set([...attached.values(), ...(agents()?.list?.() || [])])].slice(0, 5)
+    const lookup = async (scope) => {
+      const rows = await skills.list({ cwd: workspace?.path || undefined, scope })
+      const items = Array.isArray(rows) ? rows : rows?.items
+      if (!Array.isArray(items)) throw new Error('无法读取 DSH 技能目录。')
+      return items
     }
+    const matches = await lookup(own)
+    const byName = new Map(matches.map(item => [item.name, item]))
+    const fromDisk = item => item.provider === 'filesystem' || isProjectSkill(item.source) ||
+      ['user-agents','user-dsh'].includes(item.source)
+    // A resumed background agent can lack the standard filesystem provider.
+    // Only borrow file entries, and stop at the first populated catalog.
+    if (!matches.some(fromDisk)) {
+      for (const scope of candidates) {
+        if (scope === own) continue
+        const files = (await lookup(scope)).filter(fromDisk)
+        if (!files.length) continue
+        for (const item of files) if (!byName.has(item.name) || isProjectSkill(item.source)) byName.set(item.name, item)
+        break
+      }
+    }
+    const items = [...byName.values()]
+      .filter(s => s?.name && s.invocation?.modelInvocable !== false && s.modelInvocable !== false)
+      .map(({name, description, source, provider}) => ({
+        name, description: String(description || '').slice(0, 600),
+        source: source || 'runtime', provider: String(provider || ''), project: isProjectSkill(source),
+      })).sort((a, b) => Number(b.project) - Number(a.project) || a.name.localeCompare(b.name))
+    return { scoped: candidates.length > 0, items }
+  }
+
+  function isProjectSkill(source) {
+    return source === 'project-dsh' || source === 'project-agents'
+  }
+
+  // A nonempty selection limits model-initiated skill calls. The host independently
+  // applies its session policy. Never infer project ownership by path prefix.
+  function guardSkills(agent, bot, workspaceId, ready = []) {
+    const allowed = new Set(bot.skills || [])
+    if (!allowed.size || !agent?.ctx?.get) return () => {}
+    const tools = agent.ctx.get('tools', false)
+    if (typeof tools?.guard !== 'function') return () => {}
+    const project = new Set()
+    async function readProject() {
+      const cwd = (workspaceId && await workspacePathFor(workspaceId)) || agentCwdOf(agent)
+      if (!cwd) return
+      const registry = ctx.get('skills', false) || agent.ctx.get('skills', false)
+      const rows = await registry?.list({ cwd, scope: agent })
+      for (const item of Array.isArray(rows) ? rows : rows?.items || []) {
+        if (isProjectSkill(item.source)) project.add(item.name)
+      }
+    }
+    ready.push(readProject().catch(error => trace('skill guard list failed: ' + error.message)))
     let dispose
     trace('skill guard registered for ' + bot.id + ' allow=[' + [...allowed].join(',') + ']')
     try {
@@ -503,9 +535,31 @@ export function createService({ ctx, store, log }) {
   const attached = new Map()
   const disposers = new Map()
 
-  async function attach(agent) {
+  // Reapply settings to open conversations without starting any new agents.
+  async function refreshBot(botId) {
+    for (const binding of await store.listBindings()) {
+      if (binding.botId !== botId) continue
+      const agent = attached.get(binding.sessionId)
+      if (agent) await attach(agent, true)
+    }
+  }
+
+  async function upgradeTaskTitle(agent, binding, bot) {
+    if (binding?.kind !== 'task' || !binding.taskId || !agent.session) return
+    const titles = ctx.get('sessionTitle', false)
+    if (!titles?.get || !titles?.rename) return
+    const task = await store.getTask(binding.taskId)
+    const title = String(task?.title || '').trim().slice(0, 80)
+    if (!title || task.sessionId !== binding.sessionId) return
+    const legacy = (bot.name + ' · ' + task.id).trim().slice(0, 80)
+    if (titles.get(agent.session)?.title === legacy && legacy !== title) {
+      await titles.rename(agent.session, title)
+    }
+  }
+
+  async function attach(agent, refresh = false) {
     const sessionId = sessionIdOfAgent(agent)
-    if (!sessionId || attached.get(sessionId) === agent) return
+    if (!sessionId || (!refresh && attached.get(sessionId) === agent)) return
     detach(sessionId)
     attached.set(sessionId, agent)
     const bot = await store.findBotBySession(sessionId)
@@ -529,20 +583,23 @@ export function createService({ ctx, store, log }) {
       return
     }
     const privateChat = binding?.kind === 'private'
-    if (!privateChat) grantFullAccess(agent)
+    if (!privateChat && !refresh) grantFullAccess(agent)
+    const ready = []
+    if (!privateChat) ready.push(upgradeTaskTitle(agent, binding, bot).catch(e => trace('legacy title: ' + e.message)))
     const text = botPrompt(bot, privateChat)
     const disposePersona = applyPersona(agent, text)
     const disposeRoster = bot.isOrchestrator ? applyRoster(agent, bot) : () => {}
     const disposeTools = restrictTools(agent, bot.isOrchestrator ? ORCHESTRATOR_DENY : WORKER_DENY)
-    const disposeSkills = guardSkills(agent, bot)
+    const disposeSkills = guardSkills(agent, bot, binding?.workspaceId, ready)
     disposers.set(sessionId, () => {
       disposePersona()
       disposeRoster()
       disposeTools()
       disposeSkills()
     })
+    await Promise.all(ready)
     log(`dsh-bots: attached ${bot.isOrchestrator ? 'orchestrator' : 'worker'} bot ${bot.id} to ${sessionId}`)
-    if (bot.isOrchestrator) void flushPendingNotifications().catch((error) => log('dsh-bots: flush failed', error))
+    if (bot.isOrchestrator && !refresh) void flushPendingNotifications().catch((error) => log('dsh-bots: flush failed', error))
   }
 
   function detach(sessionId) {
@@ -732,14 +789,7 @@ export function createService({ ctx, store, log }) {
     const registry = agents()
     if (!registry) return
     let agent = typeof registry.get === 'function' ? registry.get(sessionId) : null
-    if (!agent && typeof registry.resume === 'function') {
-      try {
-        const resumed = await registry.resume({ resumeSessionId: sessionId })
-        agent = resumed && resumed.agent ? resumed.agent : resumed
-      } catch (error) {
-        trace('resume for rebind failed: ' + String(error && error.message ? error.message : error))
-      }
-    }
+    if (!agent) agent = await resumeSession(sessionId)
     if (!agent) { trace('rebind ' + sessionId + ': no live agent yet'); return }
     attached.delete(sessionId)
     detach(sessionId)
@@ -830,8 +880,15 @@ export function createService({ ctx, store, log }) {
 
   async function resumeSession(sessionId) {
     const registry = agents()
-    if (!registry || typeof registry.resume !== 'function') return null
     try {
+      // The controller restores the DSH preset, including filesystem skills.
+      // A raw registry.resume alone only attaches global providers in DSH 0.3.
+      const controller = ctx.get('sessionController', false)
+      if (typeof controller?.resolveAgent === 'function') {
+        const resolved = await controller.resolveAgent(sessionId)
+        return resolved?.agent || null
+      }
+      if (!registry || typeof registry.resume !== 'function') return null
       const result = await registry.resume({ resumeSessionId: sessionId })
       return result && result.agent ? result.agent : result || null
     } catch (error) {
@@ -933,7 +990,7 @@ export function createService({ ctx, store, log }) {
       taskId: task.id,
       workspacePath: await workspacePathFor(wanted),
       workspaceId: wanted,
-      title: bot.name + ' · ' + task.id,
+      title: task.title || task.id,
     })
     await store.updateTask(task.id, { sessionId: created.sessionId })
     await store.bindSession({ sessionId: created.sessionId, botId: bot.id, kind: 'task', taskId: task.id, workspaceId: wanted })
@@ -1360,6 +1417,8 @@ export function createService({ ctx, store, log }) {
     WORKER_TOOLS,
     createUserMessage: userMessage,
     skillGuardFor: guardSkills,
+    skillCatalog,
+    refreshBot,
     debug: () => traces.slice(-30),
   }
 }

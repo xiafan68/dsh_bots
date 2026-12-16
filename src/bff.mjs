@@ -3,7 +3,7 @@ import { ALIGNMENTS, STATUSES, PRIORITY_LIST } from './store.mjs'
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v49-workbench'
+export const BUILD = 'v50-skills'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)
@@ -90,6 +90,14 @@ export function createApi({ ctx, store, service, log }) {
         return sendJson(res, 200, { ...state, alignments: ALIGNMENTS, inbox, build: BUILD, statuses: STATUSES, priorities: PRIORITY_LIST, trace: typeof service.debug === 'function' ? service.debug() : [] })
       }
 
+      if (url.pathname === '/dsh-bots/skills' && method === 'GET') {
+        const catalog = await service.skillCatalog({
+          workspaceId: url.searchParams.get('workspaceId'),
+          botId: url.searchParams.get('botId'),
+        })
+        return sendJson(res, 200, catalog)
+      }
+
       if (path === '/agents' && method === 'GET') {
         const acp = typeof service.acp === 'function' ? service.acp() : null
         if (!acp) return sendJson(res, 200, { ok: false, error: '外部 agent 运行时不可用', agents: [] })
@@ -117,6 +125,7 @@ export function createApi({ ctx, store, service, log }) {
         const body = await readBody(req)
         const bot = await store.updateBot(botMatch[1], body)
         if (!bot) return sendJson(res, 404, { error: 'bot not found' })
+        await service.refreshBot(bot.id).catch(error => log('refresh bot settings failed', error))
         return sendJson(res, 200, { bot })
       }
       if (botMatch && method === 'DELETE') {
@@ -392,7 +401,10 @@ export function createApi({ ctx, store, service, log }) {
       // DSH 0.3 gates WebRoute behind an explicit auth policy (default
       // "required" yields 401 for browser fetches). The panel is a local
       // plugin UI, so anonymous access matches the pre-0.3 behavior.
-      return webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, auth: 'anonymous', handler: (req, res) => void handle(req, res) })
+      const handler = (req, res) => void handle(req, res)
+      const disposeApi = webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, auth: 'anonymous', handler })
+      const disposeSkills = webServer.register({ kind: 'exact', path: '/dsh-bots/skills', auth: 'required', handler })
+      return () => { disposeSkills(); disposeApi() }
     },
   }
 }
