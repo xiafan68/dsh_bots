@@ -58,6 +58,7 @@ const store = {
   },
 }
 const service = {
+  listWorkspaces: async () => [{id:'home', path:dir, default:true}],
   async finishRound(taskId, info) {
     finished.push({ taskId, ...info })
     const current = store.tasks.get(taskId)

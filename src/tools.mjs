@@ -40,12 +40,16 @@ const textOutput = (decl) => ({
   ...(decl.output || {}),
 })
 
+const additionalWorkspaces = { type: 'array', items: { type: 'string' },
+  description: '本任务需要的附加工作区 ID 列表，仅选择任务明确需要的目录。传空数组清除。' }
+
 function fmtTask(task) {
   const assignee = task.assignee ? `${task.assignee.kind}:${task.assignee.id}` : '未指派'
   const lines = [
     `${task.id}  [${task.status}]  ${task.title}`,
     `指派 ${assignee} · 优先级 ${task.priority} · agentRequired ${task.agentRequired ? 'yes' : 'no'}${task.workspaceId ? ` · workspace ${task.workspaceId}` : ''}${task.sessionId ? ` · 会话 ${task.sessionId}` : ''}`,
   ]
+  if (task.additionalWorkspaceIds?.length) lines.push('附加工作区 ' + task.additionalWorkspaceIds.join('、'))
   if (task.humanReview) lines.push('由用户验收，交付或受阻时请等待用户在协作台处理。')
   if (task.alignment) lines.push('协作约定：' + ALIGNMENTS[task.alignment])
   if (task.brief.trim()) lines.push(`说明：${task.brief.trim()}`)
@@ -176,6 +180,7 @@ export function registerTools({ ctx, store, service, log }) {
       alignment: { type: 'string', enum: Object.keys(ALIGNMENTS), description: '对齐方式：decision 关键决定、stage 分阶段、exception 异常、delivery 交付验收、explore 仅探索' },
       status: { type: 'string', description: 'backlog / todo，默认 todo（todo 表示可以派了）' },
       notify: { type: 'string', description: '任务结束时怎么通知主控：silent（只进收件箱）/ visible（发可见通知）；留空按默认' },
+      additional_workspace_ids: additionalWorkspaces,
       workspace_id: { type: 'string', description: '任务绑定的 workspace（id 或绝对路径）；留空继承你当前会话所在的 workspace。可选的 id 见系统提示里的「可用的 workspace」清单。执行 bot 的会话会开在这个 workspace 里' },
     },
     async run({ args, store, exec, service }) {
@@ -188,17 +193,12 @@ export function registerTools({ ctx, store, service, log }) {
       // A task inherits the caller's workspace so its session lands in the same
       // project instead of the profile default directory; an explicit
       // workspace_id wins so the board can retarget a task after the fact.
-      let workspaceId = null
-      try {
-        workspaceId = args.workspace_id ? await service.normalizeWorkspace(String(args.workspace_id)) : null
-        if (!workspaceId) {
-          const cwd = service.agentCwdOf(exec && exec.agent)
-          workspaceId = await service.workspaceIdForCwd(cwd)
-        }
-      } catch (error) {
-        workspaceId = null
-      }
+      const workspaceId = args.workspace_id
+        ? await service.normalizeWorkspace(String(args.workspace_id))
+        : await service.workspaceIdForCwd(service.agentCwdOf(exec?.agent))
+      if (args.workspace_id && !workspaceId) return '指定工作区不存在，请重新选择。'
       const task = await store.createTask({
+        additionalWorkspaceIds: args.additional_workspace_ids,
         title: args.title,
         brief: args.brief || '',
         assignee,
@@ -260,6 +260,7 @@ export function registerTools({ ctx, store, service, log }) {
       priority: { type: 'string', description: 'low / normal / high / urgent' },
       notify: { type: 'string', description: 'silent / visible；留空恢复默认' },
       result: { type: 'string', description: '验收结论或最终结果' },
+      additional_workspace_ids: additionalWorkspaces,
       workspace_id: { type: 'string', description: '把任务改绑到另一个 workspace（id 或绝对路径）；留空不动。改了之后执行会话仍开在旧目录，派发时会自动重建，也可以直接 task_new_session' },
     },
     async run({ args, store, service }) {
@@ -282,6 +283,7 @@ export function registerTools({ ctx, store, service, log }) {
         priority: args.priority,
         notify: args.notify,
         result: args.result,
+        additionalWorkspaceIds: args.additional_workspace_ids,
         ...(workspaceId ? { workspaceId } : {}),
       })
       if (!task) return `没有任务 ${args.task_id}。`

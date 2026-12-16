@@ -1,3 +1,4 @@
+import { workspaceScope, sameDirectory } from './workspaces.mjs'
 import { delegationGuide } from './store.mjs'
 import { randomUUID } from 'node:crypto'
 
@@ -91,9 +92,8 @@ export function createService({ ctx, store, log, botSkills }) {
   async function normalizeWorkspace(value) {
     if (!value) return null
     const text = String(value)
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text)) return text
-    if ((await listWorkspaces()).some(w => w.id === text)) return text
-    return workspaceIdForCwd(text)
+    const rows = await listWorkspaces()
+    return rows.find(w => w.id === text || sameDirectory(w.path, text))?.id || null
   }
 
   async function renameSession(sessionId, title, agent) {
@@ -234,19 +234,6 @@ export function createService({ ctx, store, log, botSkills }) {
     return 'none'
   }
 
-  function liveCwd() {
-    const registry = agents()
-    const list = registry && typeof registry.list === 'function' ? registry.list() : []
-    for (const item of Array.isArray(list) ? list : []) {
-      const agent = item && item.agent ? item.agent : item
-      if (!agent) continue
-      for (const value of [agent.identity && agent.identity.cwd, agent.meta && agent.meta.cwd, agent.options && agent.options.cwd]) {
-        if (typeof value === 'string' && value) return value
-      }
-    }
-    return undefined
-  }
-
   // Debug helper: what the orchestrator's pull-based inbox currently holds.
   function inboxText() {
     const pending = store.peek((data) => (data.notifications || []).filter((item) => !item.delivered && item.target === 'orchestrator' && !item.urgent))
@@ -267,7 +254,7 @@ export function createService({ ctx, store, log, botSkills }) {
     return parts.join('\n\n')
   }
 
-  function taskPrompt(task, bot) {
+  function taskPrompt(task, bot, scope) {
     const lines = []
     lines.push(`【任务板 · ${task.id}】${task.title}`)
     lines.push('')
@@ -277,6 +264,9 @@ export function createService({ ctx, store, log, botSkills }) {
     lines.push(`指派人：${bot ? bot.name : '未指派'}　优先级：${task.priority}`)
     lines.push('')
     lines.push(delegationGuide(task))
+    if (scope.additionalDirectories.length) {
+      lines.push('主工作区：' + scope.cwd, '本轮可按需参考以下附加工作区，遵守现有文件权限：', ...scope.additionalDirectories)
+    }
     lines.push('开始前先 task_get 读一遍任务；完成后必须 task_complete 并附上证据；做不下去就 task_block 说明缺什么。')
     return lines.join('\n')
   }
@@ -628,30 +618,6 @@ export function createService({ ctx, store, log, botSkills }) {
     return store.findBotBySession(sessionId)
   }
 
-  function defaultCwd() {
-    try {
-      const workingDirectory = ctx.get('workingDirectory', false)
-      if (workingDirectory) {
-        const current = typeof workingDirectory.current === 'function' ? workingDirectory.current() : workingDirectory.current
-        if (typeof current === 'string') return current
-        if (current && typeof current.path === 'string') return current.path
-      }
-    } catch {
-      /* best effort */
-    }
-    try {
-      const workspaces = ctx.get('workspaces', false)
-      if (!workspaces) return undefined
-      const current = typeof workspaces.current === 'function' ? workspaces.current() : workspaces.current
-      if (current && typeof current.path === 'string') return current.path
-      const list = typeof workspaces.list === 'function' ? workspaces.list() : workspaces.list
-      if (Array.isArray(list) && list.length && typeof list[0].path === 'string') return list[0].path
-    } catch {
-      /* best effort */
-    }
-    return undefined
-  }
-
   // A session announced through sessionController has no model route of its own:
   // without a selectModel record every turn fails with "has no provider/model".
   async function defaultModelSelection() {
@@ -716,44 +682,15 @@ export function createService({ ctx, store, log, botSkills }) {
   async function ensureSession({ botId, taskId, workspacePath, workspaceId: explicitWorkspaceId, title }) {
     const registry = agents()
     if (!registry || typeof registry.create !== 'function') throw new Error('agents service unavailable')
-    let cwd = workspacePath || liveCwd() || defaultCwd() || process.cwd()
-    // Sessions must be announced through the host controller: the Web client only
-    // learns about a session it has never listed when the host broadcasts it, and
-    // uiWorkspace.openSession() falls back to the workspace picker for unknown ids.
+    const cwd = workspacePath
+    const workspaceId = explicitWorkspaceId
+    if (!cwd || !workspaceId) throw new Error('工作区不可用，请重新选择。')
     const controller = ctx.get('sessionController', false)
-    trace('ensureSession cwd=' + cwd + ' controller=' + (controller ? typeof controller.create : 'none'))
     let sessionId = null
     let announced = false
-    let workspaceId = explicitWorkspaceId || null
-    const workspaceRegistry = ctx.get('workspaceRegistry', false)
-    if (!workspaceId && workspaceRegistry && typeof workspaceRegistry.resolveByPath === 'function') {
-      try {
-        const workspace = await workspaceRegistry.resolveByPath(cwd)
-        if (workspace) workspaceId = workspace.workspaceId || workspace.id || null
-      } catch (error) {
-        trace('resolveByPath failed: ' + String(error && error.message ? error.message : error))
-      }
-    }
-    // Without a workspace the announced session cannot be opened by the Web client
-    // (openSession falls back to the workspace picker), so fall back to the default
-    // workspace instead of creating a session that only lives in the cwd.
-    if (!workspaceId) {
-      try {
-        const all = await listWorkspaces()
-        const fallback = (Array.isArray(all) ? all.find(entry => entry && entry.default) : null) || (Array.isArray(all) ? all[0] : null)
-        if (fallback) {
-          workspaceId = fallback.id || null
-          if (!explicitWorkspaceId && fallback.path) cwd = fallback.path
-          trace('default workspace fallback -> ' + String(workspaceId))
-        }
-      } catch (error) {
-        trace('default workspace fallback failed: ' + String(error && error.message ? error.message : error))
-      }
-    }
-    trace('workspaceId for ' + cwd + ' = ' + String(workspaceId))
     if (controller && typeof controller.create === 'function') {
       try {
-        const created = await controller.create(workspaceId ? { workspaceId } : { cwd })
+        const created = await controller.create({ workspaceId })
         if (created && created.sessionId) {
           sessionId = created.sessionId
           announced = true
@@ -810,9 +747,8 @@ export function createService({ ctx, store, log, botSkills }) {
   }
 
   async function createPrivate(bot) {
-    const home = (await listWorkspaces()).find(w => w.default)
-    if (!home?.id || !home.path) throw new Error('默认工作区不可用，请先在 DSH 中设置默认工作区。')
-    const created = await ensureSession({ botId: bot.id, title: bot.name, workspacePath: home.path, workspaceId: home.id })
+    const home = await workspaceScope(await listWorkspaces())
+    const created = await ensureSession({ botId: bot.id, title: bot.name, workspacePath: home.cwd, workspaceId: home.workspaceId })
     await store.updateBot(bot.id, { sessionId: created.sessionId })
     return { sessionId: created.sessionId, created: true }
   }
@@ -827,8 +763,7 @@ export function createService({ ctx, store, log, botSkills }) {
         acpRuntime.resetChat(bot.id)
         trace('reset acp chat for ' + bot.id)
       }
-      const opened = await acpRuntime.openChat(bot.id)
-      return { sessionId: opened.sessionId, kind: 'acp', botId: bot.id, agent: opened.agent, cwd: opened.cwd, created: false }
+      return acpRuntime.openChat(bot.id, options.workspaceId)
     }
     // A bot owns exactly one private conversation: once it exists, every open
     // reuses it. The Web client only creates one when there is nothing to reuse.
@@ -978,10 +913,8 @@ export function createService({ ctx, store, log, botSkills }) {
   // Replace a task's session instead of silently reusing the wrong one: the old
   // conversation is abandoned (unbound, so it stops posing as this task's chat)
   // and a fresh session is created in the requested workspace.
-  async function rebuildTaskSession(task, bot, options = {}) {
-    const wanted = await normalizeWorkspace(
-      options.workspaceId !== undefined ? options.workspaceId : task.workspaceId || bot.workspaceId,
-    )
+  async function rebuildTaskSession(task, bot, scope) {
+    const wanted = scope.workspaceId
     const previous = task.sessionId ? String(task.sessionId) : null
     if (previous) {
       detach(previous)
@@ -991,7 +924,7 @@ export function createService({ ctx, store, log, botSkills }) {
     const created = await ensureSession({
       botId: bot.id,
       taskId: task.id,
-      workspacePath: await workspacePathFor(wanted),
+      workspacePath: scope.cwd,
       workspaceId: wanted,
       title: task.title || task.id,
     })
@@ -1006,35 +939,32 @@ export function createService({ ctx, store, log, botSkills }) {
     return { sessionId: created.sessionId, previousSessionId: previous, workspaceId: wanted, agent: created.agent }
   }
 
-  async function ensureTaskAgent(task, bot) {
+  async function ensureTaskAgent(task, bot, scope) {
     const registry = agents()
     if (!registry) throw new Error('agents service unavailable')
-    const wantedId = await normalizeWorkspace(task.workspaceId || bot.workspaceId)
+    const wantedId = scope.workspaceId
     if (task.sessionId) {
       const binding = await store.bindingFor(task.sessionId).catch(() => null)
       const boundId = binding && binding.workspaceId ? String(binding.workspaceId) : null
       // The workspace was corrected after this conversation was born: keep going
       // would edit the old directory, so rebuild in the right one.
-      if ((binding && (binding.kind !== 'task' || binding.botId !== bot.id || binding.taskId !== task.id)) || (wantedId && boundId && boundId !== wantedId)) {
+      if (binding?.kind !== 'task' || binding.botId !== bot.id || binding.taskId !== task.id || boundId !== wantedId) {
         trace(`task ${task.id} session ${task.sessionId} bound to ${boundId} but wants ${wantedId}: rebuilding`)
-        const rebuilt = await rebuildTaskSession(task, bot)
+        const rebuilt = await rebuildTaskSession(task, bot, scope)
         return { agent: rebuilt.agent, sessionId: rebuilt.sessionId, rebuilt: true }
       }
       const live = typeof registry.get === 'function' ? registry.get(task.sessionId) : null
-      if (live) {
-        grantFullAccess(live)
-        return { agent: live, sessionId: task.sessionId, rebuilt: false }
-      }
-      const resumed = await resumeSession(task.sessionId)
-      if (resumed) {
-        grantFullAccess(resumed)
-        return { agent: resumed, sessionId: task.sessionId, rebuilt: false }
+      const agent = live || await resumeSession(task.sessionId)
+      const cwd = agentCwdOf(agent)
+      if (agent && (!cwd || sameDirectory(cwd, scope.cwd))) {
+        grantFullAccess(agent)
+        return { agent, sessionId: task.sessionId, rebuilt: false }
       }
       trace(`task ${task.id} session ${task.sessionId} cannot be resumed: rebuilding`)
-      const rebuilt = await rebuildTaskSession(task, bot)
+      const rebuilt = await rebuildTaskSession(task, bot, scope)
       return { agent: rebuilt.agent, sessionId: rebuilt.sessionId, rebuilt: true }
     }
-    const rebuilt = await rebuildTaskSession(task, bot)
+    const rebuilt = await rebuildTaskSession(task, bot, scope)
     return { agent: rebuilt.agent, sessionId: rebuilt.sessionId, rebuilt: true }
   }
 
@@ -1049,12 +979,16 @@ export function createService({ ctx, store, log, botSkills }) {
     const bot = task.assignee && task.assignee.kind === 'bot' ? await store.getBot(task.assignee.id) : null
     if (!bot) return { ok: false, error: `任务 ${task.id} 还没有指派给具体 bot；先 task_assign 再新开会话` }
     if (isAcpBot(bot)) return { ok: false, error: `${bot.name} 是外部 agent（ACP），没有 DSH 会话可换；直接 task_dispatch 重新执行即可` }
+    let scope
+    try {
+      scope = await workspaceScope(await listWorkspaces(), options.workspaceId ?? (task.workspaceId || bot.workspaceId), task.additionalWorkspaceIds)
+    } catch (error) { return { ok: false, error: error.message } }
     if (task.activeRoundId) {
       // The abandoned conversation must not keep editing the wrong directory while
       // its replacement starts.
       await stopRound(task.id, { reason: '为任务新建执行会话，旧会话作废', silent: true }).catch(() => {})
     }
-    const rebuilt = await rebuildTaskSession(task, bot, { workspaceId: options.workspaceId })
+    const rebuilt = await rebuildTaskSession(task, bot, scope)
     await rebind(rebuilt.sessionId)
     return {
       ok: true,
@@ -1187,32 +1121,29 @@ export function createService({ ctx, store, log, botSkills }) {
     let bot = null
     if (task.assignee && task.assignee.kind === 'bot') bot = await store.getBot(task.assignee.id)
     if (!bot) return { ok: false, error: `任务 ${task.id} 还没有指派给具体 bot；先 task_assign，或把 agentRequired 关掉自己处理` }
-    // A task filed before workspaces existed (or created by a tool that could
-    // not see one) adopts the bot's workspace on first dispatch, so the session
-    // it spawns is filed under that project too.
-    if (!task.workspaceId && bot.workspaceId) {
-      const adopted = await normalizeWorkspace(bot.workspaceId)
-      if (adopted) {
-        await store.updateTask(task.id, { workspaceId: adopted })
-        task.workspaceId = adopted
-      }
-      trace('task ' + task.id + ' adopted workspace ' + bot.workspaceId)
-    }
     if (bot.archived) return { ok: false, error: `bot ${bot.name} 已归档` }
+    let scope
+    try {
+      scope = await workspaceScope(await listWorkspaces(), task.workspaceId || bot.workspaceId, task.additionalWorkspaceIds)
+      if (task.workspaceId !== scope.workspaceId) {
+        await store.updateTask(task.id, { workspaceId: scope.workspaceId, expectedUpdatedAt: task.updatedAt })
+        task.workspaceId = scope.workspaceId
+      }
+    } catch (error) { return { ok: false, error: error.message } }
 
     // External coding agents (Claude Code / Codex / Gemini CLI / Antigravity …)
     // run over ACP in the task's workspace instead of a DSH session. They get
     // the same round lifecycle, only the executor is a child process.
-    if (isAcpBot(bot)) return dispatchAcpTask(task, bot)
+    if (isAcpBot(bot)) return dispatchAcpTask(task, bot, scope)
 
-    const { sessionId } = await ensureTaskAgent(task, bot)
+    const { sessionId } = await ensureTaskAgent(task, bot, scope)
     // The agent is created before the session->bot binding exists, so its first
     // attach saw "no bot binding". Re-apply persona, tool set and skill guard now
     // that the task session is bound to this bot.
     await rebind(sessionId)
     const round = await store.startRound({ taskId: task.id, botId: bot.id, sessionId })
     try {
-      await deliver(sessionId, taskPrompt(task, bot))
+      await deliver(sessionId, taskPrompt(task, bot, scope))
     } catch (error) {
       await finishRound(task.id, { status: 'failed', note: `投递失败：${error && error.message ? error.message : error}`, silent: true })
       return { ok: false, error: `无法把任务投递到 ${bot.name} 的会话：${error && error.message ? error.message : error}` }
@@ -1225,7 +1156,7 @@ export function createService({ ctx, store, log, botSkills }) {
   // Hand the task to a local coding agent through ACP. The runtime owns the
   // child process and calls finishRound back when the agent's turn ends, so the
   // board behaves exactly as it does for a DSH worker session.
-  async function dispatchAcpTask(task, bot) {
+  async function dispatchAcpTask(task, bot, scope) {
     if (!acpRuntime) return { ok: false, error: '外部 agent 运行时不可用（插件未初始化完成）' }
     const launch = await acpRuntime.resolveLaunch(bot)
     if (!launch) {
@@ -1235,7 +1166,7 @@ export function createService({ ctx, store, log, botSkills }) {
       }
     }
     const round = await store.startRound({ taskId: task.id, botId: bot.id, sessionId: null })
-    const started = await acpRuntime.startTaskRun({ task, bot, roundId: round.id })
+    const started = await acpRuntime.startTaskRun({ task, bot, roundId: round.id, scope })
     if (!started.ok) {
       await finishRound(task.id, { status: 'failed', note: started.error }).catch((error) =>
         log('dsh-bots: acp dispatch failure notice failed', error),

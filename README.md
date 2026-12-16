@@ -52,7 +52,7 @@ Bots + 共享任务看板，作为 DSH 插件安装在侧栏。人可以直接�
 - **私聊**：点外部 agent bot 的「私聊」打开 ACP 对话弹窗，消息逐条投递，正文、思考、工具调用、权限请求、状态实时滚动显示；支持「停止」与「重置会话」（结束进程、清空上下文）。
 - **执行记录**：任务详情里「执行会话」一行会显示为「外部 agent · 名字」，可打开执行记录，看到这次跑的完整事件流、最终输出、错误与 cwd。
 - **权限策略**：目前对 ACP 的 `session/request_permission` 一律按 allow 处理（等价于 DSH 任务的 `danger-full-access`），权限请求会作为一条事件出现在记录里；需要人工审批的细粒度策略留待后续。
-- **冷却与隔离**：私聊的 ACP 进程按 bot 复用，空闲 20 分钟自动退出；任务执行 30 分钟超时；每次任务执行落盘到 `$DSH_HOME/storages/dsh-bots/acp-runs/<runId>.json` 方便复盘。任务会话 cwd 取任务/ bot 的 workspace 路径，取不到时退回宿主 cwd。
+- **冷却与隔离**：私聊的 ACP 进程按 bot 复用，空闲 20 分钟自动退出；任务执行 30 分钟超时；每次任务执行落盘到 `$DSH_HOME/storages/dsh-bots/acp-runs/<runId>.json` 方便复盘。任务以 DSH 工作区为项目，支持附加目录。外部 Bot 私聊默认跟随 DSH，可在顶部切换工作区。目录失效会阻止执行。详见[工作区与项目](docs/workbench.md#工作区与项目)。
 - **角色设定与技能**。私聊和任务都优先通过 ACP 的 `systemPrompt` 追加角色设定。Antigravity 声明原生扩展后使用 `_meta.antigravity.systemPrompt.append`。其他不支持或明确拒绝的引擎随消息接收设定。专属技能通过 `bot_skill_list` 和 `bot_skill_read` 提供。外部引擎自己的技能由引擎管理。
 - **回归用例**：`node tests/acp.test.mjs`（假 ACP agent + 假任务板，覆盖握手、prompt、工具事件、权限、失败/受阻、bridge token 与探测结构）。
 

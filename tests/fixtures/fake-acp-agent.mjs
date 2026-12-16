@@ -46,7 +46,7 @@ async function handle(message) {
       agentCapabilities: {
         loadSession: false,
         promptCapabilities: { image: false, audio: false, embeddedContext: false },
-        sessionCapabilities: { systemPrompt: ['standard','reject'].includes(mode), additionalDirectories: false },
+        sessionCapabilities: { systemPrompt: ['standard','reject'].includes(mode), additionalDirectories: mode === 'single' ? false : {} },
         ...(mode === 'agy' ? { _meta: { antigravity: { systemPrompt: { append: true } } } } : {}),
       },
       agentInfo: { name: 'fake-acp', version: '0.0.1' },
@@ -58,7 +58,7 @@ async function handle(message) {
   if (method === 'session/new') {
     if (mode === 'reject' && params.systemPrompt) return fail(id, -32602, 'systemPrompt unsupported')
     const sessionId = `sess-${nextSession++}`
-    sessions.set(sessionId, { cwd: params && params.cwd, gotMcp: Boolean(params && params.mcpServers && params.mcpServers.length), gotSystemPrompt: Boolean(params && params.systemPrompt), system: params.systemPrompt, meta: params._meta })
+    sessions.set(sessionId, { cwd: params.cwd, processCwd: process.cwd(), additionalDirectories: params.additionalDirectories, gotMcp: Boolean(params && params.mcpServers && params.mcpServers.length), gotSystemPrompt: Boolean(params && params.systemPrompt), system: params.systemPrompt, meta: params._meta })
     respond(id, { sessionId, modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] } })
     return
   }

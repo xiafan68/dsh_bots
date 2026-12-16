@@ -3,7 +3,7 @@ import { ALIGNMENTS, STATUSES, PRIORITY_LIST } from './store.mjs'
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v52-task-dialog'
+export const BUILD = 'v53-workspaces'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)
@@ -148,6 +148,7 @@ export function createApi({ ctx, store, service, log }) {
         const result = await service.openBotChat(chatMatch[1], {
           cwd: asString(body.cwd),
           sessionId: asString(body.sessionId),
+          workspaceId: typeof body.workspaceId === 'string' ? body.workspaceId : undefined,
           peek: body.peek === true,
           replace: body.replace === true,
           reset: body.reset === true,
@@ -166,7 +167,7 @@ export function createApi({ ctx, store, service, log }) {
         if (!bot) return sendJson(res, 404, { error: 'bot not found' })
         if (!bot.runtime || bot.runtime.kind !== 'acp') return sendJson(res, 409, { error: `${bot.name} 不是外部 agent bot` })
         try {
-          const run = await acp.sendChat(botId, asString(body.text))
+          const run = await acp.sendChat(botId, asString(body.text), { workspaceId: body.workspaceId, cwd: body.cwd })
           return sendJson(res, 200, { ok: true, run })
         } catch (error) {
           return sendJson(res, 500, { error: error && error.message ? error.message : String(error) })
@@ -226,6 +227,7 @@ export function createApi({ ctx, store, service, log }) {
           agentRequired: body.agentRequired,
           priority: body.priority,
           notify: body.notify,
+          additionalWorkspaceIds: body.additionalWorkspaceIds,
           labels: body.labels,
           workspaceId: body.workspaceId || null,
         })

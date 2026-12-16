@@ -16,7 +16,7 @@ const fake = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.
 const skill = '---\nname: review\ndescription: 核对发布清单\n---\n内部测试规程'
 async function setup(t, mode) {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-library-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  t.after(() => rm(dir, { recursive:true, force:true, maxRetries:5 }))
   const library = createBotSkills(join(dir, 'skills'))
   await library.add(skill)
   const store = new BotsStore({ dir })
@@ -89,9 +89,10 @@ test('ACP 令牌仅允许启动时与当前挂载的交集，拒绝跨 Bot 读�
 
 for (const mode of ['standard','agy','none','reject']) {
   test('ACP 私聊、任务、更新设定 · ' + mode, async t => {
+    let acp
+    t.after(async () => acp?.dispose())
     const { store, bot, library, dir } = await setup(t, mode)
-    const acp = createAcpRuntime({store, service:{ botSkills:library }, storageDir:dir})
-    t.after(() => acp.dispose())
+    acp = createAcpRuntime({store, service:{ botSkills:library, listWorkspaces:async()=>[{id:'home',path:dir,default:true}] }, storageDir:dir})
     async function check(run, persona) {
       for (let i=0; i<250; i++) {
         const status = acp.getRun(run.id)

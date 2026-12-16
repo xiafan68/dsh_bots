@@ -1,6 +1,10 @@
+import { fileURLToPath } from 'node:url'
+import { setTimeout as wait } from 'node:timers/promises'
+import { createAcpRuntime } from '../src/acp/runtime.mjs'
+import { workspaceScope } from '../src/workspaces.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BotsStore, delegationGuide } from '../src/store.mjs'
@@ -9,12 +13,14 @@ import { createService } from '../src/service.mjs'
 async function setup(t) {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-bots-workbench-'))
   t.after(() => rm(dir, {force:true, recursive:true}))
+  const work=join(dir,'work')
+  await mkdir(work)
   const store = new BotsStore({dir})
-  const bot = await store.createBot({name:'开发', workspaceId:'/work'})
+  const bot = await store.createBot({name:'开发', workspaceId:work})
   const calls = [], prompts = [], agents = new Map()
   const registry = {
     state:{defaultWorkspaceId:'home'},
-    list:()=>[{id:'work',path:'/work'}, {id:'home',path:'/home'}],
+    list:()=>[{id:'work',path:work}, {id:'home',path:dir}],
     resolveByPath:path=>registry.list().find(w=>w.path===path),
   }
   const host = {
@@ -32,7 +38,7 @@ async function setup(t) {
     },
   }
   const service = createService({ctx:{get:name=>host[name]},store,log:()=>{}})
-  return {store,service,bot,registry,calls,prompts,host,agents}
+  return {store,service,bot,registry,calls,prompts,host,agents,work}
 }
 
 test('任务用标题命名，私聊保留 Bot 名，只有精确匹配的旧自动标题才更新',async t=>{
@@ -73,13 +79,13 @@ test('宿主提供会话恢复时保留 DSH 预设和技能提供者',async t=>{
 })
 
 test('技能目录按工作区和模型可调用性过滤，使用已打开的会话读取文件技能，不创建新会话',async t=>{
-  const {host,service,calls}=await setup(t)
+  const {host,service,calls,work}=await setup(t)
   const live={session:{id:'existing'}}
   host.skills={list:async({cwd,scope})=>[
     {name:'office',description:'文档',source:'bundled',path:'private'},
     {name:'manual',invocation:{modelInvocable:false}},
     ...(scope===live?[{name:'team',source:'user-agents'},{name:'session-only',source:'runtime'}]:[]),
-    ...(cwd==='/work'?[{name:'project',source:'project-dsh'}]:[]),
+    ...(cwd===work?[{name:'project',source:'project-dsh'}]:[]),
   ]}
   assert.equal((await service.skillCatalog()).scoped,false)
   host.agents.list=()=>[live]
@@ -94,14 +100,14 @@ test('技能目录按工作区和模型可调用性过滤，使用已打开的�
 })
 
 test('技能留空时不限制，选定技能后允许当前任务项目技能，恢复默认后移除限制',async t=>{
-  const {host,service,store,bot,agents}=await setup(t)
+  const {host,service,store,bot,agents,work}=await setup(t)
   const task=await store.createTask({title:'检查',workspaceId:'work',assignee:bot.id,status:'todo'})
   const run=await service.newTaskSession(task.id)
   const agent=agents.get(run.sessionId)
   let guard
   agent.ctx={get:name=>name==='tools'?{guard(fn){guard=fn;return ()=>{guard=undefined}}}:null}
   host.skills={list:({cwd,scope})=>{
-    assert.equal(cwd,'/work')
+    assert.equal(cwd,work)
     assert.equal(scope,agent)
     return [{name:'local',source:'project-agents'},{name:'other',source:'user-dsh'}]
   }}
@@ -117,13 +123,13 @@ test('技能留空时不限制，选定技能后允许当前任务项目技能�
 })
 
 test('私聊并发打开、跨工作区复用、显式重置与缺失默认工作区',async t=>{
-  const {store,service,bot,registry,calls} = await setup(t)
-  const open=()=>service.openBotChat(bot.id,{cwd:'/work'})
+  const {store,service,bot,registry,calls,work} = await setup(t)
+  const open=()=>service.openBotChat(bot.id,{cwd:work})
   const [a,b] = await Promise.all([open(),open()])
   assert.equal(a.sessionId,b.sessionId)
   assert.deepEqual(calls,['home'])
   assert.equal((await store.bindingFor(a.sessionId)).workspaceId,'home')
-  assert.equal((await store.getBot(bot.id)).workspaceId,'/work')
+  assert.equal((await store.getBot(bot.id)).workspaceId,work)
   registry.state.defaultWorkspaceId='work'
   assert.equal((await open()).sessionId,a.sessionId)
   const c=await service.openBotChat(bot.id,{reset:true})
@@ -180,4 +186,95 @@ test('决定和验收只写入所见版本，重复提交、空答复、过期�
   assert.equal((await review('accept','',latest.updatedAt)).status,'done')
   assert.equal(await review('accept','',latest.updatedAt),null)
   assert.equal((await store.getTask(task.id)).comments.length,2)
+})
+
+test('主工作区失效、附加目录失效或默认工作区缺失时禁止派发，不回退进程目录', async t => {
+  const {service, store, bot, calls, registry, work} = await setup(t)
+  const task = await store.createTask({title:'目录保护', workspaceId:'deleted', assignee:bot.id})
+  assert.equal((await service.dispatchTask(task.id)).ok,false)
+  assert.equal((await service.newTaskSession(task.id)).ok,false)
+  assert.equal((await store.getTask(task.id)).activeRoundId,null)
+  await store.updateTask(task.id,{workspaceId:'work',additionalWorkspaceIds:['invalid']})
+  assert.match((await service.dispatchTask(task.id)).error,/附加工作区/)
+  assert.deepEqual(calls,[])
+  await assert.rejects(workspaceScope(registry.list(), tmpdir()),/主工作区/)
+  await assert.rejects(workspaceScope(registry.list(), null),/默认工作区/)
+  await rm(work,{recursive:true})
+  await assert.rejects(workspaceScope(registry.list(), 'work'),/无法访问/)
+})
+
+test('DSH 执行会话的主目录保持唯一，附加目录随任务提示传递', async t => {
+  const {service,store,bot,calls,prompts,work}=await setup(t)
+  const task=await store.createTask({title:'联调',assignee:bot.id,workspaceId:'home',additionalWorkspaceIds:['home','work','work']})
+  assert.deepEqual(task.additionalWorkspaceIds,['work'])
+  assert.ok((await service.dispatchTask(task.id)).ok)
+  assert.deepEqual(calls,['home'])
+  assert.ok(prompts[0].content[0].text.includes(work))
+  assert.deepEqual((await store.updateTask(task.id,{workspaceId:'work'})).additionalWorkspaceIds,[])
+})
+
+async function external(t, mode='standard') {
+  let acp
+  t.after(async()=>acp?.dispose())
+  const setupData=await setup(t)
+  const {store,bot,service}=setupData
+  const agent=fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs',import.meta.url))
+  await store.updateBot(bot.id,{runtime:{kind:'acp',command:process.execPath,args:[agent,mode]}})
+  acp=createAcpRuntime({store,service,storageDir:store.dir})
+  service.setAcpRuntime(acp)
+  async function finished(id) {
+    for(let i=0;i<250;i++) {
+      const run=acp.getRun(id)
+      if (run?.endedAt) return run
+      await wait(20)
+    }
+    assert.fail('ACP did not finish')
+  }
+  return {...setupData,acp,finished}
+}
+
+test('外部私聊跟随默认工作区，切换后隔离上下文，不改变任务目录，拒绝旧窗口发送',async t=>{
+  const {acp,bot,store,service,work,finished,registry}=await external(t)
+  const home=await service.openBotChat(bot.id)
+  assert.equal(home.cwd,store.dir)
+  const prior=await acp.sendChat(bot.id,'CHECK_DELIVERY',home)
+  assert.equal(JSON.parse((await finished(prior.id)).output).session.cwd,store.dir)
+  const next=await service.openBotChat(bot.id,{workspaceId:'work'})
+  assert.equal(next.cwd,work)
+  assert.equal(next.lastRunId,null)
+  assert.equal((await store.getBot(bot.id)).chatWorkspaceId,'work')
+  assert.equal((await service.openBotChat(bot.id)).cwd,work)
+  await assert.rejects(acp.sendChat(bot.id,'stale',home),/已变化/)
+  await assert.rejects(service.openBotChat(bot.id,{workspaceId:'missing'}),/不可用/)
+  assert.equal((await acp.openChat(bot.id)).cwd,work)
+  await service.openBotChat(bot.id,{workspaceId:''})
+  assert.equal((await store.getBot(bot.id)).workspaceId,work)
+  registry.state.defaultWorkspaceId='work'
+  assert.equal((await acp.openChat(bot.id)).cwd,work)
+  registry.state.defaultWorkspaceId=null
+  await assert.rejects(acp.sendChat(bot.id,'no default'),/默认工作区/)
+})
+
+test('ACP 主目录同时用于子进程和 session/new，附加目录只传给当前任务',async t=>{
+  const {store,service,bot,work,finished,acp}=await external(t)
+  const task=await store.createTask({title:'CHECK_DELIVERY',workspaceId:'home',additionalWorkspaceIds:['work'],assignee:bot.id})
+  const run=await service.dispatchTask(task.id)
+  const done=await finished(run.runId)
+  const {session,prompt}=JSON.parse(done.output)
+  assert.equal(session.processCwd,store.dir)
+  assert.equal(session.cwd,store.dir)
+  assert.deepEqual(session.additionalDirectories,[work])
+  assert.ok(prompt.includes(work))
+  const chat=await acp.sendChat(bot.id,'CHECK_DELIVERY')
+  assert.equal(JSON.parse((await finished(chat.id)).output).session.additionalDirectories,undefined)
+})
+
+test('引擎不支持附加工作区时中止并标记受阻，不按缺省目录继续',async t=>{
+  const {store,bot,service,finished}=await external(t,'single')
+  const task=await store.createTask({title:'CHECK_DELIVERY',workspaceId:'work',additionalWorkspaceIds:['home'],assignee:bot.id})
+  const run=await service.dispatchTask(task.id)
+  const final=await finished(run.runId)
+  assert.equal(final.status,'failed')
+  assert.match(final.error,/不支持附加工作区/)
+  assert.equal((await store.getTask(task.id)).status,'blocked')
 })

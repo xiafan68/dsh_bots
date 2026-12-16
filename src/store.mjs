@@ -1,3 +1,4 @@
+import { extraIds } from './workspaces.mjs'
 import { selectedSkills } from './bot-skills.mjs'
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -194,6 +195,7 @@ export class BotsStore {
         if (patch[key] !== undefined) bot[key] = patch[key]
       }
       if (patch.botSkills !== undefined) bot.botSkills = selectedSkills(patch.botSkills)
+      if (patch.chatWorkspaceId !== undefined) bot.chatWorkspaceId = patch.chatWorkspaceId || null
       if (patch.skills !== undefined) bot.skills = Array.isArray(patch.skills) ? patch.skills.map(String) : []
       if (patch.runtime !== undefined) bot.runtime = normalizeRuntime(patch.runtime)
       if (patch.isOrchestrator !== undefined) bot.isOrchestrator = Boolean(patch.isOrchestrator)
@@ -248,6 +250,7 @@ export class BotsStore {
         // How the orchestrator learns about this task's round ending:
         // null = follow the global default (silent on hand-off, visible on trouble).
         notify: ['silent', 'visible'].includes(input.notify) ? input.notify : null,
+        additionalWorkspaceIds: extraIds(input.additionalWorkspaceIds ?? [], input.workspaceId),
         labels: Array.isArray(input.labels) ? input.labels.map(String) : [],
         workspaceId: input.workspaceId || null,
         sessionId: input.sessionId || null,
@@ -269,6 +272,10 @@ export class BotsStore {
       if (!task) return null
       if (patch.expectedUpdatedAt !== undefined && patch.expectedUpdatedAt !== task.updatedAt) {
         throw new Error('任务刚刚更新，请重新打开后再修改。')
+      }
+      if (patch.additionalWorkspaceIds !== undefined || patch.workspaceId !== undefined) {
+        task.additionalWorkspaceIds = extraIds(patch.additionalWorkspaceIds ?? task.additionalWorkspaceIds ?? [],
+          patch.workspaceId === undefined ? task.workspaceId : patch.workspaceId)
       }
       if (Object.hasOwn(ALIGNMENTS, patch.alignment)) task.alignment = patch.alignment
       for (const key of ['title', 'brief', 'workspaceId', 'sessionId', 'result', 'acpRunId']) {

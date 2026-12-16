@@ -1,7 +1,8 @@
 import { delegationGuide } from '../store.mjs'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { join } from 'node:path'
+import { workspaceScope } from '../workspaces.mjs'
 import { fileURLToPath } from 'node:url'
 import { AcpClient } from './client.mjs'
 import { createBoardBridge } from './bridge.mjs'
@@ -211,10 +212,16 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
 
   // The optional append capability is negotiated per process. Only retry
   // an explicitly rejected parameter, never a timeout or a failed prompt.
-  async function createSession(client, bot, cwd, grant, persona, delivery) {
+  async function createSession(client, bot, cwd, grant, persona, delivery, extraDirs = []) {
     const params = { cwd, mcpServers: mcpServersFor(grant) }
     let session
     const caps = client.agentCapabilities
+    if (extraDirs.length) {
+      if (!caps?.sessionCapabilities?.additionalDirectories) {
+        throw new Error('这个 Agent 不支持附加工作区。请移除附加目录或更换执行引擎。')
+      }
+      params.additionalDirectories = extraDirs
+    }
     const standard = caps?.sessionCapabilities?.systemPrompt
     const agy = caps?._meta?.antigravity?.systemPrompt?.append === true
     if (persona && (standard || agy)) {
@@ -235,7 +242,7 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     return { session, mode, prefix: mode === 'message' ? '【角色设定】\n' + persona + '\n\n【当前请求】\n' : '' }
   }
 
-  function taskPromptFor(task, bot) {
+  function taskPromptFor(task, bot, scope) {
     const lines = []
     lines.push(`【任务板 · ${task.id}】${task.title}`)
     lines.push('')
@@ -249,16 +256,11 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     lines.push('- 开始前先 board_task_get 读一遍任务全文；')
     lines.push('- 完成后必须 board_task_complete，附上改动、验证方式、未做到的部分；没有证据的「已完成」会被打回；')
     lines.push('- 做不下去就 board_task_block 说明缺什么；有实质进展或需要决策时用 board_task_comment 留言。')
-    lines.push('- 只在当前工作目录内改动文件；不要虚构命令输出或证据。')
+    if (scope.additionalDirectories.length) {
+      lines.push('主工作区：' + scope.cwd, '附加工作区：', ...scope.additionalDirectories,
+        '- 只在本轮列出的工作区内按任务要求改动文件，不要虚构命令输出或证据。')
+    } else lines.push('- 只在当前工作目录内改动文件；不要虚构命令输出或证据。')
     return lines.join('\n')
-  }
-
-  async function resolveCwd(task, bot) {
-    const workspace = (task && task.workspaceId) || (bot && bot.workspaceId) || null
-    let cwd = null
-    if (workspace) cwd = await service.workspacePathFor(workspace).catch(() => null)
-    if (!cwd && workspace && isAbsolute(String(workspace))) cwd = String(workspace)
-    return cwd || process.cwd()
   }
 
   function killLater(client, runId, ms = 1500) {
@@ -280,14 +282,19 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
   }
 
   // ------------------------------------------------------------------ task runs
-  async function startTaskRun({ task, bot, roundId }) {
+  async function startTaskRun({ task, bot, roundId, scope }) {
     if (disposed) return { ok: false, error: 'acp runtime is disposed' }
+    try {
+      scope ??= await workspaceScope(await service.listWorkspaces(), task.workspaceId || bot.workspaceId, task.additionalWorkspaceIds)
+    } catch (error) { return { ok: false, error: error.message } }
+    const {cwd, workspaceId, additionalDirectories} = scope
     const launch = await resolveLaunch(bot)
     if (!launch) return { ok: false, error: `${bot.name} 配置的外部 agent 不可用（未安装或未找到命令）` }
     if (!bridge.url()) await bridge.start()
 
     const run = newRun({
       kind: 'task',
+      cwd, workspaceId, additionalDirectories,
       botId: bot.id,
       taskId: task.id,
       roundId,
@@ -299,8 +306,6 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
 
     const delivery = { listed: false }
     const token = bridge.issue({ onToolsListed: () => { delivery.listed = true }, botSkills: bot.botSkills, runId: run.id, botId: bot.id, taskId: task.id, label: `${bot.name}（${launch.label}）` })
-    const cwd = await resolveCwd(task, bot)
-    run.cwd = cwd
 
     void (async () => {
       let client = null
@@ -311,11 +316,11 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
         push(run, { type: 'status', text: `启动 ${launch.label}（${cwd}）` })
         await client.start()
         run.status = 'running'
-        const { session, prefix, mode } = await createSession(client, bot, cwd, token, await personaText(bot), delivery)
+        const { session, prefix, mode } = await createSession(client, bot, cwd, token, await personaText(bot), delivery, additionalDirectories)
         run.personaMode = mode
         run.acpSessionId = session && session.sessionId
         run.modes = session && session.modes ? session.modes : null
-        const response = await client.prompt(run.acpSessionId, [{ type: 'text', text: prefix + taskPromptFor(task, bot) }], {
+        const response = await client.prompt(run.acpSessionId, [{ type: 'text', text: prefix + taskPromptFor(task, bot, scope) }], {
           timeoutMs: TASK_TIMEOUT_MS,
         })
         const stopReason = response && response.stopReason
@@ -418,39 +423,49 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     if (state.idleTimer.unref) state.idleTimer.unref()
   }
 
-  async function ensureChatClient(bot) {
-    const persona = await personaText(bot)
-    const key = JSON.stringify([bot.runtime, bot.workspaceId, bot.botSkills, persona])
-    const existing = openings.get(bot.id)
-    if (existing) {
-      await existing
-      return ensureChatClient(bot)
+  // Serialize opens, switches and queue admission. A stale editor must not
+  // enqueue a message in another window's newly selected workspace.
+  async function withChat(botId, operation) {
+    const previous = openings.get(botId) || Promise.resolve()
+    const pending = previous.catch(() => {}).then(async () => {
+      const bot = await store.getBot(botId)
+      if (!bot || bot.runtime?.kind !== 'acp') throw new Error('外部 Bot 不可用')
+      return operation(bot)
+    })
+    openings.set(botId, pending)
+    try { return await pending }
+    finally { if (openings.get(botId) === pending) openings.delete(botId) }
+  }
+
+  async function ensureChatClient(bot, selection = bot.chatWorkspaceId, expected = {}) {
+    const scope = await workspaceScope(await service.listWorkspaces(), selection)
+    if ((expected.workspaceId && expected.workspaceId !== scope.workspaceId) || (expected.cwd && expected.cwd !== scope.cwd)) {
+      throw new Error('私聊工作区已变化，请重新打开私聊，确认工作区后再发送。')
     }
+    const persona = await personaText(bot)
+    const key = JSON.stringify([bot.runtime, scope.workspaceId, scope.cwd, bot.botSkills, persona])
     const live = chats.get(bot.id)
     if (live?.sessionId && !live.client.closed && live.key === key) {
       armIdle(bot.id)
       return live
     }
-    if (live?.busy) throw new Error('当前回复结束后再发送，新会话会使用更新后的 Bot 配置。')
+    if (live?.busy) throw new Error('请等当前回复完成后再切换工作区或更新配置。')
     if (live) resetChat(bot.id)
-    const pending = startChat(bot, persona, key)
-    openings.set(bot.id, pending)
-    try { return await pending }
+    try { return await startChat(bot, persona, key, scope) }
     catch (error) { resetChat(bot.id); throw error }
-    finally { openings.delete(bot.id) }
   }
 
-  async function startChat(bot, persona, key) {
+  async function startChat(bot, persona, key, { cwd, workspaceId }) {
     const state = chatState(bot.id)
     const launch = await resolveLaunch(bot)
     if (!launch) throw new Error(`${bot.name} 配置的外部 agent 不可用（未安装或未找到命令）`)
     if (!bridge.url()) await bridge.start()
-    const cwd = await resolveCwd(null, bot)
     const client = new AcpClient({ file: launch.file, args: launch.args, cwd, log, label: launch.label })
     const delivery = { listed: false }
     const chatGrant = bridge.issue({ onToolsListed: () => { delivery.listed = true }, botSkills: bot.botSkills, runId: `chat-${bot.id}`, botId: bot.id, taskId: null, label: `${bot.name}（${launch.label}）` })
     state.launch = launch
     state.cwd = cwd
+    state.workspaceId = workspaceId
     state.grant = chatGrant
     state.client = client
     // Chat clients are long-lived: the transcript is per message, the ACP
@@ -471,11 +486,14 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     return state
   }
 
-  async function sendChat(botId, text) {
-    const bot = await store.getBot(botId)
-    if (!bot) throw new Error('bot not found')
-    if (!bot.runtime || bot.runtime.kind !== 'acp') throw new Error('bot 不是外部 agent')
-    const state = await ensureChatClient(bot)
+  function sendChat(botId, text, expected) {
+    return withChat(botId, async bot => {
+      const state = await ensureChatClient(bot, bot.chatWorkspaceId, expected)
+      return enqueueChat(bot, state, text)
+    })
+  }
+
+  function enqueueChat(bot, state, text) {
     const run = newRun({
       kind: 'chat',
       botId: bot.id,
@@ -484,7 +502,9 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
       acpSessionId: state.sessionId,
       personaMode: state.mode,
       cwd: state.cwd,
+      workspaceId: state.workspaceId,
     })
+    state.lastRunId = run.id
     push(run, { type: 'user', text: String(text) })
     push(run, { type: 'status', text: '排队中' })
     state.queue.push({ run, text: String(text) })
@@ -522,12 +542,16 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     }
   }
 
-  async function openChat(botId) {
-    const bot = await store.getBot(botId)
-    if (!bot) throw new Error('bot not found')
-    if (!bot.runtime || bot.runtime.kind !== 'acp') throw new Error('bot 不是外部 agent')
-    const state = await ensureChatClient(bot)
-    return { sessionId: `acp:${bot.id}`, kind: 'acp', botId: bot.id, agent: state.launch.label, cwd: state.cwd }
+  function openChat(botId, selection) {
+    return withChat(botId, async bot => {
+      const state = await ensureChatClient(bot, selection)
+      if (selection !== undefined && selection !== (bot.chatWorkspaceId || '')) {
+        await store.updateBot(botId, { chatWorkspaceId: selection || null })
+      }
+      return { sessionId: `acp:${bot.id}`, kind: 'acp', botId, created: false, agent: state.launch.label,
+        cwd: state.cwd, workspaceId: state.workspaceId, selection: selection ?? bot.chatWorkspaceId ?? '',
+        lastRunId: state.lastRunId || null }
+    })
   }
 
   function resetChat(botId) {
@@ -562,6 +586,8 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
       title: run.title,
       agent: run.agent || null,
       cwd: run.cwd || null,
+      workspaceId: run.workspaceId,
+      additionalDirectories: run.additionalDirectories || [],
       startedAt: run.startedAt,
       endedAt: run.endedAt,
       error: run.error || null,
