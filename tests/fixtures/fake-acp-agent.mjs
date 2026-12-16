@@ -3,6 +3,7 @@
 // gemini --acp) uses.
 import { createInterface } from 'node:readline'
 
+const mode = process.argv[2] || 'standard'
 const sessions = new Map()
 let nextSession = 1
 const out = (message) => process.stdout.write(JSON.stringify(message) + '\n')
@@ -45,7 +46,8 @@ async function handle(message) {
       agentCapabilities: {
         loadSession: false,
         promptCapabilities: { image: false, audio: false, embeddedContext: false },
-        sessionCapabilities: { systemPrompt: true, additionalDirectories: false },
+        sessionCapabilities: { systemPrompt: ['standard','reject'].includes(mode), additionalDirectories: false },
+        ...(mode === 'agy' ? { _meta: { antigravity: { systemPrompt: { append: true } } } } : {}),
       },
       agentInfo: { name: 'fake-acp', version: '0.0.1' },
       authMethods: [],
@@ -54,8 +56,9 @@ async function handle(message) {
   }
 
   if (method === 'session/new') {
+    if (mode === 'reject' && params.systemPrompt) return fail(id, -32602, 'systemPrompt unsupported')
     const sessionId = `sess-${nextSession++}`
-    sessions.set(sessionId, { cwd: params && params.cwd, gotMcp: Boolean(params && params.mcpServers && params.mcpServers.length), gotSystemPrompt: Boolean(params && params.systemPrompt) })
+    sessions.set(sessionId, { cwd: params && params.cwd, gotMcp: Boolean(params && params.mcpServers && params.mcpServers.length), gotSystemPrompt: Boolean(params && params.systemPrompt), system: params.systemPrompt, meta: params._meta })
     respond(id, { sessionId, modes: { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Default' }] } })
     return
   }
@@ -66,6 +69,13 @@ async function handle(message) {
       .filter((block) => block && block.type === 'text')
       .map((block) => block.text)
       .join('\n')
+    if (prompt.includes('CHECK_DELIVERY')) {
+      notify('session/update', { sessionId: params.sessionId, update: {
+        sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: JSON.stringify({ session, prompt }) },
+      } })
+      respond(id, { stopReason: 'end_turn' })
+      return
+    }
     if (prompt.includes('EXPLODE')) {
       fail(id, -32000, 'fake agent exploded on purpose')
       return

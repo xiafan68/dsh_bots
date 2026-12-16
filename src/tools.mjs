@@ -108,6 +108,19 @@ export function registerTools({ ctx, store, service, log }) {
     }
   }
 
+  for (const name of ['bot_skill_list', 'bot_skill_read']) {
+    const read = name === 'bot_skill_read'
+    register({
+      name,
+      description: read ? '读取当前 Bot 已挂载的专属技能全文。' : '列出当前 Bot 已挂载的专属技能及用途。',
+      parameters: read ? { name: { type: 'string', required: true, description: '专属技能名' } } : {},
+      async run({ args, bot }) {
+        if (bot?.runtime?.kind === 'acp') throw new Error('当前会话未绑定原生 Bot')
+        return service.botSkills.tool(bot, name, args)
+      },
+    })
+  }
+
   // ------------------------------------------------------------ orchestrator
 
   register({
@@ -119,7 +132,7 @@ export function registerTools({ ctx, store, service, log }) {
       const bots = await store.listBots()
       if (!bots.length) return '还没有任何 bot。让用户先在侧栏 Bots 面板里创建。'
       return bots
-        .map((bot) => `${bot.id}  ${bot.name}${bot.isOrchestrator ? '  [主控]' : ''}${bot.sessionId ? '  [有会话]' : ''}  技能：${bot.skills.join('、') || '无'}`)
+        .map((bot) => `${bot.id}  ${bot.name}${bot.isOrchestrator ? '  [主控]' : ''}${bot.sessionId ? '  [有会话]' : ''}  专属技能：${bot.botSkills?.join('、') || '无'}  原生技能：${bot.runtime?.kind === 'acp' ? '跟随引擎' : bot.skills.join('、') || '跟随 DSH'}`)
         .join('\n')
     },
   })

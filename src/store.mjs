@@ -1,3 +1,4 @@
+import { selectedSkills } from './bot-skills.mjs'
 import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -164,6 +165,7 @@ export class BotsStore {
         name: String(input.name || '').trim() || '未命名 Bot',
         icon: String(input.icon || 'bot'),
         systemPrompt: String(input.systemPrompt || ''),
+        botSkills: selectedSkills(input.botSkills),
         skills: Array.isArray(input.skills) ? input.skills.map(String) : [],
         isOrchestrator: Boolean(input.isOrchestrator),
         workspaceId: input.workspaceId || null,
@@ -191,6 +193,7 @@ export class BotsStore {
       for (const key of ['name', 'icon', 'systemPrompt', 'sessionId', 'workspaceId']) {
         if (patch[key] !== undefined) bot[key] = patch[key]
       }
+      if (patch.botSkills !== undefined) bot.botSkills = selectedSkills(patch.botSkills)
       if (patch.skills !== undefined) bot.skills = Array.isArray(patch.skills) ? patch.skills.map(String) : []
       if (patch.runtime !== undefined) bot.runtime = normalizeRuntime(patch.runtime)
       if (patch.isOrchestrator !== undefined) bot.isOrchestrator = Boolean(patch.isOrchestrator)

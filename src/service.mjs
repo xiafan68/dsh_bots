@@ -49,7 +49,7 @@ function sessionIdOfAgent(agent) {
   return null
 }
 
-export function createService({ ctx, store, log }) {
+export function createService({ ctx, store, log, botSkills }) {
   const ns = { agents: null, llm: null }
   // Set by index.mjs once the ACP runtime (external coding agents) is up.
   let acpRuntime = null
@@ -319,7 +319,8 @@ export function createService({ ctx, store, log }) {
       .map((bot) => {
         const bits = [bot.name, bot.id]
         if (bot.isOrchestrator) bits.push('主控')
-        if (bot.skills.length) bits.push(`技能 ${bot.skills.join('/')}`)
+        if (bot.botSkills?.length) bits.push('专属技能 ' + bot.botSkills.join('/'))
+        if (bot.skills.length && !isAcpBot(bot)) bits.push(`技能 ${bot.skills.join('/')}`)
         bits.push(bot.sessionId ? '已有会话' : '还没有会话')
         return '- ' + bits.join(' · ')
       })
@@ -586,7 +587,9 @@ export function createService({ ctx, store, log }) {
     if (!privateChat && !refresh) grantFullAccess(agent)
     const ready = []
     if (!privateChat) ready.push(upgradeTaskTitle(agent, binding, bot).catch(e => trace('legacy title: ' + e.message)))
-    const text = botPrompt(bot, privateChat)
+    const extra = await botSkills?.prompt(bot)
+    if (attached.get(sessionId) !== agent) return
+    const text = [botPrompt(bot, privateChat), extra].filter(Boolean).join('\n\n')
     const disposePersona = applyPersona(agent, text)
     const disposeRoster = bot.isOrchestrator ? applyRoster(agent, bot) : () => {}
     const disposeTools = restrictTools(agent, bot.isOrchestrator ? ORCHESTRATOR_DENY : WORKER_DENY)
@@ -1418,6 +1421,7 @@ export function createService({ ctx, store, log }) {
     createUserMessage: userMessage,
     skillGuardFor: guardSkills,
     skillCatalog,
+    botSkills,
     refreshBot,
     debug: () => traces.slice(-30),
   }

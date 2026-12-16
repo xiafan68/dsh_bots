@@ -20,6 +20,8 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
   const runs = new Map()
   const taskClients = new Map()
   const chats = new Map()
+  const deliveries = new Map()
+  const openings = new Map()
   const runsDir = join(storageDir, 'acp-runs')
   let scanCache = null
   let disposed = false
@@ -29,7 +31,7 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
   // ------------------------------------------------------------------ scanning
   async function scan({ refresh = false } = {}) {
     if (!refresh && scanCache && Date.now() - scanCache.at < SCAN_TTL_MS) return scanCache.data
-    const data = await detectAgents({ includeVersions: Boolean(refresh) })
+    const data = await detectAgents({ includeVersions: Boolean(refresh), privateBin: join(storageDir, 'bin') })
     scanCache = { at: Date.now(), data }
     trace(`scan: ${data.ready} ready of ${data.agents.length}`)
     return data
@@ -202,11 +204,35 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     ]
   }
 
-  function personaText(bot) {
-    const parts = []
-    if (bot.systemPrompt) parts.push(bot.systemPrompt.trim())
-    if (bot.skills && bot.skills.length) parts.push(`可用技能：${bot.skills.join('、')}。`)
-    return parts.join('\n\n')
+  async function personaText(bot) {
+    const parts = [bot.systemPrompt?.trim(), await service.botSkills?.prompt(bot)]
+    return parts.filter(Boolean).join('\n\n')
+  }
+
+  // The optional append capability is negotiated per process. Only retry
+  // an explicitly rejected parameter, never a timeout or a failed prompt.
+  async function createSession(client, bot, cwd, grant, persona, delivery) {
+    const params = { cwd, mcpServers: mcpServersFor(grant) }
+    let session
+    const caps = client.agentCapabilities
+    const standard = caps?.sessionCapabilities?.systemPrompt
+    const agy = caps?._meta?.antigravity?.systemPrompt?.append === true
+    if (persona && (standard || agy)) {
+      const extra = standard
+        ? { systemPrompt: { mode: 'append', content: [{ type: 'text', text: persona }] } }
+        : { _meta: { antigravity: { systemPrompt: { append: persona } } } }
+      try {
+        session = await client.newSession({ ...params, ...extra })
+      } catch (error) {
+        if (error.code !== -32602 && !/unsupported.*system.?prompt|system.?prompt.*(unsupported|not supported)/i.test(error.message)) throw error
+      }
+    }
+    const mode = !persona ? 'none' : session ? 'system' : 'message'
+    if (!session) session = await client.newSession(params)
+    if (!session?.sessionId) throw new Error('Agent 没有返回 sessionId')
+    Object.assign(delivery, { mode, agentId: bot.runtime.agentId || null, at: Date.now() })
+    deliveries.set(bot.id, delivery)
+    return { session, mode, prefix: mode === 'message' ? '【角色设定】\n' + persona + '\n\n【当前请求】\n' : '' }
   }
 
   function taskPromptFor(task, bot) {
@@ -224,8 +250,6 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     lines.push('- 完成后必须 board_task_complete，附上改动、验证方式、未做到的部分；没有证据的「已完成」会被打回；')
     lines.push('- 做不下去就 board_task_block 说明缺什么；有实质进展或需要决策时用 board_task_comment 留言。')
     lines.push('- 只在当前工作目录内改动文件；不要虚构命令输出或证据。')
-    const persona = personaText(bot)
-    if (persona) lines.push('', '【角色设定】', persona)
     return lines.join('\n')
   }
 
@@ -273,7 +297,8 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     runs.set(run.id, run)
     await store.updateTask(task.id, { acpRunId: run.id }).catch(() => {})
 
-    const token = bridge.issue({ runId: run.id, botId: bot.id, taskId: task.id, label: `${bot.name}（${launch.label}）` })
+    const delivery = { listed: false }
+    const token = bridge.issue({ onToolsListed: () => { delivery.listed = true }, botSkills: bot.botSkills, runId: run.id, botId: bot.id, taskId: task.id, label: `${bot.name}（${launch.label}）` })
     const cwd = await resolveCwd(task, bot)
     run.cwd = cwd
 
@@ -286,22 +311,11 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
         push(run, { type: 'status', text: `启动 ${launch.label}（${cwd}）` })
         await client.start()
         run.status = 'running'
-        const mcpServers = mcpServersFor(token)
-        const supportsSystemPrompt = Boolean(
-          client.agentCapabilities && client.agentCapabilities.sessionCapabilities && client.agentCapabilities.sessionCapabilities.systemPrompt,
-        )
-        const persona = personaText(bot)
-        const session = await client.newSession({
-          cwd,
-          mcpServers,
-          ...(supportsSystemPrompt && persona
-            ? { systemPrompt: { mode: 'append', content: [{ type: 'text', text: persona }] } }
-            : {}),
-        })
+        const { session, prefix, mode } = await createSession(client, bot, cwd, token, await personaText(bot), delivery)
+        run.personaMode = mode
         run.acpSessionId = session && session.sessionId
         run.modes = session && session.modes ? session.modes : null
-        if (!run.acpSessionId) throw new Error('agent 没有返回 sessionId')
-        const response = await client.prompt(run.acpSessionId, [{ type: 'text', text: taskPromptFor(task, bot) }], {
+        const response = await client.prompt(run.acpSessionId, [{ type: 'text', text: prefix + taskPromptFor(task, bot) }], {
           timeoutMs: TASK_TIMEOUT_MS,
         })
         const stopReason = response && response.stopReason
@@ -398,25 +412,47 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     state.idleTimer = setTimeout(() => {
       const live = chats.get(botId)
       if (!live || live.busy) return
-      if (live.client) live.client.stop({ graceMs: 500 }).catch(() => {})
-      chats.delete(botId)
+      resetChat(botId)
       trace(`chat client for ${botId} closed after idle timeout`)
     }, CHAT_IDLE_MS)
     if (state.idleTimer.unref) state.idleTimer.unref()
   }
 
   async function ensureChatClient(bot) {
+    const persona = await personaText(bot)
+    const key = JSON.stringify([bot.runtime, bot.workspaceId, bot.botSkills, persona])
+    const existing = openings.get(bot.id)
+    if (existing) {
+      await existing
+      return ensureChatClient(bot)
+    }
+    const live = chats.get(bot.id)
+    if (live?.sessionId && !live.client.closed && live.key === key) {
+      armIdle(bot.id)
+      return live
+    }
+    if (live?.busy) throw new Error('当前回复结束后再发送，新会话会使用更新后的 Bot 配置。')
+    if (live) resetChat(bot.id)
+    const pending = startChat(bot, persona, key)
+    openings.set(bot.id, pending)
+    try { return await pending }
+    catch (error) { resetChat(bot.id); throw error }
+    finally { openings.delete(bot.id) }
+  }
+
+  async function startChat(bot, persona, key) {
     const state = chatState(bot.id)
-    if (state.client && state.sessionId) return state
     const launch = await resolveLaunch(bot)
     if (!launch) throw new Error(`${bot.name} 配置的外部 agent 不可用（未安装或未找到命令）`)
     if (!bridge.url()) await bridge.start()
     const cwd = await resolveCwd(null, bot)
     const client = new AcpClient({ file: launch.file, args: launch.args, cwd, log, label: launch.label })
-    const chatGrant = bridge.issue({ runId: `chat-${bot.id}`, botId: bot.id, taskId: null, label: `${bot.name}（${launch.label}）` })
+    const delivery = { listed: false }
+    const chatGrant = bridge.issue({ onToolsListed: () => { delivery.listed = true }, botSkills: bot.botSkills, runId: `chat-${bot.id}`, botId: bot.id, taskId: null, label: `${bot.name}（${launch.label}）` })
     state.launch = launch
     state.cwd = cwd
     state.grant = chatGrant
+    state.client = client
     // Chat clients are long-lived: the transcript is per message, the ACP
     // session behind it is not, so updates are routed to whichever run is
     // currently active for this bot.
@@ -425,18 +461,11 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
       return live && live.activeRunId ? runs.get(live.activeRunId) : null
     })
     await client.start()
-    const supportsSystemPrompt = Boolean(
-      client.agentCapabilities && client.agentCapabilities.sessionCapabilities && client.agentCapabilities.sessionCapabilities.systemPrompt,
-    )
-    const persona = personaText(bot)
-    const session = await client.newSession({
-      cwd,
-      mcpServers: mcpServersFor(chatGrant),
-      ...(supportsSystemPrompt && persona ? { systemPrompt: { mode: 'append', content: [{ type: 'text', text: persona }] } } : {}),
-    })
-    state.client = client
+    const { session, prefix, mode } = await createSession(client, bot, cwd, chatGrant, persona, delivery)
     state.sessionId = session.sessionId
-    state.persona = persona
+    state.key = key
+    state.prefix = prefix
+    state.mode = mode
     armIdle(bot.id)
     trace(`chat session for ${bot.id} ready (${session.sessionId})`)
     return state
@@ -453,6 +482,7 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
       title: `私聊 · ${bot.name}`,
       agent: state.launch.label,
       acpSessionId: state.sessionId,
+      personaMode: state.mode,
       cwd: state.cwd,
     })
     push(run, { type: 'user', text: String(text) })
@@ -475,7 +505,7 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
         run.status = 'running'
         push(run, { type: 'status', text: '运行中' })
         try {
-          const response = await state.client.prompt(state.sessionId, [{ type: 'text', text }], { timeoutMs: CHAT_TIMEOUT_MS })
+          const response = await state.client.prompt(state.sessionId, [{ type: 'text', text: state.prefix + text }], { timeoutMs: CHAT_TIMEOUT_MS })
           run.status = response && response.stopReason === 'cancelled' ? 'canceled' : 'completed'
         } catch (error) {
           run.status = 'failed'
@@ -504,6 +534,7 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     const state = chats.get(botId)
     if (!state) return
     if (state.idleTimer) clearTimeout(state.idleTimer)
+    if (state.grant) bridge.revoke(state.grant)
     if (state.client) state.client.stop({ graceMs: 300 }).catch(() => {})
     chats.delete(botId)
     trace(`chat session for ${botId} reset`)
@@ -523,6 +554,7 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     return {
       id: run.id,
       kind: run.kind,
+      personaMode: run.personaMode,
       status: run.status,
       botId: run.botId,
       taskId: run.taskId || null,
@@ -588,7 +620,7 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
         active.push({ id: run.id, kind: run.kind, botId: run.botId, taskId: run.taskId, status: run.status, title: run.title })
       }
     }
-    return { active, chatSessions: [...chats.keys()] }
+    return { active, deliveries: Object.fromEntries(deliveries), chatSessions: [...chats.keys()] }
   }
 
   async function dispose() {

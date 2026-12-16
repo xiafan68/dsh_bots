@@ -39,7 +39,7 @@ Bots + 共享任务看板，作为 DSH 插件安装在侧栏。人可以直接�
   - 主控：`bot_list / bot_create / task_create / task_list / task_get / task_update / task_assign / task_dispatch / task_new_session / task_comment / task_complete / task_block / session_list / session_get`
   - 执行 bot：`task_get / task_comment / task_complete / task_block / session_list / session_get`
 - 完成闭环：执行 bot 调 `task_complete`（强制写证据）→ 任务进入待验收 → 主控立刻收到一条「任务板通知」（v46；任务级选「静默」则只落库，等主控用 `inbox_list` 拉）→ 主控 `task_get` 看证据，验收 `status=done` 或补说明后 `task_dispatch` 打回重跑。受阻、被停止、看门狗超时同样会通知。
-- 在「Bots → 新建 / 编辑 → 技能」直接查看、搜索并勾选 DSH 技能。默认跟随 DSH，只有「仅用所选」会限制技能调用。
+- 在「Bots → 新建 / 编辑 → 专属技能」导入并挂载 SKILL.md，DSH 和 ACP Bot 都能按需读取。展开「DSH 原生技能」可搜索或限制宿主技能，默认继承。详见[技能与引擎配置](docs/workbench.md#在-bot-配置里找技能)。
 - 右侧栏协作台（v44，接替 v18/v19 的 Bots 标签页）：会话右侧栏里一页完整的协作台（任务 + Bots 两个页签），点行即开私聊、点「+ 任务」即建任务；不再需要从面板头部顶出侧栏。
 - **主控的 bot 名单**：主控 bot 每次请求前都会在系统提示末尾拿到「当前可用的其他 bots」（名字 · id · 主控标记 · 在办/空闲 · 技能 · 是否已有会话）。名单走 system-prompt 变量，每一步重新求值，新建/删除 bot 不需要重启或新会话。
 
@@ -53,7 +53,7 @@ Bots + 共享任务看板，作为 DSH 插件安装在侧栏。人可以直接�
 - **执行记录**：任务详情里「执行会话」一行会显示为「外部 agent · 名字」，可打开执行记录，看到这次跑的完整事件流、最终输出、错误与 cwd。
 - **权限策略**：目前对 ACP 的 `session/request_permission` 一律按 allow 处理（等价于 DSH 任务的 `danger-full-access`），权限请求会作为一条事件出现在记录里；需要人工审批的细粒度策略留待后续。
 - **冷却与隔离**：私聊的 ACP 进程按 bot 复用，空闲 20 分钟自动退出；任务执行 30 分钟超时；每次任务执行落盘到 `$DSH_HOME/storages/dsh-bots/acp-runs/<runId>.json` 方便复盘。任务会话 cwd 取任务/ bot 的 workspace 路径，取不到时退回宿主 cwd。
-- **边界**：外部 agent 没有 DSH 会话可「打开会话 / 新开会话」，所以这两个按钮对它隐藏；bot 的「技能」白名单只对 DSH bot 生效；system prompt 以 ACP 的 `append` 方式注入，仅当 agent 声明 `sessionCapabilities.systemPrompt` 时生效。ACP 仍在演进，个别 CLI 的方言差异可能需要改 `src/acp/agents.mjs` 里的启动表。
+- **角色设定与技能**。私聊和任务都优先通过 ACP 的 `systemPrompt` 追加角色设定。Antigravity 声明原生扩展后使用 `_meta.antigravity.systemPrompt.append`。其他不支持或明确拒绝的引擎随消息接收设定。专属技能通过 `bot_skill_list` 和 `bot_skill_read` 提供。外部引擎自己的技能由引擎管理。
 - **回归用例**：`node tests/acp.test.mjs`（假 ACP agent + 假任务板，覆盖握手、prompt、工具事件、权限、失败/受阻、bridge token 与探测结构）。
 
 ## 安装

@@ -3,7 +3,7 @@ import { ALIGNMENTS, STATUSES, PRIORITY_LIST } from './store.mjs'
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v50-skills'
+export const BUILD = 'v51-bot-skills'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)
@@ -90,6 +90,14 @@ export function createApi({ ctx, store, service, log }) {
         return sendJson(res, 200, { ...state, alignments: ALIGNMENTS, inbox, build: BUILD, statuses: STATUSES, priorities: PRIORITY_LIST, trace: typeof service.debug === 'function' ? service.debug() : [] })
       }
 
+      if (url.pathname === '/dsh-bots/skills' && url.searchParams.get('library') === 'bot') {
+        if (method === 'GET') return sendJson(res, 200, await service.botSkills.catalog())
+        if (method === 'POST') {
+          const body = await readBody(req, 640 * 1024)
+          try { return sendJson(res, 201, await service.botSkills.add(asString(body.text))) }
+          catch (error) { return sendJson(res, 400, { error: error.message }) }
+        }
+      }
       if (url.pathname === '/dsh-bots/skills' && method === 'GET') {
         const catalog = await service.skillCatalog({
           workspaceId: url.searchParams.get('workspaceId'),
@@ -112,6 +120,7 @@ export function createApi({ ctx, store, service, log }) {
           name: asString(body.name, '未命名 Bot'),
           icon: asString(body.icon, 'bot'),
           systemPrompt: asString(body.systemPrompt),
+          botSkills: body.botSkills,
           skills: Array.isArray(body.skills) ? body.skills : asString(body.skills).split(',').map((item) => item.trim()).filter(Boolean),
           isOrchestrator: asBool(body.isOrchestrator),
           workspaceId: body.workspaceId ? String(body.workspaceId) : null,

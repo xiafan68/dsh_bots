@@ -13,9 +13,9 @@ export function createBoardBridge({ store, service, log = () => {} }) {
   let server = null
   let url = ''
 
-  function issue({ runId, botId, taskId = null, label = '' }) {
+  function issue({ runId, botId, taskId = null, label = '', botSkills = [], onToolsListed }) {
     const token = randomBytes(24).toString('hex')
-    grants.set(token, { runId, botId, taskId, label, startedAt: Date.now(), closed: false, delivered: new Set() })
+    grants.set(token, { runId, botId, taskId, label, onToolsListed, botSkills: new Set(botSkills), startedAt: Date.now(), closed: false, delivered: new Set() })
     return token
   }
 
@@ -99,6 +99,17 @@ export function createBoardBridge({ store, service, log = () => {} }) {
 
   async function handleTool(name, args, grant) {
     switch (name) {
+      case 'internal_tools_listed':
+        grant.onToolsListed?.()
+        return { text: 'ok' }
+      case 'bot_skill_list':
+      case 'bot_skill_read': {
+        const bot = await store.getBot(grant.botId)
+        if (!bot || bot.runtime?.kind !== 'acp') return { text: 'Bot 已删除或已切换引擎', isError: true }
+        const botSkills = (bot.botSkills || []).filter(key => grant.botSkills.has(key))
+        try { return { text: await service.botSkills.tool({ ...bot, botSkills }, name, args) } }
+        catch (error) { return { text: error.message, isError: true } }
+      }
       case 'board_task_get':
         return toolTaskGet(grant, args)
       case 'board_task_comment':

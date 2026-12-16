@@ -12,6 +12,16 @@ const SERVER_VERSION = '0.4.0'
 
 const TOOLS = [
   {
+    name: 'bot_skill_list',
+    description: '列出当前 Bot 挂载的专属技能及用途。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'bot_skill_read',
+    description: '读取当前 Bot 已挂载的专属技能全文。',
+    inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
+  },
+  {
     name: 'board_task_get',
     description: '读取任务板上指定任务的完整内容：标题、说明、验收线索、状态、指派、评论与最近结果。开始工作前先调用。',
     inputSchema: {
@@ -122,6 +132,7 @@ async function dispatch(message) {
     return
   }
   if (method === 'tools/list') {
+    void callBridge('internal_tools_listed', {}).catch(() => {})
     send({ jsonrpc: '2.0', id, result: { tools: TOOLS } })
     return
   }

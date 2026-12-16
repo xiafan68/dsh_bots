@@ -1,3 +1,4 @@
+import { createBotSkills } from './bot-skills.mjs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { BotsStore } from './store.mjs'
@@ -49,7 +50,8 @@ export function apply(ctx, config = {}) {
   const store = new BotsStore({ dir: storageDir, log })
   void store.load().catch((error) => log('store load failed', error))
 
-  const service = createService({ ctx, store, log })
+  const botSkills = createBotSkills(join(storageDir, 'skills'))
+  const service = createService({ ctx, store, log, botSkills })
   const api = createApi({ ctx, store, service, log })
 
   // External coding agents (Claude Code, Codex, Gemini CLI, Antigravity, …) run

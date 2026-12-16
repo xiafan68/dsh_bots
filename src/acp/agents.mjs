@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { extname, isAbsolute } from 'node:path'
+import { dirname, extname, isAbsolute, join } from 'node:path'
+import { homedir } from 'node:os'
 import { promisify } from 'node:util'
 
 const run = promisify(execFile)
@@ -240,7 +241,14 @@ export function sanitizeEnv(source = process.env) {
 
 function npxCommand(npxPath, pkg, bin, args = []) {
   // `npx --package=p -- bin` passes the remaining args after a literal `--`.
-  return toSpawn(npxPath, ['-y', `--package=${pkg}`, '--', bin, ...args])
+  const argv = ['-y', `--package=${pkg}`, '--', bin, ...args]
+  // CreateProcess cannot run the npx.cmd shim without a shell.
+  if (isWindows) {
+    const cli = join(dirname(npxPath), 'node_modules', 'npm', 'bin', 'npx-cli.js')
+    const node = join(dirname(npxPath), 'node.exe')
+    if (existsSync(cli) && existsSync(node)) return toSpawn(node, [cli, ...argv])
+  }
+  return toSpawn(npxPath, argv)
 }
 
 async function findNpx() {
@@ -250,14 +258,14 @@ async function findNpx() {
 
 async function probeAgyAcp(path) {
   try {
-    const spawn = toSpawn(path, ['--help'])
+    const spawn = toSpawn(path, ['acp', '--help'])
     const { stdout, stderr } = await run(spawn.file, spawn.args, {
       windowsHide: true,
       timeout: 8000,
       shell: Boolean(spawn.shell),
     })
     const text = `${stdout || ''}\n${stderr || ''}`
-    return /\bacp\b/.test(text)
+    return /\bacp\b/i.test(text) && /stdio|Agent Client Protocol/i.test(text)
   } catch {
     return false
   }
@@ -267,13 +275,18 @@ async function probeAgyAcp(path) {
  * Probe the machine for ACP-capable coding agents.
  * Returns one row per known agent plus the custom-launch escape hatch.
  */
-export async function detectAgents({ includeVersions = false, npx = null, timeoutMs = 12000 } = {}) {
+export async function detectAgents({ includeVersions = false, npx = null, timeoutMs = 12000, privateBin } = {}) {
   const npxPath = npx === null ? await findNpx() : npx
   const started = Date.now()
 
   const rows = await Promise.all(
     AGENTS.map(async (agent) => {
-      const hit = await resolveExecutable(agent.bins)
+      let hit = await resolveExecutable(agent.bins)
+      if (agent.id === 'antigravity' && !hit) {
+        const exe = isWindows ? 'agy.exe' : 'agy'
+        hit = await resolveExecutable([join(homedir(), '.local', 'bin', exe), ...(privateBin ? [join(privateBin, exe)] : [])])
+        if (hit) hit.bin = 'agy'
+      }
       const row = {
         id: agent.id,
         label: agent.label,
@@ -289,6 +302,7 @@ export async function detectAgents({ includeVersions = false, npx = null, timeou
 
       if (!hit) {
         row.note = npxPath && agent.launch.type === 'npx' ? `需要先安装 ${agent.bins[0]}` : ''
+        if (agent.id === 'antigravity') row.note = '未找到 agy。请安装 Antigravity CLI，桌面应用和 IDE 无法单独启动 ACP。'
         return row
       }
 
@@ -313,7 +327,7 @@ export async function detectAgents({ includeVersions = false, npx = null, timeou
         const hasAcp = await probeAgyAcp(hit.path)
         row.hasAcpSubcommand = hasAcp
         if (!hasAcp) {
-          row.note = '这个 agy 版本没有 acp 子命令；可安装官方 agy_acp_server 运行时'
+          row.note = '当前 agy 未通过 acp --help 检查，请更新 Antigravity CLI。'
           row.ready = false
           return row
         }

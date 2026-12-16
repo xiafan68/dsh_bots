@@ -210,8 +210,10 @@ export class AcpClient extends EventEmitter {
     }
   }
 
-  async newSession({ cwd, mcpServers = [], additionalDirectories = [] } = {}) {
+  async newSession({ cwd, mcpServers = [], additionalDirectories = [], systemPrompt, _meta } = {}) {
     const params = { cwd, mcpServers }
+    if (_meta) params._meta = _meta
+    if (systemPrompt) params.systemPrompt = systemPrompt
     if (additionalDirectories.length) params.additionalDirectories = additionalDirectories
     const result = await this.request('session/new', params, { timeoutMs: 60000 })
     if (result && result.sessionId) this.sessions.set(result.sessionId, { modes: result.modes || null })
