@@ -164,7 +164,7 @@ test('工作区新对话每次独立，跨区不复用、不接管私聊、不�
   await assert.rejects(service.createWorkspaceChat(bot.id,'deleted'),/不可用/)
   await assert.rejects(service.createWorkspaceChat('deleted','work'),/找不到/)
   const external=await store.createBot({name:'外部',runtime:{kind:'acp',agentId:'codex'}})
-  await assert.rejects(service.createWorkspaceChat(external.id,'work'),/原生 Bot/)
+  await assert.rejects(service.createWorkspaceChat(external.id,'work'),/dsh-agent-acp/)
   await store.updateBot(external.id,{runtime:null,archived:true})
   await assert.rejects(service.createWorkspaceChat(external.id,'work'),/找不到/)
   assert.equal(calls.length,4)
@@ -301,62 +301,75 @@ async function external(t, mode='standard') {
   const setupData=await setup(t)
   const {store,bot,service}=setupData
   const agent=fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs',import.meta.url))
-  await store.updateBot(bot.id,{runtime:{kind:'acp',command:process.execPath,args:[agent,mode]}})
+  await store.updateBot(bot.id,{runtime:{kind:'acp',command:process.execPath,args:[agent,mode],model:'worker',effort:'high'}})
   acp=createAcpRuntime({store,service,storageDir:store.dir})
   service.setAcpRuntime(acp)
-  async function finished(id) {
-    for(let i=0;i<250;i++) {
-      const run=acp.getRun(id)
-      if (run?.endedAt) return run
-      await wait(20)
-    }
-    assert.fail('ACP did not finish')
+  const entries=new Map()
+  const driver={
+    has:id=>entries.has(id), busy:async()=>false, release:async id=>entries.delete(id), invalidate:async()=>{},
+    async attach(entry) {
+      if(entry.fresh) await entry.save()
+      entries.set(entry.id,entry)
+      setupData.agents.set(entry.id,{session:{id:entry.id}})
+    },
   }
-  return {...setupData,acp,finished}
+  await acp.mount(driver)
+  return {...setupData,acp,entries,driver}
 }
 
-test('外部私聊跟随默认工作区，切换后隔离上下文，不改变任务目录，拒绝旧窗口发送',async t=>{
-  const {acp,bot,store,service,work,finished,registry}=await external(t)
+test('外部私聊按工作区复用，重置和工作区对话独立，重启恢复绑定',async t=>{
+  const {acp,bot,store,service,work,entries,driver}=await external(t)
   const home=await service.openBotChat(bot.id)
-  assert.equal(home.cwd,store.dir)
-  const prior=await acp.sendChat(bot.id,'CHECK_DELIVERY',home)
-  assert.equal(JSON.parse((await finished(prior.id)).output).session.cwd,store.dir)
+  assert.equal(entries.get(home.sessionId).cwd,store.dir)
   const next=await service.openBotChat(bot.id,{workspaceId:'work'})
-  assert.equal(next.cwd,work)
-  assert.equal(next.lastRunId,null)
-  assert.equal((await store.getBot(bot.id)).chatWorkspaceId,'work')
-  assert.equal((await service.openBotChat(bot.id)).cwd,work)
-  await assert.rejects(acp.sendChat(bot.id,'stale',home),/已变化/)
+  assert.equal(entries.get(next.sessionId).cwd,work)
+  assert.notEqual(home.sessionId,next.sessionId)
+  assert.equal((await service.openBotChat(bot.id)).sessionId,next.sessionId)
   await assert.rejects(service.openBotChat(bot.id,{workspaceId:'missing'}),/不可用/)
-  assert.equal((await acp.openChat(bot.id)).cwd,work)
-  await service.openBotChat(bot.id,{workspaceId:''})
-  assert.equal((await store.getBot(bot.id)).workspaceId,work)
-  registry.state.defaultWorkspaceId='work'
-  assert.equal((await acp.openChat(bot.id)).cwd,work)
-  registry.state.defaultWorkspaceId=null
-  await assert.rejects(acp.sendChat(bot.id,'no default'),/默认工作区/)
+  const fresh=await service.openBotChat(bot.id,{reset:true})
+  const workspace=await service.createWorkspaceChat(bot.id,'work')
+  assert.equal(new Set([home,next,fresh,workspace].map(x=>x.sessionId)).size,4)
+  const binding=entries.get(fresh.sessionId)
+  await binding.saveId('thread')
+  await binding.onConfigured()
+  await acp.unmount(driver)
+  await acp.mount(driver)
+  assert.equal(entries.get(fresh.sessionId).acpId,'thread')
+  assert.equal(entries.get(fresh.sessionId).configured,true)
+  assert.equal((await service.openBotChat(bot.id)).sessionId,fresh.sessionId)
 })
 
-test('ACP 主目录同时用于子进程和 session/new，附加目录只传给当前任务',async t=>{
-  const {store,service,bot,work,finished,acp}=await external(t)
-  const task=await store.createTask({title:'CHECK_DELIVERY',workspaceId:'home',additionalWorkspaceIds:['work'],assignee:bot.id})
+test('ACP 任务继承模型和目录设置，旧轮次无法交回当前任务',async t=>{
+  const {store,service,bot,work,entries,prompts}=await external(t)
+  const task=await store.createTask({title:'任务',workspaceId:'work',additionalWorkspaceIds:['home'],assignee:bot.id})
+  const created=await service.newTaskSession(task.id)
   const run=await service.dispatchTask(task.id)
-  const done=await finished(run.runId)
-  const {session,prompt}=JSON.parse(done.output)
-  assert.equal(session.processCwd,store.dir)
-  assert.equal(session.cwd,store.dir)
-  assert.deepEqual(session.additionalDirectories,[work])
-  assert.ok(prompt.includes(work))
-  const chat=await acp.sendChat(bot.id,'CHECK_DELIVERY')
-  assert.equal(JSON.parse((await finished(chat.id)).output).session.additionalDirectories,undefined)
-})
-
-test('引擎不支持附加工作区时中止并标记受阻，不按缺省目录继续',async t=>{
-  const {store,bot,service,finished}=await external(t,'single')
-  const task=await store.createTask({title:'CHECK_DELIVERY',workspaceId:'work',additionalWorkspaceIds:['home'],assignee:bot.id})
-  const run=await service.dispatchTask(task.id)
-  const final=await finished(run.runId)
-  assert.equal(final.status,'failed')
-  assert.match(final.error,/不支持附加工作区/)
+  assert.equal(run.sessionId,created.sessionId)
+  const entry=entries.get(run.sessionId)
+  assert.equal(entry.model,'worker')
+  assert.equal(entry.effort,'high')
+  const launch=await entry.prepare()
+  assert.equal(launch.cwd,work)
+  assert.deepEqual(launch.additionalDirectories,[store.dir])
+  assert.equal(prompts[0].sessionId,run.sessionId)
+  await entry.onTurn({reason:{kind:'completed'},output:'OK'})
+  assert.equal((await store.getTask(task.id)).status,'in_review')
+  const next=await service.dispatchTask(task.id)
+  assert.notEqual(next.sessionId,run.sessionId)
+  await entry.onTurn({reason:{kind:'completed'},output:'stale'})
+  assert.equal((await store.getTask(task.id)).activeRoundId,next.roundId)
+  await entries.get(next.sessionId).onTurn({reason:{kind:'error',error:{message:'failed'}},output:''})
   assert.equal((await store.getTask(task.id)).status,'blocked')
+  launch.release()
+})
+
+test('恢复中断的 ACP 轮次时标为受阻，不重复投递',async t=>{
+  const {store,service,bot,driver,acp,prompts}=await external(t)
+  const task=await store.createTask({title:'恢复',workspaceId:'home',assignee:bot.id})
+  const launched=await service.dispatchTask(task.id)
+  assert.ok(launched.ok)
+  await acp.unmount(driver)
+  await acp.mount(driver)
+  assert.equal((await store.getTask(task.id)).status,'blocked')
+  assert.equal(prompts.length,1)
 })

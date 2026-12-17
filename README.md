@@ -15,7 +15,7 @@ Bots + 共享任务看板，作为 DSH 插件安装在侧栏。人可以直接�
 
 - **工作区 Bot 对话（v54）**。在「新会话」页选好工作区后点「选择 Bot」，或右键工作区选「新建 Bot 对话」。同一个原生 Bot 可以有多段独立对话，固定私聊照常保留。[操作说明和 API](docs/workbench.md#在工作区指定-bot)
 - 侧栏「**协作台**」按工作区、主责和关键词筛选同一批任务。「等我处理」收拢受阻和待验收的任务。可切回看板，或从工作区右键打开本区任务。
-- 侧栏「**Bots**」按人看职责和在办任务。原生 Bot 首次私聊和重置私聊使用 DSH 默认工作区，已有绑定继续复用。外部 ACP 仍使用自己的对话窗口。
+- 侧栏「**Bots**」按人看职责和在办任务。原生 Bot 首次私聊和重置私聊使用 DSH 默认工作区，已有绑定继续复用。外部 ACP Bot 也在 DSH 的会话页中对话。
 - 在对话里点「建任务」可记录来源。从固定私聊发起时须另选执行工作区，对话内容不自动复制。会话内点 Bot 或任务标识可打开右侧协作台。
 - 新版用法和验证步骤见 [协作台与交付验收](docs/workbench.md)。
 - Bot 管理：名字、线性图标（12 个内置）、额外 system prompt、用户级技能白名单、主控标记。全局最多一个主控。
@@ -24,7 +24,7 @@ Bots + 共享任务看板，作为 DSH 插件安装在侧栏。人可以直接�
 - **回归用例**：`npm test`（决策表 4 条 + 存储层 3 条 + 主控提示 3 条 + 轮次通知 5 条）、`npm run test:api`（真实宿主 8 条）、`npm run test:matrix`（场景矩阵 25 条检查）。
 - **任务指派 workspace（v43）**：新建与任务详情里都能选 workspace；任务会话就建在该 workspace 下，执行 bot 改的是那个项目，而不是宿主默认目录。任务卡片上直接显示所属 workspace。
 - **执行会话可见、可跳转（v43）**：任务详情里有「执行会话」一行，显示会话 id，并提供「打开会话」直接跳到那段对话；点不开（会话属于别的 workspace/profile、日志不可读）时给出原因，而不是静默失败。
-- **任务默认完全权限（v43）**：任务会话创建时按 `danger-full-access` 预设放行（沙箱不拦文件写入、审批不再打断），执行 bot 不会因为卡在「请求批准」而停住；宿主没有该预设时退回 `approval: never`。
+- **DSH 内置引擎的任务权限**。仅内置引擎的任务会话创建时按 `danger-full-access` 预设放行（沙箱不拦文件写入、审批不再打断），执行 bot 不会因为卡在「请求批准」而停住；宿主没有该预设时退回 `approval: never`。
 - **主控可换会话（v43）**：主控有 `task_new_session`（任务详情里是「新开会话」）。workspace 改错了、旧会话打不开、或会话已经脏了，就换一个新的执行会话——旧会话解绑作废，任务、轮次与评论都保留；改完 workspace 再派发时也会自动重建会话，不会继续用旧目录。
 - **主控知道有哪些 workspace（v43）**：主控的系统提示里多了一段「可用的 workspace」，每次请求前刷新——标题、id、路径、默认工作区、以及哪个是它自己会话所在；`task_create` / `task_update` / `task_new_session` 可以直接按 id 或路径指定。清单通过 `systemPrompt.context` 注入（运行时快照），只在内容真的变了才追加一条，不会重写 system 节点 0，也不会在对话里堆消息。跨 workspace 建执行会话不受 DSH 限制（只校验目标 workspace 存在），这一点也写进了主控提示。
 - **协作台（v44）**：侧栏原来的「任务板」改名为「协作台」，并把重复的「Bots」入口去掉了——bot 列表就是台面上的「Bots」页签。右侧工具栏也注册了「协作台」：聊天时顺手就能开板、点「+ 任务」记录一条，不用离开对话。
@@ -44,30 +44,25 @@ Bots + 共享任务看板，作为 DSH 插件安装在侧栏。人可以直接�
 - 右侧栏协作台（v44，接替 v18/v19 的 Bots 标签页）：会话右侧栏里一页完整的协作台（任务 + Bots 两个页签），点行即开私聊、点「+ 任务」即建任务；不再需要从面板头部顶出侧栏。
 - **主控的 bot 名单**：主控 bot 每次请求前都会在系统提示末尾拿到「当前可用的其他 bots」（名字 · id · 主控标记 · 在办/空闲 · 技能 · 是否已有会话）。名单走 system-prompt 变量，每一步重新求值，新建/删除 bot 不需要重启或新会话。
 
-## 外部 agent（ACP，v47）
+## 外部 Agent 与模型
 
-除了 DSH 自己的 bot 会话，现在每个 bot 还可以选择「本机外部 agent」作为执行引擎：Claude Code、Codex CLI、Gemini CLI、Antigravity、Cursor、Copilot CLI、OpenCode、Qwen Code、Kimi CLI、Kiro、Factory Droid、Junie、OpenClaw、Poolside、Qoder、iFlow、Trae、Devin 等。对接的是标准协议 **ACP（Agent Client Protocol，agentclientprotocol.com）**：agent 作为 stdio JSON-RPC 子进程启动，消息格式与 Zed / acpx 等客户端一致，不依赖各家的私有 API。
+在同一个 DSH Web profile 中先启用 `@dsh-platform/agent-acp`，再启用本插件。已在 DSH 0.3.0-rc.2、Node 24 上验证。查看已登录的 `/dsh-bots/api/state`，应有 `build = v55-native-acp` 和 `acp.ready = true`。缺少驱动时仍可使用普通 DSH Bot。
 
-- **能力探测**：打开 bot 编辑框时后端扫一遍 PATH（`GET /dsh-bots/api/agents`，含 npx、`where.exe`），列出每个 agent 是否安装、是否可用、启动方式；Claude Code / Codex 通过官方 npm adapter（`@agentclientprotocol/claude-agent-acp`、`@agentclientprotocol/codex-acp`）用 `npx -y` 拉起，其余直接调用各自 CLI 的 ACP 子命令（如 `gemini --acp`、`agy acp`、`opencode acp`）。扫不到也可以手填启动命令 + 参数。
-- **任务板接入**：任务派发时，插件起一个本机回环 bridge，并把内置的 `board-mcp.mjs`（stdio MCP server）作为 `mcpServers` 传给 `session/new`。外部 agent 因此拿到 `board_task_get / board_task_comment / board_task_complete / board_task_block / board_inbox` 五个工具——和 DSH bot 用的是同一套交回语义（完成/受阻都会走 `finishRound` + 通知主控）。
-- **私聊**：点外部 agent bot 的「私聊」打开 ACP 对话弹窗，消息逐条投递，正文、思考、工具调用、权限请求、状态实时滚动显示；支持「停止」与「重置会话」（结束进程、清空上下文）。
-- **执行记录**：任务详情里「执行会话」一行会显示为「外部 agent · 名字」，可打开执行记录，看到这次跑的完整事件流、最终输出、错误与 cwd。
-- **权限策略**：目前对 ACP 的 `session/request_permission` 一律按 allow 处理（等价于 DSH 任务的 `danger-full-access`），权限请求会作为一条事件出现在记录里；需要人工审批的细粒度策略留待后续。
-- **冷却与隔离**：私聊的 ACP 进程按 bot 复用，空闲 20 分钟自动退出；任务执行 30 分钟超时；每次任务执行落盘到 `$DSH_HOME/storages/dsh-bots/acp-runs/<runId>.json` 方便复盘。任务以 DSH 工作区为项目，支持附加目录。外部 Bot 私聊默认跟随 DSH，可在顶部切换工作区。目录失效会阻止执行。详见[工作区与项目](docs/workbench.md#工作区与项目)。
-- **角色设定与技能**。私聊和任务都优先通过 ACP 的 `systemPrompt` 追加角色设定。Antigravity 声明原生扩展后使用 `_meta.antigravity.systemPrompt.append`。其他不支持或明确拒绝的引擎随消息接收设定。专属技能通过 `bot_skill_list` 和 `bot_skill_read` 提供。外部引擎自己的技能由引擎管理。
-- **回归用例**：`node tests/acp.test.mjs`（假 ACP agent + 假任务板，覆盖握手、prompt、工具事件、权限、失败/受阻、bridge token 与探测结构）。
+1. 在本机安装并登录要使用的 CLI。进入「Bots → 编辑 → 本机外部 agent」，重新扫描并选择 Codex、Claude Code 等引擎。Codex 和 Claude Code 默认经 npx 运行 ACP 适配器，首次启动可能要下载依赖。也能指定可信的 stdio 程序和参数。
+2. 选私聊工作区。模型 ID、推理强度 ID 可留空，使用引擎默认设置。进入私聊点输入框的「ACP 模型」查看该引擎的实际选项。切换只作用于这条会话。要让新任务采用相同设置，把 ID 填回 Bot 配置。不要在参数里存密钥。
+3. 私聊按 Bot 和工作区复用，重置会保留历史。工作区菜单可新开多条独立会话。任务派发使用独立会话，每轮都能从任务详情打开。首次派发可使用手动预建的执行会话。任务结束进入待验收，失败或取消标为受阻。旧执行记录只读。
+4. Bot 负责角色、专属技能、目录、任务上下文和任务板 MCP。驱动负责会话历史、外部进程、流式响应、审批、取消和恢复。外部引擎只有在支持并加载 MCP 时才能使用这些工具。修改角色、技能或引擎后请新开会话。
 
-## 安装
+ACP 请求授权时默认交给 DSH 确认，也可设置全部拒绝。引擎自身仍拥有其本机账号和进程权限。仅在可信单用户环境使用。支持 `session/load` 的引擎空闲 20 分钟后释放进程，下一次操作按外部 ID 恢复。不支持恢复的引擎重启后可查看历史，继续工作需新会话。插件不会导入外部 CLI 单独创建的会话。
 
-```powershell
-plugin_manager install_bundle target=D:\codes\dsh-bots
+## 本地开发安装
+
+在 DSH 插件管理器中依次安装两个本地 bundle。根据实际检出位置调整路径，升级已有插件时先备份存储并按管理器提示重新加载。
+
+```text
+plugin_manager install_bundle target=D:\codes\dsh_server\plugins\dsh-agent-acp
+plugin_manager install_bundle target=D:\codes\dsh_bots
 ```
-
-改动 Host 代码后，`install_bundle` 对已安装包会返回 `already-installed`；用 `remove_bundle` + `install_bundle` 触发重新加载（会立即生效，`GET /dsh-bots/api/state` 的 `build` 字段可用于确认）。
-
-### DSH 版本兼容
-
-0.5.0 起同时兼容 DSH 0.2.x 与 0.3.0-rc.1。工作区 Bot 对话在 DSH 0.3.0-rc.2 上验证，依赖宿主提供新会话选项槽、工作区菜单和会话控制器。升级 Host 后若侧栏接口 401 或派单报 `has no provider/model`，先确认装的是 ≥ 0.5.0。`build` 字段当前为 `v54-workspace-chats`。
 
 ## 数据
 

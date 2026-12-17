@@ -4,7 +4,6 @@ import { mkdtemp, rm, mkdir, link, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { setTimeout as wait } from 'node:timers/promises'
 import { createBotSkills } from '../src/bot-skills.mjs'
 import { createBoardBridge } from '../src/acp/bridge.mjs'
 import { createAcpRuntime } from '../src/acp/runtime.mjs'
@@ -87,37 +86,23 @@ test('ACP 令牌仅允许启动时与当前挂载的交集，拒绝跨 Bot 读�
   assert.match((await read()).error,/token/)
 })
 
-for (const mode of ['standard','agy','none','reject']) {
-  test('ACP 私聊、任务、更新设定 · ' + mode, async t => {
-    let acp
-    t.after(async () => acp?.dispose())
-    const { store, bot, library, dir } = await setup(t, mode)
-    acp = createAcpRuntime({store, service:{ botSkills:library, listWorkspaces:async()=>[{id:'home',path:dir,default:true}] }, storageDir:dir})
-    async function check(run, persona) {
-      for (let i=0; i<250; i++) {
-        const status = acp.getRun(run.id)
-        if (status.status === 'failed') assert.fail(status.error)
-        if (status.status !== 'completed') { await wait(20); continue }
-        const { session, prompt } = JSON.parse(status.output)
-        assert.equal(session.gotMcp,true)
-        const fallback = mode==='none'||mode==='reject'
-        assert.equal(status.personaMode, fallback?'message':'system')
-        const actual = mode==='standard' ? session.system.content[0].text : mode==='agy'
-          ? session.meta.antigravity.systemPrompt.append : prompt
-        assert.ok(actual.includes(persona))
-        assert.match(actual,/review/)
-        assert.doesNotMatch(actual,/内部测试规程/)
-        assert.equal(prompt.includes(persona),fallback)
-        assert.equal(session.gotSystemPrompt, mode==='standard')
-        assert.match(prompt,/CHECK_DELIVERY/)
-        return
-      }
-      assert.fail('timeout')
-    }
-    await check(await acp.sendChat(bot.id,'CHECK_DELIVERY'),bot.systemPrompt)
-    const task = await store.createTask({title:'CHECK_DELIVERY',brief:'mock'})
-    await check((await acp.startTaskRun({task,bot,roundId:'r1'})).run,bot.systemPrompt)
-    await store.updateBot(bot.id, {systemPrompt:'新的角色约定'})
-    await check(await acp.sendChat(bot.id,'CHECK_DELIVERY'),'新的角色约定')
-  })
-}
+test('ACP 驱动获得角色、技能索引和可撤销 MCP 授权，旧会话不能加载新设定', async t => {
+  const {store, bot, library, dir} = await setup(t,'standard')
+  const acp = createAcpRuntime({store, service:{botSkills:library,listWorkspaces:async()=>[{id:'home',path:dir,default:true}]}, storageDir:dir})
+  t.after(()=>acp.dispose())
+  let binding
+  await acp.mount({attach:async entry=>{binding=entry; await entry.save()},release:async()=>{},has:()=>true})
+  await acp.openPrivate(bot,{})
+  const launch=await binding.prepare()
+  assert.ok(launch.persona.includes(bot.systemPrompt))
+  assert.match(launch.persona,/review/)
+  assert.doesNotMatch(launch.persona,/内部测试规程/)
+  const [server]=launch.mcpServers
+  const env=Object.fromEntries(server.env.map(e=>[e.name,e.value]))
+  const read=()=>fetch(env.DSH_BOTS_BRIDGE_URL+'/tool',{method:'POST',headers:{'x-dsh-bots-token':env.DSH_BOTS_BRIDGE_TOKEN},body:JSON.stringify({name:'bot_skill_read',args:{name:'review'}})})
+  assert.match(await (await read()).text(),/内部测试规程/)
+  launch.release()
+  assert.equal((await read()).status,401)
+  await store.updateBot(bot.id,{systemPrompt:'新的角色约定'})
+  await assert.rejects(binding.prepare(),/已变更/)
+})

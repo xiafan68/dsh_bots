@@ -221,6 +221,8 @@ export function toSpawn(path, args = []) {
     }
   }
   if (isWindows && (ext === '.cmd' || ext === '.bat')) {
+    const script = path.slice(0, -ext.length) + '.ps1'
+    if (existsSync(script)) return toSpawn(script, args)
     return { file: path, args, shell: true }
   }
   return { file: path, args, shell: false }

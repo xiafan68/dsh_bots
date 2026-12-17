@@ -61,6 +61,14 @@ export function apply(ctx, config = {}) {
   service.setAcpRuntime(acp)
   void acp.start().catch((error) => log('dsh-bots: acp bridge failed', error))
 
+  ctx.inject(['acpSessions'], scope => {
+    const registry = scope.get('acpSessions')
+    scope.effect(() => {
+      void acp.mount(registry).catch(error => log('ACP 恢复失败', error))
+      return () => acp.unmount(registry)
+    }, 'dsh-bots: native ACP sessions')
+  })
+
   let disposeTools = () => {}
 
   ctx.effect(() => () => {

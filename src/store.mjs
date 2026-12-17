@@ -1,6 +1,8 @@
+import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { extraIds } from './workspaces.mjs'
 import { selectedSkills } from './bot-skills.mjs'
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const TASK_STATUSES = ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'blocked', 'canceled']
@@ -103,18 +105,26 @@ export class BotsStore {
     return this.loading
   }
 
-  async persist() {
-    const run = async () => {
-      const tmp = `${this.file}.tmp`
-      await writeFile(tmp, JSON.stringify(this.db, null, 2), 'utf8')
-      await rename(tmp, this.file)
-    }
-    this.queue = this.queue.then(run, run)
-    await this.queue
+  async persist(db) {
+    const tmp = this.file + '.' + randomUUID() + '.tmp'
+    await writeFile(tmp, JSON.stringify(db, null, 2), { flag: 'wx', mode: 0o600 })
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await rename(tmp, this.file)
+          break
+        } catch (error) {
+          // Windows readers can transiently hold a handle without FILE_SHARE_DELETE.
+          if (attempt >= 6 || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error
+          await delay(15 * 2 ** attempt)
+        }
+      }
+    } finally { await unlink(tmp).catch(() => {}) }
     this.stamp = await this.fileStamp()
   }
 
   async read(fn) {
+    await this.queue
     await this.load()
     return fn(this.db)
   }
@@ -127,10 +137,16 @@ export class BotsStore {
   }
 
   async write(fn) {
-    await this.load()
-    const result = fn(this.db)
-    await this.persist()
-    return result
+    const run = async () => {
+      const db = structuredClone(await this.load())
+      const result = fn(db)
+      await this.persist(db)
+      this.db = db
+      return result
+    }
+    const operation = this.queue.then(run)
+    this.queue = operation.catch(() => {})
+    return operation
   }
 
   // ---------------------------------------------------------------- bots
@@ -169,6 +185,7 @@ export class BotsStore {
         botSkills: selectedSkills(input.botSkills),
         skills: Array.isArray(input.skills) ? input.skills.map(String) : [],
         isOrchestrator: Boolean(input.isOrchestrator),
+        chatWorkspaceId: input.chatWorkspaceId || null,
         workspaceId: input.workspaceId || null,
         sessionId: input.sessionId || null,
         runtime: normalizeRuntime(input.runtime),
@@ -197,7 +214,11 @@ export class BotsStore {
       if (patch.botSkills !== undefined) bot.botSkills = selectedSkills(patch.botSkills)
       if (patch.chatWorkspaceId !== undefined) bot.chatWorkspaceId = patch.chatWorkspaceId || null
       if (patch.skills !== undefined) bot.skills = Array.isArray(patch.skills) ? patch.skills.map(String) : []
-      if (patch.runtime !== undefined) bot.runtime = normalizeRuntime(patch.runtime)
+      if (patch.runtime !== undefined) {
+        const next = normalizeRuntime(patch.runtime)
+        if (JSON.stringify(next) !== JSON.stringify(bot.runtime)) bot.sessionId = null
+        bot.runtime = next
+      }
       if (patch.isOrchestrator !== undefined) bot.isOrchestrator = Boolean(patch.isOrchestrator)
       if (patch.archived !== undefined) bot.archived = Boolean(patch.archived)
       bot.updatedAt = Date.now()
@@ -210,7 +231,7 @@ export class BotsStore {
       const index = db.bots.findIndex((item) => item.id === id)
       if (index < 0) return false
       db.bots.splice(index, 1)
-      db.bindings = db.bindings.filter((item) => item.botId !== id)
+      db.bindings = db.bindings.filter((item) => item.acp || item.botId !== id)
       for (const task of db.tasks) {
         if (task.assignee && task.assignee.kind === 'bot' && task.assignee.id === id) task.assignee = null
       }
@@ -330,6 +351,10 @@ export class BotsStore {
       task.result = null
       // The dispatcher holds a snapshot of the answer for this round.
       task.feedback = ''
+      task.sessionId = sessionId
+      const binding = db.bindings.find(entry => entry.sessionId === sessionId)
+      if (binding?.acp) binding.dispatched = true
+      task.acpRunId = null
       task.activeRoundId = round.id
       task.status = 'in_progress'
       task.updatedAt = Math.max(Date.now(), task.updatedAt + 1)
@@ -359,10 +384,11 @@ export class BotsStore {
     })
   }
 
-  async finishRound(taskId, { status = 'completed', note = '', result = null } = {}) {
+  async finishRound(taskId, { status = 'completed', note = '', result = null, expectedRoundId } = {}) {
     return this.write((db) => {
       const task = db.tasks.find((item) => item.id === taskId)
       if (!task) return null
+      if (expectedRoundId && task.activeRoundId !== expectedRoundId) return null
       const round = db.rounds.find((item) => item.id === task.activeRoundId)
       if (round) {
         round.status = status
@@ -508,13 +534,15 @@ export const STATUSES = TASK_STATUSES
 // registry does not know about.
 export function normalizeRuntime(value) {
   if (!value || typeof value !== 'object' || value.kind !== 'acp') return null
-  const runtime = { kind: 'acp', agentId: null, command: null, args: [], label: '', approval: 'auto' }
+  const runtime = { kind: 'acp', agentId: null, command: null, args: [], label: '', approval: 'ask' }
   if (typeof value.agentId === 'string' && value.agentId.trim()) runtime.agentId = value.agentId.trim()
   if (typeof value.command === 'string' && value.command.trim()) runtime.command = value.command.trim()
   if (Array.isArray(value.args)) runtime.args = value.args.map(String).filter(Boolean)
   if (!runtime.agentId && !runtime.command) return null
   if (typeof value.label === 'string' && value.label.trim()) runtime.label = value.label.trim().slice(0, 80)
-  if (value.approval === 'never' || value.approval === 'auto') runtime.approval = value.approval
+  if (value.approval === 'never') runtime.approval = 'never'
+  if (typeof value.model === 'string' && value.model.trim()) runtime.model = value.model.trim()
+  if (typeof value.effort === 'string' && value.effort.trim()) runtime.effort = value.effort.trim()
   return runtime
 }
 export const PRIORITY_LIST = PRIORITIES

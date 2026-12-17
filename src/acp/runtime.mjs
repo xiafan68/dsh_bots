@@ -1,31 +1,24 @@
 import { delegationGuide } from '../store.mjs'
-import { randomUUID } from 'node:crypto'
-import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { workspaceScope } from '../workspaces.mjs'
 import { fileURLToPath } from 'node:url'
-import { AcpClient } from './client.mjs'
 import { createBoardBridge } from './bridge.mjs'
 import { agentLabel, detectAgents, launchFor } from './agents.mjs'
 
 const BOARD_MCP = fileURLToPath(new URL('./board-mcp.mjs', import.meta.url))
 const TASK_TIMEOUT_MS = Number(process.env.DSH_BOTS_ACP_TASK_TIMEOUT_MS || 30 * 60 * 1000)
 const CHAT_TIMEOUT_MS = Number(process.env.DSH_BOTS_ACP_CHAT_TIMEOUT_MS || 10 * 60 * 1000)
-const CHAT_IDLE_MS = Number(process.env.DSH_BOTS_ACP_CHAT_IDLE_MS || 20 * 60 * 1000)
-const MAX_EVENTS = 2000
-const MAX_OUTPUT = 200_000
 const SCAN_TTL_MS = 60_000
 
 export function createAcpRuntime({ store, service, log = () => {}, storageDir }) {
   const bridge = createBoardBridge({ store, service, log })
-  const runs = new Map()
-  const taskClients = new Map()
-  const chats = new Map()
   const deliveries = new Map()
-  const openings = new Map()
   const runsDir = join(storageDir, 'acp-runs')
   let scanCache = null
-  let disposed = false
+  let driver, restoring
+  const attached = new Set()
 
   const trace = (line) => log(`dsh-bots: acp ${line}`)
 
@@ -50,144 +43,6 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     return launchFor(runtime, { detected })
   }
 
-  // ------------------------------------------------------------------ run state
-  function newRun(fields) {
-    const run = {
-      id: `run-${Date.now().toString(36)}-${randomUUID().slice(0, 6)}`,
-      status: 'starting',
-      startedAt: Date.now(),
-      endedAt: null,
-      events: [],
-      output: '',
-      error: null,
-      usage: null,
-      acpSessionId: null,
-      ...fields,
-    }
-    runs.set(run.id, run)
-    return run
-  }
-
-  function push(run, event) {
-    const last = run.events[run.events.length - 1]
-    // Coalesce streamed text so the transcript is not one event per token.
-    if (last && event.type === 'text' && last.type === 'text' && Date.now() - last.at < 1500) {
-      last.text = (last.text + event.text).slice(-MAX_OUTPUT)
-      run.output = (run.output + event.text).slice(-MAX_OUTPUT)
-      return
-    }
-    if (last && event.type === 'thought' && last.type === 'thought' && Date.now() - last.at < 1500) {
-      last.text = (last.text + event.text).slice(-8000)
-      return
-    }
-    if (event.type === 'tool' && event.toolCallId) {
-      const existing = run.events.find((item) => item.type === 'tool' && item.toolCallId === event.toolCallId)
-      if (existing) {
-        Object.assign(existing, event, { at: existing.at, updatedAt: Date.now() })
-        return
-      }
-    }
-    run.events.push({ at: Date.now(), ...event })
-    if (event.type === 'text') run.output = (run.output + event.text).slice(-MAX_OUTPUT)
-    if (run.events.length > MAX_EVENTS) run.events.splice(0, run.events.length - MAX_EVENTS)
-  }
-
-  function wireClient(client, runRef) {
-    // A chat client is shared across messages, so the run to stream into is
-    // looked up per event instead of captured once.
-    const current = () => (typeof runRef === 'function' ? runRef() : runRef)
-    client.on('update', (params) => {
-      const run = current()
-      const update = params && params.update
-      if (!run || !update || run.status === 'completed' || run.status === 'failed') return
-      const kind = update.sessionUpdate
-      if (kind === 'agent_message_chunk') {
-        const text = (Array.isArray(update.content) ? update.content : [update.content])
-          .filter((block) => block && block.type === 'text')
-          .map((block) => block.text)
-          .join('')
-        if (text) push(run, { type: 'text', text })
-        return
-      }
-      if (kind === 'agent_thought_chunk') {
-        const text = (Array.isArray(update.content) ? update.content : [update.content])
-          .filter((block) => block && block.type === 'text')
-          .map((block) => block.text)
-          .join('')
-        if (text) push(run, { type: 'thought', text })
-        return
-      }
-      if (kind === 'tool_call') {
-        push(run, {
-          type: 'tool',
-          toolCallId: update.toolCallId,
-          title: update.title || update.name || 'tool',
-          toolKind: update.kind || null,
-          toolStatus: update.status || 'running',
-          detail: '',
-        })
-        return
-      }
-      if (kind === 'tool_call_update') {
-        const detail = (Array.isArray(update.content) ? update.content : [])
-          .map((item) => {
-            if (!item) return ''
-            if (item.type === 'diff') return `diff ${item.path}`
-            if (item.type === 'content' && item.content && item.content.type === 'text') return item.content.text
-            if (item.type === 'text') return item.text
-            return ''
-          })
-          .filter(Boolean)
-          .join('\n')
-        push(run, {
-          type: 'tool',
-          toolCallId: update.toolCallId,
-          title: update.title || '',
-          toolKind: update.kind || null,
-          toolStatus: update.status || null,
-          detail,
-        })
-        return
-      }
-      if (kind === 'plan') {
-        push(run, { type: 'plan', entries: update.entries || [] })
-        return
-      }
-      if (kind === 'usage_update') {
-        run.usage = { used: update.used, size: update.size, cost: update.cost || null }
-        return
-      }
-      if (kind === 'available_commands_update') {
-        run.commands = update.availableCommands || update.available_commands || []
-        return
-      }
-      if (kind === 'current_mode_update') {
-        run.mode = update.currentModeId || null
-        return
-      }
-      if (kind === 'notice') {
-        push(run, { type: 'notice', text: String(update.text || update.message || '') })
-      }
-    })
-    client.on('permission', ({ toolCall, options }) => {
-      const run = current()
-      if (!run) return
-      push(run, {
-        type: 'permission',
-        toolCallId: toolCall && toolCall.toolCallId,
-        title: (toolCall && (toolCall.title || toolCall.name)) || 'tool',
-        options: (options || []).map((option) => ({ optionId: option.optionId, name: option.name, kind: option.kind })),
-        note: '已按运行策略自动选择允许（如需人工确认请在后续版本接入审批）',
-      })
-    })
-    client.on('exit', (info) => {
-      const run = current()
-      if (run && (run.status === 'running' || run.status === 'starting' || run.status === 'queued')) {
-        run.exitInfo = info
-      }
-    })
-  }
-
   function mcpServersFor(token) {
     return [
       {
@@ -208,38 +63,6 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
   async function personaText(bot) {
     const parts = [bot.systemPrompt?.trim(), await service.botSkills?.prompt(bot)]
     return parts.filter(Boolean).join('\n\n')
-  }
-
-  // The optional append capability is negotiated per process. Only retry
-  // an explicitly rejected parameter, never a timeout or a failed prompt.
-  async function createSession(client, bot, cwd, grant, persona, delivery, extraDirs = []) {
-    const params = { cwd, mcpServers: mcpServersFor(grant) }
-    let session
-    const caps = client.agentCapabilities
-    if (extraDirs.length) {
-      if (!caps?.sessionCapabilities?.additionalDirectories) {
-        throw new Error('这个 Agent 不支持附加工作区。请移除附加目录或更换执行引擎。')
-      }
-      params.additionalDirectories = extraDirs
-    }
-    const standard = caps?.sessionCapabilities?.systemPrompt
-    const agy = caps?._meta?.antigravity?.systemPrompt?.append === true
-    if (persona && (standard || agy)) {
-      const extra = standard
-        ? { systemPrompt: { mode: 'append', content: [{ type: 'text', text: persona }] } }
-        : { _meta: { antigravity: { systemPrompt: { append: persona } } } }
-      try {
-        session = await client.newSession({ ...params, ...extra })
-      } catch (error) {
-        if (error.code !== -32602 && !/unsupported.*system.?prompt|system.?prompt.*(unsupported|not supported)/i.test(error.message)) throw error
-      }
-    }
-    const mode = !persona ? 'none' : session ? 'system' : 'message'
-    if (!session) session = await client.newSession(params)
-    if (!session?.sessionId) throw new Error('Agent 没有返回 sessionId')
-    Object.assign(delivery, { mode, agentId: bot.runtime.agentId || null, at: Date.now() })
-    deliveries.set(bot.id, delivery)
-    return { session, mode, prefix: mode === 'message' ? '【角色设定】\n' + persona + '\n\n【当前请求】\n' : '' }
   }
 
   function taskPromptFor(task, bot, scope) {
@@ -263,342 +86,153 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     return lines.join('\n')
   }
 
-  function killLater(client, runId, ms = 1500) {
-    const timer = setTimeout(() => {
-      client.stop({ graceMs: 800 }).catch(() => {})
-      taskClients.delete(runId)
-    }, ms)
-    if (timer.unref) timer.unref()
+
+  function engineKey(bot) {
+    return createHash('sha256').update(JSON.stringify([bot.runtime, bot.systemPrompt, bot.botSkills])).digest('hex')
   }
 
-  async function persist(run) {
-    try {
-      await mkdir(runsDir, { recursive: true })
-      const { client, ...rest } = run
-      await writeFile(join(runsDir, `${run.id}.json`), JSON.stringify(rest, null, 2), 'utf8')
-    } catch (error) {
-      trace(`persist ${run.id} failed: ${String(error && error.message ? error.message : error)}`)
-    }
+  async function mount(registry) {
+    driver = registry
+    restoring = restore(registry)
+    await restoring
   }
 
-  // ------------------------------------------------------------------ task runs
-  async function startTaskRun({ task, bot, roundId, scope }) {
-    if (disposed) return { ok: false, error: 'acp runtime is disposed' }
-    try {
-      scope ??= await workspaceScope(await service.listWorkspaces(), task.workspaceId || bot.workspaceId, task.additionalWorkspaceIds)
-    } catch (error) { return { ok: false, error: error.message } }
-    const {cwd, workspaceId, additionalDirectories} = scope
-    const launch = await resolveLaunch(bot)
-    if (!launch) return { ok: false, error: `${bot.name} 配置的外部 agent 不可用（未安装或未找到命令）` }
-    if (!bridge.url()) await bridge.start()
-
-    const run = newRun({
-      kind: 'task',
-      cwd, workspaceId, additionalDirectories,
-      botId: bot.id,
-      taskId: task.id,
-      roundId,
-      title: `${task.id} · ${task.title}`,
-      agent: launch.label,
-    })
-    runs.set(run.id, run)
-    await store.updateTask(task.id, { acpRunId: run.id }).catch(() => {})
-
-    const delivery = { listed: false }
-    const token = bridge.issue({ onToolsListed: () => { delivery.listed = true }, botSkills: bot.botSkills, runId: run.id, botId: bot.id, taskId: task.id, label: `${bot.name}（${launch.label}）` })
-
-    void (async () => {
-      let client = null
+  async function restore(registry) {
+    for (const record of await store.listBindings()) {
+      if (driver !== registry) break
+      if (!record.acp) continue
       try {
-        client = new AcpClient({ file: launch.file, args: launch.args, cwd, log, label: launch.label })
-        taskClients.set(run.id, client)
-        wireClient(client, run)
-        push(run, { type: 'status', text: `启动 ${launch.label}（${cwd}）` })
-        await client.start()
-        run.status = 'running'
-        const { session, prefix, mode } = await createSession(client, bot, cwd, token, await personaText(bot), delivery, additionalDirectories)
-        run.personaMode = mode
-        run.acpSessionId = session && session.sessionId
-        run.modes = session && session.modes ? session.modes : null
-        const response = await client.prompt(run.acpSessionId, [{ type: 'text', text: prefix + taskPromptFor(task, bot, scope) }], {
-          timeoutMs: TASK_TIMEOUT_MS,
+        await attach(registry, record, false)
+        if (record.taskId) {
+          const task = await store.getTask(record.taskId)
+          if (task?.activeRoundId && task.sessionId === record.sessionId) {
+            // Never replay an interrupted job or automatically drain its queued dispatch.
+            await store.finishRound(task.id, {
+              expectedRoundId: task.activeRoundId, status: 'failed', note: '外部会话已中断，请检查历史后重新派发。',
+            })
+          }
+        }
+      } catch (error) { log('ACP 会话恢复失败 ' + record.sessionId, error) }
+    }
+  }
+
+  async function unmount(registry) {
+    if (driver !== registry) return
+    driver = null
+    await restoring
+    await Promise.allSettled([...attached].map(id => registry.release(id)))
+    attached.clear()
+  }
+
+  async function ready() {
+    await restoring
+    if (!driver) throw new Error('请先安装并启用 dsh-agent-acp，再打开外部 Bot。')
+    return driver
+  }
+
+  async function attach(registry, record, fresh) {
+    const { sessionId: id, botId, taskId, workspaceId, cwd, defaults } = record
+    const save = patch => store.bindSession({ sessionId: id, ...patch })
+    await registry.attach({
+      id, cwd, workspaceId, label: record.label, title: record.title, fresh, discardPending: !!taskId,
+      ...defaults, configured: record.configured, acpId: record.externalId,
+      save: () => store.bindSession(record),
+      saveId: externalId => save({ externalId }),
+      onConfigured: () => save({ configured: true }),
+      async prepare() {
+        const bot = await store.getBot(botId)
+        if (!bot || bot.archived || engineKey(bot) !== record.engineKey) {
+          throw new Error('Bot 已变更或停用，请新开会话。')
+        }
+        const scope = await workspaceScope(await service.listWorkspaces(), workspaceId, record.additionalWorkspaceIds)
+        if (cwd !== scope.cwd || JSON.stringify(scope.additionalDirectories) !== JSON.stringify(record.additionalDirectories)) {
+          throw new Error('工作区路径已变更，请新开会话。')
+        }
+        const launch = await resolveLaunch(bot)
+        if (!launch) throw new Error(agentLabel(bot.runtime) + ' 不可用，请检查安装和登录状态。')
+        if (launch.shell) throw new Error('无法直接执行批处理文件，请指定可执行程序或 Node 脚本。')
+        const persona = await personaText(bot)
+        const delivery = { listed: false, agentId: bot.runtime.agentId, at: Date.now() }
+        const task = taskId && await store.getTask(taskId)
+        const roundId = task?.sessionId === id ? task.activeRoundId : null
+        await bridge.start()
+        const token = bridge.issue({
+          runId: id, botId, taskId, roundId, label: bot.name, botSkills: bot.botSkills,
+          onToolsListed: () => { delivery.listed = true },
         })
-        const stopReason = response && response.stopReason
-        await settleTaskRun(run, { stopReason })
-      } catch (error) {
-        run.error = String(error && error.message ? error.message : error)
-        if (client && !run.acpSessionId && client.stderrTail) {
-          run.error += `\nagent stderr:\n${client.stderrTail.slice(-1500)}`
+        return {
+          ...launch, ...scope, persona, mcpServers: mcpServersFor(token),
+          timeout: taskId ? TASK_TIMEOUT_MS : CHAT_TIMEOUT_MS,
+          onReady(mode) { delivery.mode = mode; deliveries.set(botId, delivery) },
+          release: () => bridge.revoke(token),
         }
-        await settleTaskRun(run, { error: run.error })
-      } finally {
-        bridge.revoke(token)
-        if (client) killLater(client, run.id)
-        void persist(run)
-      }
-    })()
-
-    return { ok: true, run }
-  }
-
-  async function settleTaskRun(run, { stopReason, error } = {}) {
-    const fresh = await store.getTask(run.taskId).catch(() => null)
-    if (!fresh) {
-      run.status = error ? 'failed' : 'completed'
-      run.endedAt = Date.now()
-      return
-    }
-    // The MCP bridge may already have finished the round (board_task_complete).
-    const stillRunning = fresh.activeRoundId && fresh.activeRoundId === run.roundId
-    if (stillRunning) {
-      if (error) {
-        await service
-          .finishRound(run.taskId, { status: 'failed', note: `外部 agent 执行失败：${String(error).slice(0, 500)}` })
-          .catch((finishError) => trace(`finishRound failed: ${finishError.message}`))
-      } else {
-        await service
-          .finishRound(run.taskId, {
-            status: 'completed',
-            note:
-              stopReason === 'cancelled'
-                ? '外部 agent 被中止'
-                : '外部 agent 回合结束（未调用 board_task_complete）',
-            result: run.output.trim() ? run.output.trim().slice(-4000) : null,
-          })
-          .catch((finishError) => trace(`finishRound failed: ${finishError.message}`))
-      }
-    }
-    if (error) run.status = 'failed'
-    else if (stopReason === 'cancelled') run.status = 'canceled'
-    else run.status = 'completed'
-    run.endedAt = Date.now()
-  }
-
-  async function cancelRun(runId) {
-    const run = runs.get(runId)
-    if (!run) return { ok: false, error: `run ${runId} 不存在` }
-    if (run.status === 'completed' || run.status === 'failed' || run.status === 'canceled') {
-      return { ok: false, error: '这次执行已经结束' }
-    }
-    const client = taskClients.get(runId) || (run.kind === 'chat' ? chatClientFor(run.botId) : null)
-    if (client && run.acpSessionId) client.cancel(run.acpSessionId)
-    if (run.kind === 'task' && run.taskId) {
-      const task = await store.getTask(run.taskId).catch(() => null)
-      if (task && task.activeRoundId === run.roundId) {
-        await service.finishRound(run.taskId, { status: 'failed', note: '人工中止（外部 agent）' }).catch(() => {})
-      }
-    }
-    run.status = 'canceled'
-    run.endedAt = Date.now()
-    push(run, { type: 'status', text: '已请求中止' })
-    void persist(run)
-    return { ok: true }
-  }
-
-  // ------------------------------------------------------------------ chat runs
-  function chatState(botId) {
-    let state = chats.get(botId)
-    if (!state) {
-      state = { client: null, sessionId: null, cwd: null, launch: null, queue: [], busy: false, idleTimer: null, activeRunId: null }
-      chats.set(botId, state)
-    }
-    return state
-  }
-
-  function chatClientFor(botId) {
-    const state = chats.get(botId)
-    return state ? state.client : null
-  }
-
-  function armIdle(botId) {
-    const state = chats.get(botId)
-    if (!state) return
-    if (state.idleTimer) clearTimeout(state.idleTimer)
-    state.idleTimer = setTimeout(() => {
-      const live = chats.get(botId)
-      if (!live || live.busy) return
-      resetChat(botId)
-      trace(`chat client for ${botId} closed after idle timeout`)
-    }, CHAT_IDLE_MS)
-    if (state.idleTimer.unref) state.idleTimer.unref()
-  }
-
-  // Serialize opens, switches and queue admission. A stale editor must not
-  // enqueue a message in another window's newly selected workspace.
-  async function withChat(botId, operation) {
-    const previous = openings.get(botId) || Promise.resolve()
-    const pending = previous.catch(() => {}).then(async () => {
-      const bot = await store.getBot(botId)
-      if (!bot || bot.runtime?.kind !== 'acp') throw new Error('外部 Bot 不可用')
-      return operation(bot)
+      },
+      async onTurn({ reason, output }) {
+        if (!taskId) return
+        const task = await store.getTask(taskId)
+        if (!task?.activeRoundId || task.sessionId !== id) return
+        const done = reason.kind === 'completed'
+        await service.finishRound(taskId, {
+          expectedRoundId: task.activeRoundId, status: done ? 'completed' : 'failed',
+          result: output.slice(-4000), note: done ? '外部 Agent 已结束本轮' : reason.error?.message || reason.kind,
+        })
+      },
     })
-    openings.set(botId, pending)
-    try { return await pending }
-    finally { if (openings.get(botId) === pending) openings.delete(botId) }
+    attached.add(id)
   }
 
-  async function ensureChatClient(bot, selection = bot.chatWorkspaceId, expected = {}) {
-    const scope = await workspaceScope(await service.listWorkspaces(), selection)
-    if ((expected.workspaceId && expected.workspaceId !== scope.workspaceId) || (expected.cwd && expected.cwd !== scope.cwd)) {
-      throw new Error('私聊工作区已变化，请重新打开私聊，确认工作区后再发送。')
+  async function create(bot, kind, scope, task) {
+    const registry = await ready()
+    const { model, effort, approval } = bot.runtime
+    const record = {
+      ...scope, sessionId: 'acp-' + randomUUID(), acp: true, botId: bot.id, kind,
+      taskId: task?.id || null, additionalWorkspaceIds: task?.additionalWorkspaceIds || [],
+      engineKey: engineKey(bot), label: agentLabel(bot.runtime), title: task?.title || bot.name,
+      defaults: { model, effort, deny: approval === 'never' },
     }
-    const persona = await personaText(bot)
-    const key = JSON.stringify([bot.runtime, scope.workspaceId, scope.cwd, bot.botSkills, persona])
-    const live = chats.get(bot.id)
-    if (live?.sessionId && !live.client.closed && live.key === key) {
-      armIdle(bot.id)
-      return live
+    await attach(registry, record, true)
+    return { sessionId: record.sessionId, botId: bot.id, workspaceId: scope.workspaceId, created: true }
+  }
+
+  async function openPrivate(bot, options) {
+    const registry = await ready()
+    const scope = await workspaceScope(await service.listWorkspaces(), options.workspaceId ?? bot.chatWorkspaceId)
+    const bound = bot.sessionId && await store.bindingFor(bot.sessionId)
+    if (!options.reset && !options.replace && bound?.kind === 'private' && bound.botId === bot.id &&
+        bound.engineKey === engineKey(bot) && bound.workspaceId === scope.workspaceId &&
+        bound.cwd === scope.cwd && registry.has(bound.sessionId)) {
+      return { sessionId: bound.sessionId, created: false }
     }
-    if (live?.busy) throw new Error('请等当前回复完成后再切换工作区或更新配置。')
-    if (live) resetChat(bot.id)
-    try { return await startChat(bot, persona, key, scope) }
-    catch (error) { resetChat(bot.id); throw error }
+    if (options.peek) return { sessionId: null, created: false, peek: true }
+    const result = await create(bot, 'private', scope)
+    await store.updateBot(bot.id, { sessionId: result.sessionId, chatWorkspaceId: scope.workspaceId })
+    return result
   }
 
-  async function startChat(bot, persona, key, { cwd, workspaceId }) {
-    const state = chatState(bot.id)
-    const launch = await resolveLaunch(bot)
-    if (!launch) throw new Error(`${bot.name} 配置的外部 agent 不可用（未安装或未找到命令）`)
-    if (!bridge.url()) await bridge.start()
-    const client = new AcpClient({ file: launch.file, args: launch.args, cwd, log, label: launch.label })
-    const delivery = { listed: false }
-    const chatGrant = bridge.issue({ onToolsListed: () => { delivery.listed = true }, botSkills: bot.botSkills, runId: `chat-${bot.id}`, botId: bot.id, taskId: null, label: `${bot.name}（${launch.label}）` })
-    state.launch = launch
-    state.cwd = cwd
-    state.workspaceId = workspaceId
-    state.grant = chatGrant
-    state.client = client
-    // Chat clients are long-lived: the transcript is per message, the ACP
-    // session behind it is not, so updates are routed to whichever run is
-    // currently active for this bot.
-    wireClient(client, () => {
-      const live = chats.get(bot.id)
-      return live && live.activeRunId ? runs.get(live.activeRunId) : null
-    })
-    await client.start()
-    const { session, prefix, mode } = await createSession(client, bot, cwd, chatGrant, persona, delivery)
-    state.sessionId = session.sessionId
-    state.key = key
-    state.prefix = prefix
-    state.mode = mode
-    armIdle(bot.id)
-    trace(`chat session for ${bot.id} ready (${session.sessionId})`)
-    return state
-  }
-
-  function sendChat(botId, text, expected) {
-    return withChat(botId, async bot => {
-      const state = await ensureChatClient(bot, bot.chatWorkspaceId, expected)
-      return enqueueChat(bot, state, text)
-    })
-  }
-
-  function enqueueChat(bot, state, text) {
-    const run = newRun({
-      kind: 'chat',
-      botId: bot.id,
-      title: `私聊 · ${bot.name}`,
-      agent: state.launch.label,
-      acpSessionId: state.sessionId,
-      personaMode: state.mode,
-      cwd: state.cwd,
-      workspaceId: state.workspaceId,
-    })
-    state.lastRunId = run.id
-    push(run, { type: 'user', text: String(text) })
-    push(run, { type: 'status', text: '排队中' })
-    state.queue.push({ run, text: String(text) })
-    armIdle(bot.id)
-    void pumpChat(bot.id)
-    return run
-  }
-
-  async function pumpChat(botId) {
-    const state = chats.get(botId)
-    if (!state || state.busy) return
-    state.busy = true
+  async function dispatch(task, bot, scope) {
+    let round
     try {
-      while (state.queue.length) {
-        const item = state.queue.shift()
-        const { run, text } = item
-        state.activeRunId = run.id
-        run.status = 'running'
-        push(run, { type: 'status', text: '运行中' })
-        try {
-          const response = await state.client.prompt(state.sessionId, [{ type: 'text', text: state.prefix + text }], { timeoutMs: CHAT_TIMEOUT_MS })
-          run.status = response && response.stopReason === 'cancelled' ? 'canceled' : 'completed'
-        } catch (error) {
-          run.status = 'failed'
-          run.error = String(error && error.message ? error.message : error)
-          push(run, { type: 'status', text: `失败：${run.error}` })
-        }
-        run.endedAt = Date.now()
-        state.activeRunId = null
-        void persist(run)
-      }
-    } finally {
-      state.busy = false
-      armIdle(botId)
-    }
-  }
-
-  function openChat(botId, selection) {
-    return withChat(botId, async bot => {
-      const state = await ensureChatClient(bot, selection)
-      if (selection !== undefined && selection !== (bot.chatWorkspaceId || '')) {
-        await store.updateBot(botId, { chatWorkspaceId: selection || null })
-      }
-      return { sessionId: `acp:${bot.id}`, kind: 'acp', botId, created: false, agent: state.launch.label,
-        cwd: state.cwd, workspaceId: state.workspaceId, selection: selection ?? bot.chatWorkspaceId ?? '',
-        lastRunId: state.lastRunId || null }
-    })
-  }
-
-  function resetChat(botId) {
-    const state = chats.get(botId)
-    if (!state) return
-    if (state.idleTimer) clearTimeout(state.idleTimer)
-    if (state.grant) bridge.revoke(state.grant)
-    if (state.client) state.client.stop({ graceMs: 300 }).catch(() => {})
-    chats.delete(botId)
-    trace(`chat session for ${botId} reset`)
-  }
-
-  function activeRunFor(botId) {
-    const state = chats.get(botId)
-    if (!state || !state.activeRunId) return null
-    return runs.get(state.activeRunId) || null
-  }
-
-  // ------------------------------------------------------------------ queries
-  function getRun(runId, { since = 0 } = {}) {
-    const run = runs.get(runId)
-    if (!run) return null
-    const start = Math.max(0, Math.min(Number(since) || 0, run.events.length))
-    return {
-      id: run.id,
-      kind: run.kind,
-      personaMode: run.personaMode,
-      status: run.status,
-      botId: run.botId,
-      taskId: run.taskId || null,
-      roundId: run.roundId || null,
-      title: run.title,
-      agent: run.agent || null,
-      cwd: run.cwd || null,
-      workspaceId: run.workspaceId,
-      additionalDirectories: run.additionalDirectories || [],
-      startedAt: run.startedAt,
-      endedAt: run.endedAt,
-      error: run.error || null,
-      usage: run.usage || null,
-      output: run.output ? run.output.slice(-20000) : '',
-      events: run.events.slice(start),
-      cursor: run.events.length,
+      const registry = await ready()
+      if (!await resolveLaunch(bot)) throw new Error(agentLabel(bot.runtime) + ' 不可用，请检查安装。')
+      const old = task.sessionId && await store.bindingFor(task.sessionId)
+      const reuse = old?.acp && old.taskId === task.id && old.botId === bot.id && !old.dispatched &&
+        old.engineKey === engineKey(bot) && old.workspaceId === scope.workspaceId && old.cwd === scope.cwd &&
+        JSON.stringify(old.additionalDirectories) === JSON.stringify(scope.additionalDirectories) && registry.has(old.sessionId)
+      const { sessionId } = reuse ? old : await create(bot, 'task', scope, task)
+      if (reuse && await registry.busy(sessionId)) throw new Error('执行会话正在运行，请等会话空闲后重新派发。')
+      round = await store.startRound({ taskId: task.id, botId: bot.id, sessionId })
+      if (!round) throw new Error('任务已不存在。')
+      bridge.beginRound(task.id, sessionId, round.id)
+      await service.deliver(sessionId, taskPromptFor(task, bot, scope))
+      return { ok: true, taskId: task.id, roundId: round.id, sessionId, botId: bot.id }
+    } catch (error) {
+      if (round) await service.finishRound(task.id, { expectedRoundId: round.id, status: 'failed', note: error.message })
+      return { ok: false, error: error.message }
     }
   }
 
   async function readRunFile(runId) {
+    if (!/^run-[a-z0-9]+-[a-z0-9]+$/i.test(runId)) return null
     try {
       const raw = await readFile(join(runsDir, `${runId}.json`), 'utf8')
       return JSON.parse(raw)
@@ -632,53 +266,14 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     }))
   }
 
-  function state() {
-    const active = []
-    for (const state of chats.values()) {
-      if (state.activeRunId) {
-        const run = runs.get(state.activeRunId)
-        if (run) active.push({ id: run.id, kind: run.kind, botId: run.botId, status: run.status, title: run.title })
-      }
-    }
-    for (const [runId, client] of taskClients) {
-      const run = runs.get(runId)
-      if (run && (run.status === 'running' || run.status === 'starting')) {
-        active.push({ id: run.id, kind: run.kind, botId: run.botId, taskId: run.taskId, status: run.status, title: run.title })
-      }
-    }
-    return { active, deliveries: Object.fromEntries(deliveries), chatSessions: [...chats.keys()] }
-  }
-
-  async function dispose() {
-    disposed = true
-    for (const [runId, client] of taskClients) {
-      await client.stop({ graceMs: 500 }).catch(() => {})
-      taskClients.delete(runId)
-    }
-    for (const [botId, state] of chats) {
-      if (state.idleTimer) clearTimeout(state.idleTimer)
-      if (state.client) await state.client.stop({ graceMs: 300 }).catch(() => {})
-      chats.delete(botId)
-    }
-    await bridge.close()
-  }
-
   return {
-    start: () => bridge.start(),
-    scan,
-    cachedScan,
-    agentLabel,
-    startTaskRun,
-    cancelRun,
-    getRun,
-    readRunFile,
-    listRunsForBot,
-    sendChat,
-    openChat,
-    resetChat,
-    activeRunFor,
-    resolveLaunch,
-    state,
-    dispose,
+    start: () => bridge.start(), mount, unmount, ready, create, openPrivate, dispatch,
+    scan, cachedScan, readRunFile, listRunsForBot,
+    invalidate: id => driver?.invalidate(id),
+    state: () => ({ ready: !!driver, deliveries: Object.fromEntries(deliveries) }),
+    async dispose() {
+      if (driver) await unmount(driver)
+      await bridge.close()
+    },
   }
 }

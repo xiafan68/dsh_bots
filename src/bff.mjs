@@ -3,7 +3,7 @@ import { ALIGNMENTS, STATUSES, PRIORITY_LIST } from './store.mjs'
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v54-workspace-chats'
+export const BUILD = 'v55-native-acp'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)
@@ -124,6 +124,7 @@ export function createApi({ ctx, store, service, log }) {
           skills: Array.isArray(body.skills) ? body.skills : asString(body.skills).split(',').map((item) => item.trim()).filter(Boolean),
           isOrchestrator: asBool(body.isOrchestrator),
           workspaceId: body.workspaceId ? String(body.workspaceId) : null,
+          chatWorkspaceId: asString(body.chatWorkspaceId),
           runtime: body.runtime || null,
         })
         return sendJson(res, 200, { bot })
@@ -139,6 +140,7 @@ export function createApi({ ctx, store, service, log }) {
       }
       if (botMatch && method === 'DELETE') {
         const ok = await store.deleteBot(botMatch[1])
+        if (ok) await service.refreshBot(botMatch[1])
         return sendJson(res, ok ? 200 : 404, ok ? { ok } : { error: 'bot not found' })
       }
 
@@ -173,30 +175,6 @@ export function createApi({ ctx, store, service, log }) {
         return sendJson(res, 200, result)
       }
 
-      // External agent (ACP) chat: the browser polls the run for streaming text.
-      const acpChatMatch = path.match(/^\/bots\/([^/]+)\/acp\/send$/)
-      if (acpChatMatch && method === 'POST') {
-        const acp = typeof service.acp === 'function' ? service.acp() : null
-        if (!acp) return sendJson(res, 409, { error: '外部 agent 运行时不可用' })
-        const body = await readBody(req)
-        const botId = acpChatMatch[1]
-        const bot = await store.getBot(botId)
-        if (!bot) return sendJson(res, 404, { error: 'bot not found' })
-        if (!bot.runtime || bot.runtime.kind !== 'acp') return sendJson(res, 409, { error: `${bot.name} 不是外部 agent bot` })
-        try {
-          const run = await acp.sendChat(botId, asString(body.text), { workspaceId: body.workspaceId, cwd: body.cwd })
-          return sendJson(res, 200, { ok: true, run })
-        } catch (error) {
-          return sendJson(res, 500, { error: error && error.message ? error.message : String(error) })
-        }
-      }
-      const acpResetMatch = path.match(/^\/bots\/([^/]+)\/acp\/reset$/)
-      if (acpResetMatch && method === 'POST') {
-        const acp = typeof service.acp === 'function' ? service.acp() : null
-        if (!acp) return sendJson(res, 409, { error: '外部 agent 运行时不可用' })
-        await acp.resetChat(acpResetMatch[1])
-        return sendJson(res, 200, { ok: true })
-      }
       const botRunsMatch = path.match(/^\/bots\/([^/]+)\/runs$/)
       if (botRunsMatch && method === 'GET') {
         const acp = typeof service.acp === 'function' ? service.acp() : null
@@ -209,26 +187,9 @@ export function createApi({ ctx, store, service, log }) {
         const acp = typeof service.acp === 'function' ? service.acp() : null
         if (!acp) return sendJson(res, 409, { error: '外部 agent 运行时不可用' })
         const since = Number(url.searchParams.get('since') || 0)
-        let run = await acp.getRun(runMatch[1], { since })
-        if (!run) {
-          // 进程重启后内存里没有这轮了，从落盘记录里补读
-          const saved = await acp.readRunFile(runMatch[1])
-          if (saved) {
-            run = {
-              ...saved,
-              events: (saved.events || []).slice(Math.max(0, since)),
-              online: false,
-            }
-          }
-        }
-        return sendJson(res, run ? 200 : 404, run ? { run } : { error: 'run not found' })
-      }
-      const runCancelMatch = path.match(/^\/runs\/([^/]+)\/cancel$/)
-      if (runCancelMatch && method === 'POST') {
-        const acp = typeof service.acp === 'function' ? service.acp() : null
-        if (!acp) return sendJson(res, 409, { error: '外部 agent 运行时不可用' })
-        const result = await acp.cancelRun(runCancelMatch[1])
-        return sendJson(res, result.ok ? 200 : 409, result)
+        const saved = await acp.readRunFile(runMatch[1])
+        if (!saved) return sendJson(res, 404, { error: 'run not found' })
+        return sendJson(res, 200, { run: { ...saved, events: (saved.events || []).slice(Math.max(0, since)), online: false } })
       }
 
       if (path === '/tasks' && method === 'POST') {
@@ -426,11 +387,9 @@ export function createApi({ ctx, store, service, log }) {
       void handle(req, res)
     },
     registerWebServer(webServer) {
-      // DSH 0.3 gates WebRoute behind an explicit auth policy (default
-      // "required" yields 401 for browser fetches). The panel is a local
-      // plugin UI, so anonymous access matches the pre-0.3 behavior.
+      // Bot configuration controls local executable paths. Require a DSH peer.
       const handler = (req, res) => void handle(req, res)
-      const disposeApi = webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, auth: 'anonymous', handler })
+      const disposeApi = webServer.register({ kind: 'prefix', path: ROUTE_PREFIX, auth: 'required', handler })
       const disposeSkills = webServer.register({ kind: 'exact', path: '/dsh-bots/skills', auth: 'required', handler })
       return () => { disposeSkills(); disposeApi() }
     },

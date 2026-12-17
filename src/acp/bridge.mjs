@@ -13,10 +13,21 @@ export function createBoardBridge({ store, service, log = () => {} }) {
   let server = null
   let url = ''
 
-  function issue({ runId, botId, taskId = null, label = '', botSkills = [], onToolsListed }) {
+  function issue({ runId, botId, taskId = null, roundId = null, label = '', botSkills = [], onToolsListed }) {
     const token = randomBytes(24).toString('hex')
-    grants.set(token, { runId, botId, taskId, label, onToolsListed, botSkills: new Set(botSkills), startedAt: Date.now(), closed: false, delivered: new Set() })
+    grants.set(token, { runId, botId, taskId, roundId, label, onToolsListed, botSkills: new Set(botSkills), startedAt: Date.now(), closed: false, delivered: new Set() })
     return token
+  }
+
+  // A user may have opened the model picker on a new task session already.
+  // Bind its existing MCP connection exactly once, without restarting the engine.
+  function beginRound(taskId, runId, roundId) {
+    for (const grant of grants.values()) {
+      if (grant.taskId === taskId && grant.runId === runId && !grant.roundId && !grant.closed) {
+        grant.roundId = roundId
+        grant.startedAt = Date.now()
+      }
+    }
   }
 
   function revoke(token) {
@@ -57,6 +68,9 @@ export function createBoardBridge({ store, service, log = () => {} }) {
     }
     const task = await store.getTask(taskId)
     if (!task) return { text: `任务 ${taskId} 不存在`, isError: true }
+    if (!grant.roundId || task.activeRoundId !== grant.roundId || task.sessionId !== grant.runId) {
+      return { text: '只能交回当前会话正在执行的轮次。', isError: true }
+    }
     if (grant.closed) return { text: '任务已经交回过了；如需补充请用 board_task_comment。', isError: true }
     const result = [
       summary,
@@ -65,7 +79,7 @@ export function createBoardBridge({ store, service, log = () => {} }) {
     ].join('')
     await store.addComment(task.id, grant.label || 'agent', `交回任务\n${result}`)
     grant.closed = true
-    await service.finishRound(task.id, { status: 'completed', note: '外部 agent 交回任务', result })
+    await service.finishRound(task.id, { expectedRoundId: grant.roundId, status: 'completed', note: '外部 agent 交回任务', result })
     log(`acp board: task ${task.id} completed by ${grant.label}`)
     return { text: `任务 ${task.id} 已交回，进入待验收。` }
   }
@@ -79,10 +93,13 @@ export function createBoardBridge({ store, service, log = () => {} }) {
     }
     const task = await store.getTask(taskId)
     if (!task) return { text: `任务 ${taskId} 不存在`, isError: true }
+    if (!grant.roundId || task.activeRoundId !== grant.roundId || task.sessionId !== grant.runId) {
+      return { text: '只能交回当前会话正在执行的轮次。', isError: true }
+    }
     if (grant.closed) return { text: '任务已经结束；如需补充请用 board_task_comment。', isError: true }
     await store.addComment(task.id, grant.label || 'agent', `受阻：${reason}`)
     grant.closed = true
-    await service.finishRound(task.id, { status: 'failed', note: reason })
+    await service.finishRound(task.id, { expectedRoundId: grant.roundId, status: 'failed', note: reason })
     log(`acp board: task ${task.id} blocked by ${grant.label}`)
     return { text: `任务 ${task.id} 已标记受阻，主控会收到通知。` }
   }
@@ -191,7 +208,7 @@ export function createBoardBridge({ store, service, log = () => {} }) {
     server = null
   }
 
-  return { start, close, issue, revoke, url: () => url, handleTool, formatTask }
+  return { start, close, issue, beginRound, revoke, url: () => url, handleTool, formatTask }
 }
 
 export function formatTask(task) {
