@@ -13,6 +13,7 @@ Bots + 共享任务看板，作为 DSH 插件安装在侧栏。人可以直接�
 
 ## 现在能做什么
 
+- **工作区 Bot 对话（v54）**。在「新会话」页选好工作区后点「选择 Bot」，或右键工作区选「新建 Bot 对话」。同一个原生 Bot 可以有多段独立对话，固定私聊照常保留。[操作说明和 API](docs/workbench.md#在工作区指定-bot)
 - 侧栏「**协作台**」按工作区、主责和关键词筛选同一批任务。「等我处理」收拢受阻和待验收的任务。可切回看板，或从工作区右键打开本区任务。
 - 侧栏「**Bots**」按人看职责和在办任务。原生 Bot 首次私聊和重置私聊使用 DSH 默认工作区，已有绑定继续复用。外部 ACP 仍使用自己的对话窗口。
 - 在对话里点「建任务」可记录来源。从固定私聊发起时须另选执行工作区，对话内容不自动复制。会话内点 Bot 或任务标识可打开右侧协作台。
@@ -66,7 +67,7 @@ plugin_manager install_bundle target=D:\codes\dsh-bots
 
 ### DSH 版本兼容
 
-0.5.0 起同时兼容 DSH 0.2.x 与 0.3.0-rc.1：BFF 路由显式声明匿名访问、会话创建后通过 `sessionController.selectModel` 落默认模型、`prompt` 带 AbortSignal、工具按 `ToolDefinition` 单参注册。升级 Host 后若侧栏接口 401 或派单报 `has no provider/model`，先确认装的是 ≥ 0.5.0。`build` 字段当前为 `v48-acp-agents`。
+0.5.0 起同时兼容 DSH 0.2.x 与 0.3.0-rc.1。工作区 Bot 对话在 DSH 0.3.0-rc.2 上验证，依赖宿主提供新会话选项槽、工作区菜单和会话控制器。升级 Host 后若侧栏接口 401 或派单报 `has no provider/model`，先确认装的是 ≥ 0.5.0。`build` 字段当前为 `v54-workspace-chats`。
 
 ## 数据
 

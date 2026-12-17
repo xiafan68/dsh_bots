@@ -140,6 +140,88 @@ test('私聊并发打开、跨工作区复用、显式重置与缺失默认工�
   assert.equal((await open()).sessionId,c.sessionId)
 })
 
+test('工作区新对话每次独立，跨区不复用、不接管私聊、不授予任务权限',async t=>{
+  const {store,service,bot,registry,calls,host,agents,prompts}=await setup(t)
+  const policies=[]
+  host.approval={setPolicy:(agent,value)=>policies.push(value)}
+  const dm=await service.openBotChat(bot.id)
+  const a=await service.createWorkspaceChat(bot.id,'work')
+  const b=await service.createWorkspaceChat(bot.id,'work')
+  const c=await service.createWorkspaceChat(bot.id,'home')
+  assert.equal(new Set([dm,a,b,c].map(chat=>chat.sessionId)).size,4)
+  assert.deepEqual(calls,['home','work','work','home'])
+  assert.equal((await service.openBotChat(bot.id)).sessionId,dm.sessionId)
+  assert.equal((await store.bindingFor(dm.sessionId)).kind,'private')
+  assert.deepEqual(await store.bindingFor(a.sessionId),{...a,kind:'workspace',taskId:null})
+  assert.equal((await service.botForSession(c.sessionId)).id,bot.id)
+  assert.deepEqual(await store.listTasks(),[])
+  assert.deepEqual(prompts,[])
+  service.detach(a.sessionId)
+  await service.attach(agents.get(a.sessionId))
+  assert.deepEqual(policies,[])
+  registry.state.defaultWorkspaceId=null
+  await assert.rejects(service.createWorkspaceChat(bot.id,''),/请选择工作区/)
+  await assert.rejects(service.createWorkspaceChat(bot.id,'deleted'),/不可用/)
+  await assert.rejects(service.createWorkspaceChat('deleted','work'),/找不到/)
+  const external=await store.createBot({name:'外部',runtime:{kind:'acp',agentId:'codex'}})
+  await assert.rejects(service.createWorkspaceChat(external.id,'work'),/原生 Bot/)
+  await store.updateBot(external.id,{runtime:null,archived:true})
+  await assert.rejects(service.createWorkspaceChat(external.id,'work'),/找不到/)
+  assert.equal(calls.length,4)
+  host.sessionController.create=async()=>{throw new Error('宿主拒绝创建')}
+  await assert.rejects(service.createWorkspaceChat(bot.id,'work'),/宿主拒绝创建/)
+})
+
+test('在新会话原地选择、更换和取消 Bot，恢复时保留角色，已有对话和任务禁止改绑',async t=>{
+  const {store,service,bot,registry,calls,host,agents}=await setup(t)
+  const reviewer=await store.createBot({name:'审查',systemPrompt:'检查代码质量',skills:['review']})
+  const workspace=registry.list()[0]
+  const sessionId='draft'
+  workspace.sessionIds=[sessionId]
+  registry.list=()=>[workspace]
+  const row={sessionId,blank:true,running:false}
+  host.sessionController.list=async()=>({items:[row]})
+  let persona,guard
+  const services={
+    systemPrompt:{section({text}){assert.equal(persona,undefined);persona=text;return ()=>{persona=undefined}}},
+    tools:{guard(fn){guard=fn;return ()=>{guard=undefined}}},
+  }
+  const agent={session:{id:sessionId},ctx:{get:name=>services[name]}}
+  agents.set(sessionId,agent)
+  const choose=id=>service.setWorkspaceBot(sessionId,id)
+  await service.attach(agent)
+  await choose(bot.id)
+  assert.match(persona,/开发/)
+  assert.doesNotMatch(persona,/固定私聊|用户不直接跟你对话/)
+  await choose(reviewer.id)
+  assert.match(persona,/检查代码质量/)
+  assert.equal(guard({name:'skill',arguments:{name:'other'}}).info.code,'SKILL_NOT_ALLOWED')
+  assert.equal((await store.bindingFor(sessionId)).workspaceId,'work')
+  assert.equal((await store.getBot(reviewer.id)).sessionId,null)
+  service.detach(sessionId)
+  await service.attach(agent)
+  assert.match(persona,/检查代码质量/)
+  row.blank=false
+  await assert.rejects(choose(null),/第一条消息/)
+  row.blank=true
+  row.running=true
+  await assert.rejects(choose(bot.id),/第一条消息/)
+  row.running=false
+  assert.equal((await service.botForSession(sessionId)).id,reviewer.id)
+  await choose(null)
+  assert.equal(persona,undefined)
+  assert.equal(guard,undefined)
+  assert.equal(await store.bindingFor(sessionId),null)
+  for (const kind of ['private','task']) {
+    await store.bindSession({sessionId,botId:bot.id,kind})
+    await assert.rejects(choose(reviewer.id),/不能更换/)
+    await assert.rejects(choose(null),/不能更换/)
+    assert.equal((await store.bindingFor(sessionId)).kind,kind)
+  }
+  await assert.rejects(service.setWorkspaceBot('missing',bot.id),/所属的工作区/)
+  assert.deepEqual(calls,[])
+})
+
 test('私聊转委托，派发隔离、对齐要求、返工复用、换主责分开会话',async t=>{
   const {store,service,bot,calls,prompts} = await setup(t)
   const dm=await service.openBotChat(bot.id)

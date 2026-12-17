@@ -55,6 +55,25 @@ try {
   assert.equal(peeked.sessionId, id2)
 
   console.log('e2e-chat-api: 8/8 PASS (' + id1.slice(0, 18) + ' -> ' + id2.slice(0, 18) + ')')
+
+  const {workspaces} = await call('/state')
+  const workspaceId = workspaces.find(w=>w.default).id
+  const {sessionId} = await call('/workspace-chats', {
+    method:'POST', body:JSON.stringify({workspaceId,botId}),
+  })
+  assert.ok(sessionId && sessionId !== id1 && sessionId !== id2)
+  const select = (id,botId) => call('/workspace-chats/bot', {
+    method:'PUT', body:JSON.stringify({sessionId:id,botId}),
+  })
+  const binding = async()=> (await call('/state')).bindings.find(b=>b.sessionId===sessionId)
+  assert.deepEqual(await binding(),{kind:'workspace',taskId:null,workspaceId,botId,sessionId})
+  await select(sessionId,null)
+  assert.equal(await binding(),undefined)
+  await select(sessionId,botId)
+  assert.equal((await binding()).botId,botId)
+  await assert.rejects(select(id2,null),/409/)
+  assert.equal((await chat(botId,{peek:true})).sessionId,id2)
+  console.log('e2e-chat-api: workspace Bot binding PASS')
 } finally {
   if (botId) await call('/bots/' + botId, { method: 'DELETE' }).catch(() => {})
 }

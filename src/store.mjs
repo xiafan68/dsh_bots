@@ -411,6 +411,21 @@ export class BotsStore {
 
   // ---------------------------------------------------------------- bindings
 
+  async setWorkspaceBot(sessionId, workspaceId, botId) {
+    return this.write(db => {
+      const existing = db.bindings.find(item => item.sessionId === sessionId)
+      if ((existing && existing.kind !== 'workspace') || db.bots.some(b => b.sessionId === sessionId) ||
+          db.tasks.some(t => t.sessionId === sessionId)) {
+        throw new Error('固定私聊和任务会话不能更换 Bot。')
+      }
+      if (botId !== null && !db.bots.some(b => b.id === botId && !b.archived && b.runtime?.kind !== 'acp')) {
+        throw new Error('请选择可用的 DSH 原生 Bot。')
+      }
+      db.bindings = db.bindings.filter(item => item.sessionId !== sessionId)
+      if (botId !== null) db.bindings.push({ sessionId, workspaceId, botId, kind: 'workspace', taskId: null })
+    })
+  }
+
   async bindSession(binding) {
     return this.write((db) => {
       const existing = db.bindings.find((item) => item.sessionId === binding.sessionId)

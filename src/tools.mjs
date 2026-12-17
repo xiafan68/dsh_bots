@@ -442,7 +442,7 @@ export function registerTools({ ctx, store, service, log }) {
       const taskTitle = new Map(tasks.map((task) => [task.id, task.title]))
       const rows = bindings.map((binding) => {
         const owner = binding.botId ? botName.get(binding.botId) || binding.botId : '未绑定'
-        const task = binding.taskId ? `${binding.taskId} ${taskTitle.get(binding.taskId) || ''}` : '私聊'
+        const task = binding.taskId ? `${binding.taskId} ${taskTitle.get(binding.taskId) || ''}` : binding.kind === 'workspace' ? '工作区对话' : '私聊'
         return `${binding.sessionId}  ${binding.kind}  ${owner}  ${task}`
       })
       if (!rows.length) return '还没有登记任何会话。'

@@ -241,12 +241,13 @@ export function createService({ ctx, store, log, botSkills }) {
     return pending.slice(-8).map((item) => '- ' + String(item.text || '').replace(/\s+/g, ' ').slice(0, 180)).join('\n')
   }
 
-  function botPrompt(bot, privateChat) {
+  function botPrompt(bot, kind) {
     const parts = []
     if (bot.systemPrompt.trim()) parts.push(bot.systemPrompt.trim())
-    parts.push(bot.isOrchestrator ? ROLE_ORCHESTRATOR : privateChat
-      ? '这是你和用户的固定私聊。可以直接解答、讨论方案或整理任务要求。需要单独跟进时，引导用户点「建任务」并选择执行工作区。私聊内容不会随任务自动转发。'
-      : ROLE_WORKER)
+    if (bot.isOrchestrator) parts.push(ROLE_ORCHESTRATOR)
+    else if (kind === 'task') parts.push(ROLE_WORKER)
+    else if (kind !== 'workspace') parts.push('这是你和用户的固定私聊。可以直接解答、讨论方案或整理任务要求。需要单独跟进时，引导用户点「建任务」并选择执行工作区。私聊内容不会随任务自动转发。')
+    if (kind === 'workspace') parts.push('这是用户在当前工作区与你新开的独立对话。直接回应用户，按当前工作区的权限处理请求。此对话没有自动关联的任务。')
     if (bot.skills.length) {
       parts.push(`你的技能选择范围：${bot.skills.join('、')}。需要时直接按技能说明使用；项目工作区自带的技能同样可用。`)
     }
@@ -573,15 +574,15 @@ export function createService({ ctx, store, log, botSkills }) {
       trace('attach ' + sessionId + ' skipped: bot runs on an external ACP agent')
       return
     }
-    const privateChat = binding?.kind === 'private'
-    if (!privateChat && !refresh) grantFullAccess(agent)
+    const taskSession = binding?.kind === 'task'
+    if (taskSession && !refresh) grantFullAccess(agent)
     const ready = []
-    if (!privateChat) ready.push(upgradeTaskTitle(agent, binding, bot).catch(e => trace('legacy title: ' + e.message)))
+    if (taskSession) ready.push(upgradeTaskTitle(agent, binding, bot).catch(e => trace('legacy title: ' + e.message)))
     const extra = await botSkills?.prompt(bot)
     if (attached.get(sessionId) !== agent) return
-    const text = [botPrompt(bot, privateChat), extra].filter(Boolean).join('\n\n')
+    const text = [botPrompt(bot, binding?.kind), extra].filter(Boolean).join('\n\n')
     const disposePersona = applyPersona(agent, text)
-    const disposeRoster = bot.isOrchestrator ? applyRoster(agent, bot) : () => {}
+    const disposeRoster = bot.isOrchestrator ? applyRoster(agent, { ...bot, workspaceId: binding?.workspaceId || bot.workspaceId }) : () => {}
     const disposeTools = restrictTools(agent, bot.isOrchestrator ? ORCHESTRATOR_DENY : WORKER_DENY)
     const disposeSkills = guardSkills(agent, bot, binding?.workspaceId, ready)
     disposers.set(sessionId, () => {
@@ -592,7 +593,7 @@ export function createService({ ctx, store, log, botSkills }) {
     })
     await Promise.all(ready)
     log(`dsh-bots: attached ${bot.isOrchestrator ? 'orchestrator' : 'worker'} bot ${bot.id} to ${sessionId}`)
-    if (bot.isOrchestrator && !refresh) void flushPendingNotifications().catch((error) => log('dsh-bots: flush failed', error))
+    if (bot.isOrchestrator && !refresh && binding?.kind !== 'workspace') void flushPendingNotifications().catch((error) => log('dsh-bots: flush failed', error))
   }
 
   function detach(sessionId) {
@@ -679,7 +680,7 @@ export function createService({ ctx, store, log, botSkills }) {
     }
   }
 
-  async function ensureSession({ botId, taskId, workspacePath, workspaceId: explicitWorkspaceId, title }) {
+  async function ensureSession({ botId, taskId, kind = taskId ? 'task' : 'private', workspacePath, workspaceId: explicitWorkspaceId, title }) {
     const registry = agents()
     if (!registry || typeof registry.create !== 'function') throw new Error('agents service unavailable')
     const cwd = workspacePath
@@ -700,9 +701,11 @@ export function createService({ ctx, store, log, botSkills }) {
           trace('controller.create returned no id: ' + JSON.stringify(created || null).slice(0, 200))
         }
       } catch (error) {
+        if (kind === 'workspace') throw error
         trace('controller.create failed: ' + String(error && error.message ? error.message : error))
       }
     }
+    if (!sessionId && kind === 'workspace') throw new Error('DSH 未能在指定工作区创建会话。')
     if (!sessionId) sessionId = `session-${randomUUID()}`
     let agent = announced ? await resumeSession(sessionId) : null
     trace('resume after announce: ' + (agent ? 'ok' : 'null'))
@@ -714,7 +717,8 @@ export function createService({ ctx, store, log, botSkills }) {
     }
     if (taskId) grantFullAccess(agent)
     if (botId) {
-      await store.bindSession({ sessionId, botId, kind: taskId ? 'task' : 'private', taskId: taskId || null, workspaceId })
+      if (kind === 'workspace') await store.setWorkspaceBot(sessionId, workspaceId, botId)
+      else await store.bindSession({ sessionId, botId, kind, taskId: taskId || null, workspaceId })
       // The persona/tool guard attach ran on agent creation, before this binding
       // told us which bot owns the session. Re-apply it now so the bot's first
       // reply is in character instead of the profile default.
@@ -736,14 +740,64 @@ export function createService({ ctx, store, log, botSkills }) {
     await attach(agent)
   }
 
-  // Serialize creation across the sidebar, bot directory and multiple Web clients.
+  async function nativeBot(botId) {
+    const bot = await store.getBot(botId)
+    if (!bot || bot.archived) throw new Error('找不到可用的 Bot，请重新选择。')
+    if (isAcpBot(bot)) throw new Error('工作区对话仅支持 DSH 原生 Bot。外部 Bot 请从「Bots」打开私聊。')
+    return bot
+  }
+
+  // The workspace menu always creates a distinct conversation. Leave its title
+  // to DSH so multiple conversations with the same Bot remain distinguishable.
+  async function createWorkspaceChat(botId, workspaceId) {
+    const bot = await nativeBot(botId)
+    if (!workspaceId) throw new Error('请选择工作区。')
+    const scope = await workspaceScope(await listWorkspaces(), workspaceId)
+    const { sessionId } = await ensureSession({
+      botId: bot.id, kind: 'workspace', workspaceId: scope.workspaceId, workspacePath: scope.cwd,
+    })
+    return { sessionId, botId: bot.id, workspaceId: scope.workspaceId }
+  }
+
+  // DSH's New Session page already owns a blank session and its editor draft.
+  // Derive its workspace from the host and never adopt a private/task session.
+  function setWorkspaceBot(sessionId, botId) {
+    return withChatLock('session:' + sessionId, () => updateBlankSession(sessionId, botId))
+  }
+
+  async function updateBlankSession(sessionId, botId) {
+    const controller = ctx.get('sessionController', false)
+    if (!controller?.list) throw new Error('当前 DSH 无法检查会话状态，请从工作区右键新建 Bot 对话。')
+    const registry = ctx.get('workspaceRegistry', false)
+    const workspace = (await registry?.list())?.find(w => w.sessionIds?.includes(sessionId))
+    const workspaceId = workspace?.workspaceId || workspace?.id
+    if (!workspaceId) throw new Error('找不到对话所属的工作区，请重新打开新对话。')
+    if (botId !== null) {
+      await nativeBot(botId)
+      await workspaceScope(await listWorkspaces(), workspaceId)
+    }
+    const { items } = await controller.list({}, new AbortController().signal)
+    const row = items.find(item => item.sessionId === sessionId)
+    if (!row?.blank || row.running || row.parentSessionId) throw new Error('只能在发送第一条消息前选择 Bot。')
+    const agent = await liveAgent(sessionId)
+    if (!agent) throw new Error('无法打开此会话，请重新创建对话。')
+    await store.setWorkspaceBot(sessionId, workspaceId, botId)
+    await attach(agent, true)
+    return { sessionId, workspaceId, botId }
+  }
+
+  // Serialize changes to one draft or one private chat across Web clients.
   const chatLocks = new Map()
-  async function openBotChat(botId, options = {}) {
-    const before = chatLocks.get(botId) || Promise.resolve()
-    const operation = before.catch(() => {}).then(() => openPrivateChat(botId, options))
-    chatLocks.set(botId, operation)
+  async function withChatLock(key, run) {
+    const before = chatLocks.get(key) || Promise.resolve()
+    const operation = before.catch(() => {}).then(run)
+    chatLocks.set(key, operation)
     try { return await operation }
-    finally { if (chatLocks.get(botId) === operation) chatLocks.delete(botId) }
+    finally { if (chatLocks.get(key) === operation) chatLocks.delete(key) }
+  }
+
+  function openBotChat(botId, options = {}) {
+    return withChatLock('private:' + botId, () => openPrivateChat(botId, options))
   }
 
   async function createPrivate(bot) {
@@ -1331,6 +1385,8 @@ export function createService({ ctx, store, log, botSkills }) {
     agentCwdOf,
     workspaceIdForCwd,
     botForSession,
+    createWorkspaceChat,
+    setWorkspaceBot,
     openBotChat,
     dispatchTask,
     newTaskSession,

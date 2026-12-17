@@ -3,7 +3,7 @@ import { ALIGNMENTS, STATUSES, PRIORITY_LIST } from './store.mjs'
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v53-workspaces'
+export const BUILD = 'v54-workspace-chats'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)
@@ -140,6 +140,23 @@ export function createApi({ ctx, store, service, log }) {
       if (botMatch && method === 'DELETE') {
         const ok = await store.deleteBot(botMatch[1])
         return sendJson(res, ok ? 200 : 404, ok ? { ok } : { error: 'bot not found' })
+      }
+
+      if (method === 'POST' && path === '/workspace-chats') {
+        const body = await readBody(req)
+        try {
+          const result = await service.createWorkspaceChat(asString(body.botId), asString(body.workspaceId))
+          return sendJson(res, 201, result)
+        } catch (error) { return sendJson(res, 409, { error: error.message }) }
+      }
+      if (method === 'PUT' && path === '/workspace-chats/bot') {
+        const body = await readBody(req)
+        if (!asString(body.sessionId) || (body.botId !== null && !asString(body.botId))) {
+          return sendJson(res, 400, { error: '请提供会话 ID 和 Bot ID，取消选择请传 null。' })
+        }
+        try {
+          return sendJson(res, 200, await service.setWorkspaceBot(body.sessionId, body.botId))
+        } catch (error) { return sendJson(res, 409, { error: error.message }) }
       }
 
       const chatMatch = path.match(/^\/bots\/([^/]+)\/chat$/)
