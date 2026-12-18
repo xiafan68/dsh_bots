@@ -47,6 +47,13 @@ export function apply(ctx, config = {}) {
       }
     }
   }
+  const warn = (...args) => {
+    try {
+      console.warn('[dsh-bots]', ...args)
+    } catch {
+      /* ignore */
+    }
+  }
 
   const root = process.env.DSH_HOME || join(homedir(), '.dsh')
   const storageDir = (config && config.storageDir) || join(root, 'storages', 'dsh-bots')
@@ -74,9 +81,15 @@ export function apply(ctx, config = {}) {
     storageDir,
     emit: (event, data) => emitEvent(event, data),
     log,
+    warn,
   })
   service.setRealtimeRuntime(realtime)
-  void realtime.restore().catch((error) => log('dsh-bots: realtime restore failed', error))
+  // rt-* sessions need both the host store and its data/persistence layer.
+  // Wait for those services instead of racing plugin startup and silently
+  // leaving every bound bot without a host session.
+  ctx.inject(['sessions', 'sessionData'], () => {
+    void realtime.restore().catch((error) => warn('dsh-bots: realtime restore failed', error))
+  })
   const api = createApi({ ctx, store, service, memory, rooms, realtime, log })
   emitEvent = api.emit
 

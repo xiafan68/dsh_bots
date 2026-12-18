@@ -4,7 +4,7 @@ import { CHANNELS, EVENT_TYPES, checkEventFence, createEventEnvelope } from './e
 import { createRealtimeEventBus } from './event-bus.mjs'
 import { createContextManager } from './context-manager.mjs'
 import { createInteractionPolicy } from './interaction-policy.mjs'
-import { createLocalEventSession, createRealtimeFastAgent } from './fast-agent.mjs'
+import { createRealtimeFastAgent } from './fast-agent.mjs'
 import { executeFastTool } from './fast-tools.mjs'
 import { createSlowEventBridge } from './slow-bridge.mjs'
 
@@ -29,6 +29,9 @@ export function createRealtimeRuntime({
   storageDir = '',
   emit = () => {},
   log = () => {},
+  warn = (...args) => {
+    try { console.warn('[dsh-bots][realtime]', ...args) } catch { /* ignore */ }
+  },
   llmStream = null,
 }) {
   const eventBus = createRealtimeEventBus({ storageDir, log })
@@ -36,7 +39,7 @@ export function createRealtimeRuntime({
   const policy = createInteractionPolicy({ ctx, store, contextManager, memory, log, llmStream })
   const slowBridge = createSlowEventBridge({ ctx, store, eventBus, contextManager, log })
 
-  const liveSessions = new Map() // sessionId -> { agent, detachSession, detachAgent, persistenceHandle, botId, workspaceId }
+  const liveSessions = new Map() // sessionId -> { agent, session, data, detachSession, detachAgent, botId, workspaceId }
   const roomActors = new Map()   // convId `room:${roomId}:${botId}` -> { unsubscribe, getEpoch, bumpEpoch, recentToolFacts }
   const progressByConv = new Map() // conversationId -> Map<taskId, progressFrame>
 
@@ -256,56 +259,65 @@ export function createRealtimeRuntime({
 
   // ---------------------------------------------------------------- Native DSH Session Registration
 
-  async function acquireHostOrLocalSession(sessionId, cwd, restore = false) {
+  /**
+   * Create/restore a real host session through the same services the native
+   * agent loop uses.  `SessionStore.prepare` takes a `SessionData`, so the
+   * persistence handle and the header must come from `ctx.sessionData`; the
+   * old `persistence.open(id, 'write')` + `sessions.prepare(id, opts)` path
+   * produced a private fake session that the host catalog could never find.
+   * Failures deliberately propagate: a bot without a host session must not
+   * report a successful mount.
+   */
+  async function acquireHostSession(sessionId, cwd, restore = false) {
     const sessionsSvc = ctx?.get?.('sessions', false)
-    const persistenceSvc = ctx?.get?.('sessionPersistence', false)
-    let session = null
-    let persistenceHandle = null
-    let detachSession = () => {}
+    const sessionDataSvc = ctx?.get?.('sessionData', false)
+    if (!sessionsSvc || typeof sessionsSvc.prepare !== 'function' || typeof sessionsSvc.enter !== 'function') {
+      throw new Error(`realtime: DSH sessions service is unavailable; cannot mount session "${sessionId}"`)
+    }
+    if (!sessionDataSvc || typeof sessionDataSvc.create !== 'function' || typeof sessionDataSvc.open !== 'function') {
+      throw new Error(`realtime: DSH sessionData service is unavailable; cannot create a persisted session "${sessionId}"`)
+    }
 
-    if (sessionsSvc && typeof sessionsSvc.prepare === 'function') {
+    const meta = cwd ? { cwd } : {}
+    let data
+    let mode
+    if (restore) {
       try {
-        if (restore && persistenceSvc && typeof persistenceSvc.open === 'function') {
-          persistenceHandle = await persistenceSvc.open(sessionId, 'write')
-          const readLog = typeof persistenceHandle.read === 'function' ? await persistenceHandle.read() : null
-          if (readLog && readLog.header) {
-            const prepared = sessionsSvc.prepare(sessionId, {
-              meta: readLog.header,
-              seed: readLog.events || [],
-              inheritedEventCount: readLog.inheritedEventCount || 0,
-              eventState: 'detached',
-            })
-            session = prepared?.session || prepared
-          }
-        }
-        if (!session) {
-          const prepared = sessionsSvc.prepare(sessionId, { meta: cwd ? { cwd } : {} })
-          session = prepared?.session || prepared
-          if (persistenceSvc && typeof persistenceSvc.create === 'function' && session?.header) {
-            persistenceHandle = await persistenceSvc.create(session.header)
-          }
-        }
-        if (typeof sessionsSvc.enter === 'function') {
-          detachSession = sessionsSvc.enter(session) || (() => {})
-        }
-        if (typeof sessionsSvc.announce === 'function') {
-          sessionsSvc.announce(session)
-        }
+        data = await sessionDataSvc.open(sessionId, { mode: 'write' })
+        mode = 'restore'
       } catch (err) {
-        log(`realtime host session prepare fallback for ${sessionId}`, err)
-        session = null
+        // Bindings created before this fix point at rt-* ids that were never
+        // written to DSH storage. Recreate only "not found"; surface every
+        // other error (corruption, lock, unavailable storage) instead of
+        // silently replacing the user's history.
+        if (err?.name !== 'SessionPersistenceNotFoundError') throw err
+        warn(`realtime session "${sessionId}" has no stored log; creating it under its bound id`, err)
+        data = await sessionDataSvc.create(sessionId, meta)
+        mode = 'create'
       }
+    } else {
+      data = await sessionDataSvc.create(sessionId, meta)
+      mode = 'create'
     }
 
-    if (!session) {
-      session = createLocalEventSession(sessionId, { cwd }, (s, ev) => {
-        if (ctx && typeof ctx.emit === 'function') {
-          try { ctx.emit('session/event', s, ev) } catch { /* ignore */ }
-        }
-      })
+    let detachSession = () => {}
+    let entered = false
+    try {
+      const session = sessionsSvc.prepare(data, { mode })
+      // Session construction may append the seed/restore marker. Drain those
+      // unstored events into the persistence handle before announcing it.
+      if (typeof data.flush === 'function') await data.flush()
+      detachSession = sessionsSvc.enter(session) || (() => {})
+      entered = true
+      if (typeof sessionsSvc.announce === 'function') await sessionsSvc.announce(session)
+      return { session, data, detachSession }
+    } catch (err) {
+      if (entered) {
+        try { detachSession() } catch { /* ignore */ }
+      }
+      try { await data.close?.() } catch { /* ignore */ }
+      throw err
     }
-
-    return { session, persistenceHandle, detachSession }
   }
 
   async function mountFastSession({ sessionId, bot, kind, workspaceId, cwd, title, restore = false }) {
@@ -321,67 +333,80 @@ export function createRealtimeRuntime({
         }
       : null
 
-    const { session, persistenceHandle, detachSession } = await acquireHostOrLocalSession(sessionId, cwd, restore)
-
-    const agent = createRealtimeFastAgent({
-      ctx,
-      sessionId,
-      session,
-      botId: bot.id,
-      workspaceId,
-      initialModelSelection: initialModel,
-      eventBus,
-      contextManager,
-      policy,
-      toolEnv: { store, service, memory, coordinator },
-      onProgressFrame: recordAndEmitProgress,
-      getBot: () => store.getBot(bot.id),
-      getPeerContext: buildPeerContext,
-      log,
-    })
-
-    if (initialModel && !restore) {
-      agent.model.select(initialModel)
-    }
-
+    const { session, data, detachSession } = await acquireHostSession(sessionId, cwd, restore)
+    let agent = null
     let detachAgent = () => {}
-    const agentsSvc = ctx?.get?.('agents', false)
-    if (agentsSvc) {
-      try {
-        if (typeof agentsSvc.enter === 'function' && typeof agentsSvc.announce === 'function') {
-          detachAgent = agentsSvc.enter(agent) || (() => {})
-          await agentsSvc.announce(agent, restore ? 'resume' : 'startup')
-        } else if (typeof agentsSvc.register === 'function') {
-          detachAgent = agentsSvc.register(agent) || (() => {})
-        }
-      } catch (err) {
-        log(`realtime agents.enter/announce fallback for ${sessionId}`, err)
+    try {
+      agent = createRealtimeFastAgent({
+        ctx,
+        sessionId,
+        session,
+        botId: bot.id,
+        workspaceId,
+        initialModelSelection: initialModel,
+        eventBus,
+        contextManager,
+        policy,
+        toolEnv: { store, service, memory, coordinator },
+        onProgressFrame: recordAndEmitProgress,
+        getBot: () => store.getBot(bot.id),
+        getPeerContext: buildPeerContext,
+        log,
+      })
+
+      if (initialModel && !restore) {
+        agent.model.select(initialModel)
       }
+
+      const agentsSvc = ctx?.get?.('agents', false)
+      if (agentsSvc) {
+        try {
+          if (typeof agentsSvc.enter === 'function' && typeof agentsSvc.announce === 'function') {
+            detachAgent = agentsSvc.enter(agent) || (() => {})
+            await agentsSvc.announce(agent, restore ? 'resume' : 'startup')
+          } else if (typeof agentsSvc.register === 'function') {
+            detachAgent = agentsSvc.register(agent) || (() => {})
+          }
+        } catch (err) {
+          warn(`realtime agents.enter/announce failed for ${sessionId}`, err)
+        }
+      }
+
+      await store.bindSession({
+        sessionId,
+        botId: bot.id,
+        kind,
+        taskId: null,
+        workspaceId,
+        cwd,
+        realtime: true,
+        title: title || bot.name,
+      })
+
+      // Set friendly title via host title service if available
+      const cleanTitle = String(title || bot.name || '').trim().slice(0, 80)
+      if (cleanTitle) {
+        try {
+          const titles = ctx?.get?.('sessionTitle', false)
+          if (titles?.rename && session) await titles.rename(session, cleanTitle)
+        } catch (err) {
+          warn(`realtime title rename failed for ${sessionId}`, err)
+        }
+      }
+
+      const entry = { sessionId, agent, session, data, detachAgent, detachSession, botId: bot.id, workspaceId, kind }
+      liveSessions.set(sessionId, entry)
+      return entry
+    } catch (err) {
+      // Leave no half-registered session/agent behind when binding fails.
+      if (agent) {
+        try { await agent.dispose() } catch { /* ignore */ }
+      }
+      try { detachAgent() } catch { /* ignore */ }
+      try { await data.close?.() } catch { /* ignore */ }
+      try { detachSession() } catch { /* ignore */ }
+      throw err
     }
-
-    await store.bindSession({
-      sessionId,
-      botId: bot.id,
-      kind,
-      taskId: null,
-      workspaceId,
-      cwd,
-      realtime: true,
-      title: title || bot.name,
-    })
-
-    // Set friendly title via host title service if available
-    const cleanTitle = String(title || bot.name || '').trim().slice(0, 80)
-    if (cleanTitle) {
-      try {
-        const titles = ctx?.get?.('sessionTitle', false)
-        if (titles?.rename && session) await titles.rename(session, cleanTitle)
-      } catch { /* ignore */ }
-    }
-
-    const entry = { sessionId, agent, session, detachAgent, detachSession, persistenceHandle, botId: bot.id, workspaceId, kind }
-    liveSessions.set(sessionId, entry)
-    return entry
   }
 
   async function releaseSession(sessionId) {
@@ -389,7 +414,7 @@ export function createRealtimeRuntime({
     if (!entry) return
     liveSessions.delete(sessionId)
     await entry.agent.dispose().catch(() => {})
-    try { await entry.persistenceHandle?.close?.() } catch { /* ignore */ }
+    try { await entry.data?.close?.() } catch { /* ignore */ }
     try { entry.detachAgent() } catch { /* ignore */ }
     try { entry.detachSession() } catch { /* ignore */ }
   }
@@ -478,7 +503,7 @@ export function createRealtimeRuntime({
           restore: true,
         })
       } catch (err) {
-        log(`realtime session restore failed for ${record.sessionId}`, err)
+        warn(`realtime session restore failed for ${record.sessionId}`, err)
       }
     }
   }

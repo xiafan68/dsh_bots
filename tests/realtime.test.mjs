@@ -48,6 +48,7 @@ function createMockDshHost({ workspaceDir }) {
   const listeners = new Map()
   const liveSessions = new Map()
   const liveAgents = new Map()
+  const storedSessions = new Map()
   const registeredTools = new Map()
   const slowPrompts = [] // { sessionId, text, mode }
   const modelSelections = [] // { sessionId, provider, model, reasoningEffort }
@@ -125,6 +126,34 @@ function createMockDshHost({ workspaceDir }) {
     return agent
   }
 
+  function writableSessionData(id, header, events) {
+    let closed = false
+    const persist = () => storedSessions.set(id, { header, events })
+    const data = {
+      header,
+      inheritedEventCount: 0,
+      get seq() { return events.length },
+      get isEmpty() { return events.length === 0 },
+      append(next) {
+        if (closed) throw new Error(`session "${id}" data is closed`)
+        events.push(...next)
+        persist()
+      },
+      async flush() {
+        if (closed) throw new Error(`session "${id}" data is closed`)
+        persist()
+      },
+      async close() {
+        if (closed) return
+        persist()
+        closed = true
+      },
+      snapshotEvents: (from = 0, to = events.length) => events.slice(from, to),
+      readonlyView() { return data },
+    }
+    return data
+  }
+
   const fakeJobs = [
     { id: 'job-1', sessionId: 'slow-sess-1', status: 'running' },
   ]
@@ -136,31 +165,55 @@ function createMockDshHost({ workspaceDir }) {
         { workspaceId: 'ws-main', title: '主工程', path: workspaceDir },
       ],
     },
+    sessionData: {
+      async create(id, meta = {}) {
+        if (storedSessions.has(id)) throw new Error(`session "${id}" already exists`)
+        const header = { version: 4, id, isSeeded: false, createdAt: Date.now(), ...meta }
+        const events = []
+        const data = writableSessionData(id, header, events)
+        storedSessions.set(id, { header, events })
+        return data
+      },
+      async open(id, options = {}) {
+        const record = storedSessions.get(id)
+        if (!record) {
+          const err = new Error(`session "${id}" not found`)
+          err.name = 'SessionPersistenceNotFoundError'
+          throw err
+        }
+        if (options.mode !== 'write') throw new Error('mock only opens sessions for writing')
+        return writableSessionData(id, record.header, [...record.events])
+      },
+    },
     sessions: {
-      prepare(id, opts = {}) {
-        const events = [...(opts.seed || [])]
+      // Mirrors DSH's current contract: prepare(data, { mode }), not prepare(id, opts).
+      // Passing the old (id, opts) form must fail here like it did in the real host.
+      prepare(data, options = {}) {
+        if (!data || typeof data !== 'object' || !data.header) {
+          throw new TypeError("Cannot read properties of undefined (reading 'id')")
+        }
+        const id = data.header.id
         const session = {
           id,
-          header: { version: 4, id, ...(opts.meta || {}), createdAt: Date.now() },
-          inheritedEventCount: opts.inheritedEventCount || 0,
-          get seq() { return events.length },
-          append(type, data, appendOpts = {}) {
+          header: data.header,
+          inheritedEventCount: data.inheritedEventCount || 0,
+          get seq() { return data.seq },
+          append(type, eventData, appendOpts = {}) {
             const ev = Object.freeze({
-              seq: events.length,
+              seq: session.seq,
               time: Date.now(),
               type,
-              data: structuredClone(data),
+              data: structuredClone(eventData),
               ...(appendOpts?.surfaceOp ? { surfaceOp: appendOpts.surfaceOp } : {}),
             })
-            events.push(ev)
+            data.append([ev])
             emit('session/event', session, ev)
             return ev
           },
-          snapshotEvents: (from = 0, to = events.length) => events.slice(from, to),
-          ownEvents: () => [...events],
-          events,
+          snapshotEvents: data.snapshotEvents,
+          ownEvents: () => data.snapshotEvents(0),
         }
-        return { session }
+        return session
       },
       enter(session) {
         liveSessions.set(session.id, session)
@@ -259,6 +312,7 @@ function createMockDshHost({ workspaceDir }) {
     ctx,
     liveSessions,
     liveAgents,
+    storedSessions,
     registeredTools,
     slowPrompts,
     modelSelections,
@@ -363,6 +417,12 @@ test('Realtime Bot: 双模型配置、共享基础 Soul、快慢默认/高级定
     assert.equal(priv.realtime, true)
     const fastAgent = host.liveAgents.get(priv.sessionId)
     assert.ok(fastAgent)
+    // Regression: the rt-* id must be a real, catalog-visible host session backed
+    // by the host's persisted SessionData, not a private local event object.
+    const hostSession = host.liveSessions.get(priv.sessionId)
+    assert.ok(hostSession, 'openBotChat must register the rt-* session in the host SessionStore')
+    assert.equal(fastAgent.session, hostSession, 'fast agent must write into the real host session')
+    assert.ok(host.storedSessions.has(priv.sessionId), 'rt-* session must have a durable host header/log')
     assert.deepEqual(fastAgent.model.current(), { provider: 'deepseek', model: 'deepseek-chat' })
 
     // 5. Dispatching a Slow Task to the SAME Realtime Bot runs on a separate native Slow DSH session
@@ -1102,6 +1162,10 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
       source: { kind: 'user' },
     })
     await realtime1.flush(sessionId)
+    const storedBeforeRestart = host.storedSessions.get(sessionId)
+    assert.ok(storedBeforeRestart, 'rt-* session log must be persisted to DSH storage')
+    assert.ok(storedBeforeRestart.events.some((e) => e.type === 'user/message'), 'persisted log must contain the user turn')
+    assert.ok(storedBeforeRestart.events.some((e) => e.type === 'assistant/message'), 'persisted log must contain the assistant reply')
 
     // Verify durable JSONL event log recorded P0 user.message and P1 task.started / fast.continuation
     const replayed = await realtime1.eventBus.replayEvents(sessionId)
@@ -1125,6 +1189,12 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
     await realtime2.restore()
     assert.ok(realtime2.hasSession(sessionId), 'restore() must remount persisted rt-* session')
     assert.ok(host.liveAgents.get(sessionId))
+    const restoredHostSession = host.liveSessions.get(sessionId)
+    assert.ok(restoredHostSession, 'restored rt-* session must be catalog-visible again')
+    assert.ok(
+      restoredHostSession.snapshotEvents().some((e) => e.type === 'assistant/message'),
+      'remount must restore the previous host session log rather than create an empty session',
+    )
 
     // Test BFF POST /tasks/:id/steer and GET /realtime/progress
     api = createApi({ ctx: host.ctx, store, service, memory, realtime: realtime2, log: () => {} })
@@ -1202,4 +1272,3 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
     await rm(dir, { recursive: true, force: true, maxRetries: 4, retryDelay: 50 })
   }
 })
-
