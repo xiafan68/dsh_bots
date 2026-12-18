@@ -220,6 +220,9 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     if (typeof runTurn === 'function') {
       return runTurn({ room, bot, prompt, messages, hop, signal, onProgress })
     }
+    if (typeof service.isRealtimeBot === 'function' && service.isRealtimeBot(bot) && typeof service.realtime === 'function' && service.realtime()) {
+      return service.realtime().runRoomTurn({ room, bot, prompt, messages, hop, signal, onProgress })
+    }
     const { sessionId, acp } = await service.ensureRoomBotSession(room, bot)
     if (signal?.aborted) throw new Error('已取消发言')
     const key = `${room.id}:${bot.id}`
@@ -411,6 +414,33 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     return { ok: true, rewindSeq }
   }
 
+  async function postProactiveBotMessage(roomId, { bot, text, backingSessionId = null, taskCard = null, hop = 1 } = {}) {
+    const cleanText = String(text || '').trim()
+    if (!cleanText || !bot) return null
+    const room = await store.getRoom(roomId)
+    if (!room) return null
+    const msg = await appendMessage(room.id, {
+      sender: { kind: 'bot', id: bot.id, name: bot.name, icon: bot.icon },
+      text: cleanText,
+      backingSessionId,
+      taskCard,
+      hop,
+    })
+    await store.setRoomBotCursor(room.id, bot.id, { lastSyncedSeq: msg.seq }).catch(() => {})
+
+    // Support proactive Bot-to-Bot @relay inside the Room with maxHops circuit breaker
+    const allBots = await store.listBots()
+    const peerBots = allBots.filter((b) => !b.archived && b.id !== bot.id && room.botIds.includes(b.id))
+    const nextTargets = extractMentionedBotIds(cleanText, [], peerBots).filter((id) => id !== bot.id)
+    if (nextTargets.length) {
+      const limit = room.maxHops ?? 3
+      if (hop < limit) {
+        void dispatchTargets(room.id, nextTargets, hop + 1)
+      }
+    }
+    return msg
+  }
+
   async function postTaskCard(task, note) {
     if (!task?.sourceRoomId) return null
     const room = await store.getRoom(task.sourceRoomId)
@@ -496,6 +526,7 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     stopBot,
     resetBot,
     postTaskCard,
+    postProactiveBotMessage,
     createTaskFromMessages,
     createRoomFromTask,
     notifyAcpTurn,

@@ -1,10 +1,11 @@
 import { readFile } from 'node:fs/promises'
 import { ALIGNMENTS, STATUSES, PRIORITY_LIST } from './store.mjs'
 import { inspectRepo, worktreeStatus, mergeTaskWorktree, removeTaskWorktree } from './worktree.mjs'
+import { DEFAULT_FAST_PROMPT, DEFAULT_SLOW_PROMPT } from './realtime/prompts.mjs'
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v60-rooms-live-hint'
+export const BUILD = 'v61-realtime-dual-runtime'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)
@@ -93,7 +94,7 @@ function actorOf(req) {
   return { kind: 'human', id: 'local', name: '我', source: 'default' }
 }
 
-export function createApi({ ctx, store, service, memory = null, rooms = null, log }) {
+export function createApi({ ctx, store, service, memory = null, rooms = null, realtime = null, log }) {
   const sseClients = new Set()
   let sseSeq = 0
   let stateTimer = null
@@ -213,6 +214,37 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, lo
         const refresh = url.searchParams.get('refresh') === '1'
         const data = await acp.scan({ refresh })
         return sendJson(res, 200, data)
+      }
+
+      if (path === '/models' && method === 'GET') {
+        const catalog = typeof service.modelCatalog === 'function'
+          ? await service.modelCatalog()
+          : { default: null, groups: [] }
+        return sendJson(res, 200, {
+          ok: true,
+          ...catalog,
+          defaultPrompts: {
+            fastPrompt: DEFAULT_FAST_PROMPT,
+            slowPrompt: DEFAULT_SLOW_PROMPT,
+          },
+        })
+      }
+
+      if (path === '/realtime/progress' && method === 'GET') {
+        const rt = realtime || (typeof service.realtime === 'function' ? service.realtime() : null)
+        const convId = url.searchParams.get('conversationId')
+        const progress = !rt
+          ? (convId ? [] : {})
+          : (convId ? rt.listConversationProgress(convId) : rt.allActiveProgress())
+        return sendJson(res, 200, { ok: true, progress })
+      }
+
+      const artifactMatch = path.match(/^\/artifacts\/([^/]+)\/([^/]+)$/)
+      if (artifactMatch && method === 'GET') {
+        const rt = realtime || (typeof service.realtime === 'function' ? service.realtime() : null)
+        if (!rt) return sendJson(res, 409, { error: '实时运行时未启用' })
+        const art = await rt.readArtifact(decodeURIComponent(artifactMatch[1]), decodeURIComponent(artifactMatch[2]))
+        return art ? sendJson(res, 200, { artifact: art }) : sendJson(res, 404, { error: 'artifact not found' })
       }
 
       if (path === '/bots' && method === 'POST') {
@@ -453,6 +485,27 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, lo
       if (stopMatch && method === 'POST') {
         const result = await service.stopRound(stopMatch[1])
         return sendJson(res, result.ok ? 200 : 409, result)
+      }
+      const steerMatch = path.match(/^\/tasks\/([^/]+)\/steer$/)
+      if (steerMatch && method === 'POST') {
+        const body = await readBody(req)
+        const note = asString(body.note || body.text).trim()
+        if (!note) return sendJson(res, 400, { error: '补充内容不能为空' })
+        const task = await store.getTask(steerMatch[1])
+        if (!task) return sendJson(res, 404, { error: 'task not found' })
+        const rt = realtime || (typeof service.realtime === 'function' ? service.realtime() : null)
+        if (rt?.coordinator) {
+          const resSteer = await rt.coordinator.steerSlowTask({
+            conversationId: task.conversationId || task.sourceSessionId || '',
+            bot: null,
+            taskId: task.id,
+            note,
+          })
+          return sendJson(res, resSteer.ok ? 200 : 409, resSteer)
+        }
+        await store.addTaskSupplement(task.id, { text: note, actor })
+        const resSteer = await service.steerTask(task.id, note)
+        return sendJson(res, resSteer.ok ? 200 : 409, resSteer)
       }
       const dispatchMatch = path.match(/^\/tasks\/([^/]+)\/dispatch$/)
       if (dispatchMatch && method === 'POST') {

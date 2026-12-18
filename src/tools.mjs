@@ -95,7 +95,7 @@ function fmtTask(task) {
   return formatTaskDetail(task, { compact: true })
 }
 
-export function registerTools({ ctx, store, service, log }) {
+export function registerTools({ ctx, store, service, log = () => {} }) {
   const defineTool = resolveDefineTool(ctx, log)
   const registry = ctx.get('tools', false) || ctx.tools
   if (!registry || typeof registry.register !== 'function') {
@@ -468,11 +468,44 @@ export function registerTools({ ctx, store, service, log }) {
       task_id: { type: 'string', required: true, description: '任务 id' },
       text: { type: 'string', required: true, description: '支持 Markdown。结论放在前面，可用表格和代码块。截图请用相对任务工作区的路径，例如 ![验收截图](artifacts/check.png)' },
     },
-    async run({ args, role, bot, store }) {
+    async run({ args, role, bot, store, service }) {
       const author = bot ? bot.id : role === 'worker' ? 'worker' : 'human'
       const comment = await store.addComment(args.task_id, author, args.text)
       if (!comment) return `没有任务 ${args.task_id}。`
+      const rt = typeof service.realtime === 'function' ? service.realtime() : null
+      if (rt?.slowBridge) {
+        const task = await store.getTask(args.task_id)
+        if (task) void rt.slowBridge.notifyTaskIntermediate(task, args.text).catch(() => {})
+      }
       return `已记录评论到 ${args.task_id}。`
+    },
+  })
+
+  register({
+    name: 'task_ask_user',
+    description: '在后台执行任务期间向用户提出关键确认问题（非终态提问，不会将轮次判为失败）。前台实时 Bot 会立即主动向用户转达问题，用户回复后会通过补充消息同步给你。',
+    roles: ['orchestrator', 'worker'],
+    parameters: {
+      task_id: { type: 'string', required: true, description: '任务 id，如 T-0001' },
+      question: { type: 'string', required: true, description: '需要用户拍板的具体问题' },
+      options: { type: 'string', description: '可选：建议的选项，用逗号或斜杠分隔，例如「方案A：保留旧接口, 方案B：直接废弃」' },
+    },
+    async run({ args, bot, store, service }) {
+      const task = await store.getTask(args.task_id)
+      if (!task) return `没有任务 ${args.task_id}。`
+      const opts = Array.isArray(args.options)
+        ? args.options.map((s) => String(s).trim()).filter(Boolean)
+        : args.options
+          ? String(args.options).split(/[,，/]/).map((s) => s.trim()).filter(Boolean)
+          : []
+      await store.addComment(task.id, bot ? bot.id : 'worker', `【请求用户确认】${args.question}${opts.length ? `\n可选项：${opts.join(' / ')}` : ''}`)
+      const rt = typeof service.realtime === 'function' ? service.realtime() : null
+      if (rt?.slowBridge && rt.slowBridge.conversationIdOfTask(task)) {
+        await rt.slowBridge.notifyTaskWaitingUser(task, { question: args.question, options: opts })
+        return `已通过实时通道向用户发起提问（${task.id}）。若后续步骤强依赖该答案，你可先暂停等待前台通过【用户增量补充】送达决定。`
+      }
+      await service.notifyOrchestrator(`任务 ${task.id}「${task.title}」请求用户确认：${args.question}`, { urgent: true, taskId: task.id })
+      return `已将问题记录到 ${task.id} 并通知主控。`
     },
   })
 
@@ -724,6 +757,39 @@ export function registerTools({ ctx, store, service, log }) {
       if (!msgs.length) return `群聊「${room.title}」暂无消息。`
       return `【群聊 · ${room.title} (${room.id})】\n` +
         msgs.map((m) => `#${m.seq} [${m.sender?.name || '成员'}] ${m.text}`).join('\n')
+    },
+  })
+
+  register({
+    name: 'room_post',
+    description: '以当前 Bot 自己的身份主动向关联群聊发送一条消息（汇报关键进展、提问或 @同群其他 Bot 接力）。',
+    roles: ['orchestrator', 'worker'],
+    parameters: {
+      text: { type: 'string', required: true, description: '要在群里主动说的话（面向多人阅读，简洁清晰）' },
+      room_id: { type: 'string', description: '群聊 ID，例如 room-001；留空时自动发送到当前会话或任务关联的来源群聊' },
+    },
+    async run({ args, bot, sessionId, store, service }) {
+      const rooms = service.rooms?.()
+      if (!rooms || typeof rooms.postProactiveBotMessage !== 'function') return '群聊服务未启用。'
+      if (!bot) return '当前会话未绑定具体 Bot，无法以 Bot 身份主动发群消息。'
+      let roomId = args.room_id ? String(args.room_id).trim() : ''
+      let backingSessionId = sessionId || null
+      if (!roomId && sessionId) {
+        const binding = await store.bindingFor(sessionId)
+        if (binding?.roomId) roomId = binding.roomId
+        else if (binding?.taskId) {
+          const task = await store.getTask(binding.taskId)
+          if (task?.sourceRoomId) roomId = task.sourceRoomId
+        }
+      }
+      if (!roomId) return '请提供 room_id，当前任务或会话没有关联群聊。'
+      const msg = await rooms.postProactiveBotMessage(roomId, {
+        bot,
+        text: args.text,
+        backingSessionId,
+      })
+      if (!msg) return `群聊 ${roomId} 不存在或消息为空。`
+      return `已在群聊 ${roomId} 主动发送消息（#${msg.seq}）。`
     },
   })
 

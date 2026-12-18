@@ -261,6 +261,12 @@ export class BotsStore {
         isOrchestrator: Boolean(input.isOrchestrator),
         chatWorkspaceId: input.chatWorkspaceId || null,
         workspaceId: input.workspaceId || null,
+        conversationId: typeof input.conversationId === 'string' ? input.conversationId.trim().slice(0, 256) || null : null,
+        taskRevision: Number.isInteger(input.taskRevision) && input.taskRevision >= 1 ? input.taskRevision : 1,
+        contextVersion: Number.isInteger(input.contextVersion) && input.contextVersion >= 1 ? input.contextVersion : 1,
+        supplements: Array.isArray(input.supplements) ? clone(input.supplements) : [],
+        artifactRefs: Array.isArray(input.artifactRefs) ? clone(input.artifactRefs) : [],
+        waitingUser: input.waitingUser && typeof input.waitingUser === 'object' ? clone(input.waitingUser) : null,
         sessionId: input.sessionId || null,
         runtime: normalizeRuntime(input.runtime),
         archived: false,
@@ -363,6 +369,12 @@ export class BotsStore {
         additionalWorkspaceIds: extraIds(input.additionalWorkspaceIds ?? [], input.workspaceId),
         labels: Array.isArray(input.labels) ? input.labels.map(String) : [],
         workspaceId: input.workspaceId || null,
+        conversationId: typeof input.conversationId === 'string' ? input.conversationId.trim().slice(0, 256) || null : null,
+        taskRevision: Number.isInteger(input.taskRevision) && input.taskRevision >= 1 ? input.taskRevision : 1,
+        contextVersion: Number.isInteger(input.contextVersion) && input.contextVersion >= 1 ? input.contextVersion : 1,
+        supplements: Array.isArray(input.supplements) ? clone(input.supplements) : [],
+        artifactRefs: Array.isArray(input.artifactRefs) ? clone(input.artifactRefs) : [],
+        waitingUser: input.waitingUser && typeof input.waitingUser === 'object' ? clone(input.waitingUser) : null,
         sessionId: input.sessionId || null,
         activeRoundId: null,
         acpRunId: null,
@@ -388,8 +400,20 @@ export class BotsStore {
           patch.workspaceId === undefined ? task.workspaceId : patch.workspaceId)
       }
       if (Object.hasOwn(ALIGNMENTS, patch.alignment)) task.alignment = patch.alignment
-      for (const key of ['title', 'brief', 'workspaceId', 'sessionId', 'result', 'acpRunId']) {
+      for (const key of ['title', 'brief', 'workspaceId', 'sessionId', 'result', 'acpRunId', 'conversationId', 'waitingUser']) {
         if (patch[key] !== undefined) task[key] = patch[key]
+      }
+      if (patch.artifactRefs !== undefined && Array.isArray(patch.artifactRefs)) {
+        task.artifactRefs = clone(patch.artifactRefs)
+      }
+      if (patch.supplements !== undefined && Array.isArray(patch.supplements)) {
+        task.supplements = clone(patch.supplements)
+      }
+      if (patch.taskRevision !== undefined && Number.isInteger(patch.taskRevision) && patch.taskRevision >= 1) {
+        task.taskRevision = patch.taskRevision
+      }
+      if (patch.contextVersion !== undefined && Number.isInteger(patch.contextVersion) && patch.contextVersion >= 1) {
+        task.contextVersion = patch.contextVersion
       }
       if (patch.status !== undefined) {
         if (!TASK_STATUSES.includes(patch.status)) throw new Error(`unknown status: ${patch.status}`)
@@ -443,15 +467,80 @@ export class BotsStore {
     })
   }
 
+  async addTaskSupplement(id, { text, actor } = {}) {
+    const clean = String(text || '').trim()
+    if (!clean) return null
+    return this.write((db) => {
+      const task = db.tasks.find((item) => item.id === id)
+      if (!task) return null
+      const now = Math.max(Date.now(), task.updatedAt + 1)
+      const revision = task.taskRevision || 1
+      task.contextVersion = (task.contextVersion || 1) + 1
+      if (!Array.isArray(task.supplements)) task.supplements = []
+      const supplement = {
+        id: `sup-${task.contextVersion}`,
+        text: clean,
+        revision,
+        contextVersion: task.contextVersion,
+        at: now,
+      }
+      task.supplements.push(supplement)
+      const wasWaiting = Boolean(task.waitingUser)
+      if (task.waitingUser) task.waitingUser = null
+      if (wasWaiting && task.status === 'blocked') task.status = 'todo'
+      const normActor = actor ? normalizeActor(actor) : null
+      task.comments.push({
+        id: `c${nextSeq(db, 'comment')}`,
+        author: normActor?.kind === 'bot' ? normActor.id : 'human',
+        ...(normActor ? { authorId: normActor.id, authorName: normActor.name, authorKind: normActor.kind } : {}),
+        text: `${wasWaiting ? '【回答补充】' : '【增量补充】'}${clean}`,
+        at: now,
+      })
+      task.updatedAt = now
+      return { task: clone(task), supplement: clone(supplement), wasWaiting }
+    })
+  }
+
+  async reviseTask(id, { title, brief, note, clearSupplements = false, actor } = {}) {
+    return this.write((db) => {
+      const task = db.tasks.find((item) => item.id === id)
+      if (!task) return null
+      const now = Math.max(Date.now(), task.updatedAt + 1)
+      const previousRevision = task.taskRevision || 1
+      const previousRoundId = task.activeRoundId || null
+      task.taskRevision = previousRevision + 1
+      task.contextVersion = (task.contextVersion || 1) + 1
+      if (typeof title === 'string' && title.trim()) task.title = title.trim()
+      if (typeof brief === 'string' && brief.trim()) task.brief = brief.trim()
+      if (typeof note === 'string' && note.trim()) task.feedback = note.trim()
+      if (clearSupplements) task.supplements = []
+      task.waitingUser = null
+      task.result = null
+      const normActor = actor ? normalizeActor(actor) : null
+      const summary = String(note || brief || title || '更新任务目标').trim()
+      task.comments.push({
+        id: `c${nextSeq(db, 'comment')}`,
+        author: normActor?.kind === 'bot' ? normActor.id : 'human',
+        ...(normActor ? { authorId: normActor.id, authorName: normActor.name, authorKind: normActor.kind } : {}),
+        text: `【目标变更 · Rev ${task.taskRevision}】${summary}`,
+        at: now,
+      })
+      task.updatedAt = now
+      return { task: clone(task), previousRevision, previousRoundId }
+    })
+  }
+
   // ---------------------------------------------------------------- rounds
 
-  async startRound({ taskId, botId, sessionId }) {
+  async startRound({ taskId, botId, sessionId, runtimeType = 'dsh' }) {
     return this.write((db) => {
       const task = db.tasks.find((item) => item.id === taskId)
       if (!task) return null
       const round = {
         id: roundIdOf(nextSeq(db, 'round')),
         taskId,
+        taskRevision: task.taskRevision || 1,
+        runtimeType: runtimeType === 'acp' ? 'acp' : 'dsh',
         botId,
         sessionId,
         status: 'running',
@@ -461,6 +550,7 @@ export class BotsStore {
       }
       db.rounds.push(round)
       task.result = null
+      task.waitingUser = null
       // The dispatcher holds a snapshot of the answer for this round.
       task.feedback = ''
       task.sessionId = sessionId
@@ -496,11 +586,12 @@ export class BotsStore {
     })
   }
 
-  async finishRound(taskId, { status = 'completed', note = '', result = null, expectedRoundId } = {}) {
+  async finishRound(taskId, { status = 'completed', note = '', result = null, expectedRoundId, expectedRevision } = {}) {
     return this.write((db) => {
       const task = db.tasks.find((item) => item.id === taskId)
       if (!task) return null
       if (expectedRoundId && task.activeRoundId !== expectedRoundId) return null
+      if (expectedRevision !== undefined && (task.taskRevision || 1) !== expectedRevision) return null
       const round = db.rounds.find((item) => item.id === task.activeRoundId)
       if (round) {
         round.status = status
@@ -558,7 +649,7 @@ export class BotsStore {
           db.tasks.some(t => t.sessionId === sessionId)) {
         throw new Error('固定私聊和任务会话不能更换 Bot。')
       }
-      if (botId !== null && !db.bots.some(b => b.id === botId && !b.archived && b.runtime?.kind !== 'acp')) {
+      if (botId !== null && !db.bots.some(b => b.id === botId && !b.archived && b.runtime?.kind !== 'acp' && b.runtime?.kind !== 'realtime')) {
         throw new Error('请选择可用的 DSH 原生 Bot。')
       }
       db.bindings = db.bindings.filter(item => item.sessionId !== sessionId)
@@ -741,12 +832,46 @@ export function normalizeAssignee(value) {
 
 export const STATUSES = TASK_STATUSES
 
-// A bot either runs as a DSH session (runtime === null) or hands its work to a
-// locally installed coding agent over ACP. The stored shape is deliberately
-// small: which registry agent to use, or a verbatim command for anything the
-// registry does not know about.
+function normalizeModelSpec(value, allowMaxTokens = false) {
+  if (!value || typeof value !== 'object') return null
+  const provider = typeof value.provider === 'string' ? value.provider.trim() : ''
+  const model = typeof value.model === 'string' ? value.model.trim() : ''
+  const reasoningEffort = typeof value.reasoningEffort === 'string' && value.reasoningEffort.trim()
+    ? value.reasoningEffort.trim()
+    : undefined
+  const rawMax = allowMaxTokens && value.maxTokens !== undefined && value.maxTokens !== null && value.maxTokens !== ''
+    ? Number(value.maxTokens)
+    : NaN
+  const maxTokens = Number.isInteger(rawMax) && rawMax > 0 ? rawMax : undefined
+  if (!provider && !model && !reasoningEffort && !maxTokens) return null
+  return {
+    ...(provider ? { provider } : {}),
+    ...(model ? { model } : {}),
+    ...(reasoningEffort ? { reasoningEffort } : {}),
+    ...(maxTokens ? { maxTokens } : {}),
+  }
+}
+
+// A bot runs in one of three modes:
+//   1. DSH native session (runtime === null)
+//   2. External coding agent over ACP (runtime.kind === 'acp')
+//   3. Realtime dual-runtime Bot: Fast Event Loop + Slow DSH/Task Dispatch (runtime.kind === 'realtime')
 export function normalizeRuntime(value) {
-  if (!value || typeof value !== 'object' || value.kind !== 'acp') return null
+  if (!value || typeof value !== 'object') return null
+  if (value.kind === 'realtime') {
+    return {
+      kind: 'realtime',
+      fastModel: normalizeModelSpec(value.fastModel, true),
+      slowModel: normalizeModelSpec(value.slowModel, false),
+      fastPrompt: typeof value.fastPrompt === 'string' ? value.fastPrompt.trim() : '',
+      fastPromptMode: value.fastPromptMode === 'override' ? 'override' : 'append',
+      slowPrompt: typeof value.slowPrompt === 'string' ? value.slowPrompt.trim() : '',
+      slowPromptMode: value.slowPromptMode === 'override' ? 'override' : 'append',
+      slowTarget: typeof value.slowTarget === 'string' && value.slowTarget.trim() ? value.slowTarget.trim() : 'self',
+      feedbackPolicy: value.feedbackPolicy === 'milestone' ? 'milestone' : 'quiet',
+    }
+  }
+  if (value.kind !== 'acp') return null
   const runtime = { kind: 'acp', agentId: null, command: null, args: [], label: '', approval: 'ask' }
   if (typeof value.agentId === 'string' && value.agentId.trim()) runtime.agentId = value.agentId.trim()
   if (typeof value.command === 'string' && value.command.trim()) runtime.command = value.command.trim()

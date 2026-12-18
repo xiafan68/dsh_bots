@@ -1,15 +1,16 @@
 import { workspaceScope, sameDirectory } from './workspaces.mjs'
 import { delegationGuide } from './store.mjs'
 import { ensureTaskWorktree } from './worktree.mjs'
+import { composeSlowSystemPrompt } from './realtime/prompts.mjs'
 import { randomUUID } from 'node:crypto'
 
 const MEMORY_AND_HISTORY_TOOLS = [
-  'task_list', 'task_search', 'task_get', 'room_read',
+  'task_list', 'task_search', 'task_get', 'room_read', 'room_post',
   'workspace_memory_list', 'workspace_memory_read', 'workspace_memory_write',
   'bot_memory_list', 'bot_memory_read', 'bot_memory_write',
 ]
-const ORCHESTRATOR_TOOLS = ['bot_list', 'task_create', 'task_update', 'task_assign', 'task_dispatch', 'task_new_session', 'task_comment', ...MEMORY_AND_HISTORY_TOOLS]
-const WORKER_TOOLS = ['task_comment', 'task_complete', 'task_block', 'session_list', 'session_get', ...MEMORY_AND_HISTORY_TOOLS]
+const ORCHESTRATOR_TOOLS = ['bot_list', 'task_create', 'task_update', 'task_assign', 'task_dispatch', 'task_new_session', 'task_comment', 'task_ask_user', ...MEMORY_AND_HISTORY_TOOLS]
+const WORKER_TOOLS = ['task_comment', 'task_ask_user', 'task_complete', 'task_block', 'session_list', 'session_get', ...MEMORY_AND_HISTORY_TOOLS]
 
 const WORKER_DENY = ['task_create', 'task_assign', 'task_dispatch', 'task_update', 'task_new_session', 'bot_list', 'bot_create', 'bot_update']
 const ORCHESTRATOR_DENY = ['session_list', 'session_get']
@@ -66,14 +67,21 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
   // Set by index.mjs once the ACP runtime (external coding agents) is up.
   let acpRuntime = null
   let roomService = null
+  let realtimeRuntime = null
   function setAcpRuntime(runtime) {
     acpRuntime = runtime
   }
   function setRoomService(rooms) {
     roomService = rooms
   }
+  function setRealtimeRuntime(runtime) {
+    realtimeRuntime = runtime
+  }
   function isAcpBot(bot) {
     return Boolean(bot && bot.runtime && bot.runtime.kind === 'acp')
+  }
+  function isRealtimeBot(bot) {
+    return Boolean(bot && bot.runtime && bot.runtime.kind === 'realtime')
   }
   const traces = []
   function trace(line) {
@@ -272,9 +280,13 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
 
   function taskPrompt(task, bot, scope) {
     const lines = []
-    lines.push(`【任务板 · ${task.id}】${task.title}`)
+    const revSuffix = (task.taskRevision && task.taskRevision > 1) ? ` · Rev#${task.taskRevision}` : ''
+    lines.push(`【任务板 · ${task.id}${revSuffix}】${task.title}`)
     lines.push('')
     lines.push(task.brief.trim() || '（任务没有更详细的描述，请先 task_get 确认，必要时 task_block 请主控补充。）')
+    if (Array.isArray(task.supplements) && task.supplements.length) {
+      lines.push('', '【用户实时补充约束】', ...task.supplements.map((s) => `- ${s.text}`))
+    }
     lines.push('')
     if (task.labels.length) lines.push(`标签：${task.labels.join('、')}`)
     lines.push(`指派人：${bot ? bot.name : '未指派'}　优先级：${task.priority}`)
@@ -550,6 +562,9 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
         await acpRuntime?.invalidate(binding.sessionId)
         continue
       }
+      if (binding.realtime) {
+        continue
+      }
       const agent = attached.get(binding.sessionId)
       if (agent) await attach(agent, true)
     }
@@ -591,6 +606,12 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
       trace('attach ' + sessionId + ' skipped: bot runs on an external ACP agent')
       return
     }
+    // Realtime Fast sessions are driven by RealtimeFastAgent directly; only their
+    // backing `task` sessions run on DSH's native Agent Loop (with slowModel + slowPrompt).
+    if (binding?.realtime || (isRealtimeBot(bot) && binding?.kind !== 'task')) {
+      trace('attach ' + sessionId + ' skipped: session is a Realtime Fast Runtime conversation')
+      return
+    }
     const taskSession = binding?.kind === 'task'
     if (taskSession && !refresh) grantFullAccess(agent)
     const ready = []
@@ -608,7 +629,15 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
         list.map((t) => `- ${t.id} [${t.status}] ${t.title}`).join('\n')
     }) : ''
     if (attached.get(sessionId) !== agent) return
-    const text = [botPrompt(bot, binding?.kind), extra, wsMemPrompt, botMemPrompt, recentTasks].filter(Boolean).join('\n\n')
+    const text = (isRealtimeBot(bot) && taskSession)
+      ? composeSlowSystemPrompt({
+          bot,
+          extraSkillsPrompt: extra,
+          workspaceMemoryPrompt: wsMemPrompt,
+          botMemoryPrompt: botMemPrompt,
+          recentTasksText: recentTasks,
+        })
+      : [botPrompt(bot, binding?.kind), extra, wsMemPrompt, botMemPrompt, recentTasks].filter(Boolean).join('\n\n')
     const disposePersona = applyPersona(agent, text)
     const disposeRoster = bot.isOrchestrator ? applyRoster(agent, { ...bot, workspaceId: binding?.workspaceId || bot.workspaceId }) : () => {}
     const disposeTools = restrictTools(agent, bot.isOrchestrator ? ORCHESTRATOR_DENY : WORKER_DENY)
@@ -683,6 +712,72 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
       /* best effort */
     }
     return null
+  }
+
+  async function applyExplicitModelSelection(sessionId, spec, agent = null) {
+    if (!spec || !spec.provider || !spec.model || !sessionId) return false
+    const controller = ctx.get('sessionController', false)
+    if (controller && typeof controller.selectModel === 'function') {
+      try {
+        await controller.selectModel({
+          sessionId,
+          provider: spec.provider,
+          model: spec.model,
+          ...(spec.reasoningEffort ? { reasoningEffort: spec.reasoningEffort } : {}),
+        })
+        trace(`explicit selectModel ${spec.provider}/${spec.model} for ${sessionId}`)
+        return true
+      } catch (err) {
+        trace(`explicit selectModel failed: ${err?.message || err}`)
+      }
+    }
+    const targetAgent = agent || attached.get(sessionId) || (agents()?.get ? agents().get(sessionId) : null)
+    if (targetAgent?.model && typeof targetAgent.model.select === 'function') {
+      try {
+        targetAgent.model.select({
+          provider: spec.provider,
+          model: spec.model,
+          ...(spec.reasoningEffort ? { reasoningEffort: spec.reasoningEffort } : {}),
+        })
+        return true
+      } catch { /* ignore */ }
+    }
+    return false
+  }
+
+  async function modelCatalog() {
+    const controller = ctx.get('sessionController', false)
+    if (controller && typeof controller.modelCatalog === 'function') {
+      try {
+        const cat = await controller.modelCatalog()
+        if (cat && (Array.isArray(cat.groups) || Array.isArray(cat.providers))) return cat
+      } catch { /* fallback below */ }
+    }
+    const llm = ctx.get('llm', false)
+    const defaultSel = await defaultModelSelection()
+    const groups = []
+    if (llm && typeof llm.listProviders === 'function') {
+      for (const p of llm.listProviders() || []) {
+        const id = typeof p === 'string' ? p : p?.id
+        if (!id) continue
+        const models = (typeof llm.listModels === 'function' ? await llm.listModels(id).catch(() => []) : []) || []
+        const entries = []
+        for (const m of models) {
+          const modelId = typeof m === 'string' ? m : m?.id
+          if (!modelId) continue
+          let efforts = []
+          if (typeof llm.resolveModelInfo === 'function') {
+            const info = await llm.resolveModelInfo(id, modelId).catch(() => null)
+            if (Array.isArray(info?.reasoning?.efforts)) {
+              efforts = info.reasoning.efforts.map((e) => ({ id: e.id, label: e.label || e.id }))
+            }
+          }
+          entries.push({ id: modelId, name: m?.name || modelId, efforts })
+        }
+        if (entries.length) groups.push({ id, name: p?.name || id, models: entries })
+      }
+    }
+    return { default: defaultSel, groups }
   }
 
   async function ensureModelSelection(sessionId) {
@@ -856,6 +951,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     const bot = await store.getBot(botId)
     if (!bot || bot.archived) throw new Error('找不到可用的 Bot，请重新选择。')
     if (isAcpBot(bot) && !acpRuntime) throw new Error('外部 Bot 需要 dsh-agent-acp。')
+    if (isRealtimeBot(bot) && !realtimeRuntime) throw new Error('实时 Bot 运行时未就绪。')
     return bot
   }
 
@@ -866,6 +962,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     if (!workspaceId) throw new Error('请选择工作区。')
     const scope = await workspaceScope(await listWorkspaces(), workspaceId)
     if (isAcpBot(bot)) return acpRuntime.create(bot, 'workspace', scope)
+    if (isRealtimeBot(bot)) return realtimeRuntime.createWorkspaceChat(bot, scope)
     const { sessionId } = await ensureSession({
       botId, kind: 'workspace', workspaceId: scope.workspaceId, workspacePath: scope.cwd,
     })
@@ -895,6 +992,10 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     // identity, its external thread and any local draft with the original tab.
     if (binding?.acp || isAcpBot(bot)) {
       if (binding?.acp && isAcpBot(bot) && binding.botId === botId) return { sessionId, workspaceId, botId }
+      return createWorkspaceChat(botId, workspaceId)
+    }
+    if (binding?.realtime || isRealtimeBot(bot)) {
+      if (binding?.realtime && isRealtimeBot(bot) && binding.botId === botId) return { sessionId, workspaceId, botId }
       return createWorkspaceChat(botId, workspaceId)
     }
     if (bot) await workspaceScope(await listWorkspaces(), workspaceId)
@@ -934,6 +1035,10 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     if (isAcpBot(bot)) {
       if (!acpRuntime) throw new Error('外部 agent 运行时还没就绪')
       return acpRuntime.openPrivate(bot, options)
+    }
+    if (isRealtimeBot(bot)) {
+      if (!realtimeRuntime) throw new Error('实时 Bot 运行时还没就绪')
+      return realtimeRuntime.openPrivate(bot, options)
     }
     // A bot owns exactly one private conversation: once it exists, every open
     // reuses it. The Web client only creates one when there is nothing to reuse.
@@ -1005,9 +1110,22 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     }
   }
 
-  async function deliver(sessionId, text) {
+  async function deliver(sessionId, text, { mode = 'queue' } = {}) {
+    const rtAgent = realtimeRuntime?.getAgent?.(sessionId)
+    if (rtAgent) {
+      if (mode === 'steer') rtAgent.steer(userMessage(text))
+      else rtAgent.followup(userMessage(text))
+      trace(`delivered via RealtimeFastAgent.${mode} ${sessionId}`)
+      return 'realtime'
+    }
     const controller = ctx.get('sessionController', false)
     if (!controller || typeof controller.prompt !== 'function') {
+      const fallbackAgent = await liveAgent(sessionId)
+      if (fallbackAgent && typeof (mode === 'steer' ? fallbackAgent.steer : fallbackAgent.followup) === 'function') {
+        if (mode === 'steer') fallbackAgent.steer(userMessage(text))
+        else fallbackAgent.followup(userMessage(text))
+        return mode
+      }
       throw new Error('sessionController.prompt 不可用，无法投递消息')
     }
     // DSH 0.3 delivers prompts through sessionController.prompt; the old
@@ -1015,12 +1133,51 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     await controller.prompt({
       requestId: randomUUID(),
       sessionId,
-      mode: 'queue',
+      mode: mode === 'steer' ? 'steer' : 'queue',
       content: [{ type: 'text', text }],
     }, new AbortController().signal)
-    trace('delivered via controller.prompt ' + sessionId)
+    trace(`delivered via controller.prompt (${mode}) ${sessionId}`)
     return 'prompt'
   }
+
+  async function steerTask(taskId, note, { wasWaiting = false } = {}) {
+    const task = await store.getTask(taskId)
+    if (!task) return { ok: false, error: `任务 ${taskId} 不存在` }
+    const text = `【用户增量补充 · 任务 ${task.id} (Rev#${task.taskRevision || 1})】\n${String(note || '').trim()}`
+    if (task.activeRoundId && task.sessionId) {
+      const binding = await store.bindingFor(task.sessionId).catch(() => null)
+      if (!binding?.acp) {
+        await deliver(task.sessionId, text, { mode: 'steer' })
+        return { ok: true, mode: 'steer', sessionId: task.sessionId }
+      }
+      return { ok: true, mode: 'recorded_acp', sessionId: task.sessionId }
+    }
+    if (wasWaiting || ['todo', 'blocked', 'in_review'].includes(task.status)) {
+      await store.updateTask(task.id, { status: 'todo' })
+      const dispatched = await dispatchTask(task.id)
+      return { ok: Boolean(dispatched?.ok), mode: 'redispatch', roundId: dispatched?.roundId || null }
+    }
+    return { ok: true, mode: 'recorded' }
+  }
+
+  async function killSessionJobs(sessionId) {
+    if (!sessionId) return 0
+    const jobs = ctx.get('jobs', false)
+    if (!jobs || typeof jobs.list !== 'function' || typeof jobs.kill !== 'function') return 0
+    let killed = 0
+    try {
+      const list = await jobs.list(sessionId)
+      for (const job of Array.isArray(list) ? list : []) {
+        if (job && job.id && ['running', 'stopping'].includes(job.status)) {
+          await jobs.kill(job.id, sessionId, 'task canceled').catch(() => {})
+          killed += 1
+        }
+      }
+    } catch { /* ignore */ }
+    return killed
+  }
+
+  let serviceDisposed = false
 
   async function watchRound(taskId, roundId, sessionId) {
     try {
@@ -1033,6 +1190,9 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
       // Poll the session runtime state: prompt() queues a turn asynchronously,
       // so wait for it to start, then for two consecutive idle samples.
       for (let tick = 0; tick < 3600; tick += 1) {
+        if (serviceDisposed) return
+        const activeNow = store.peek((db) => db.tasks?.find((t) => t.id === taskId)?.activeRoundId)
+        if (activeNow !== roundId) return
         const running = await isSessionRunning(sessionId)
         if (running) {
           seenRunning = true
@@ -1043,8 +1203,12 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
         } else if (tick >= 30) {
           break
         }
-        await new Promise((resolve) => setTimeout(resolve, 1000))
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, 1000)
+          if (typeof timer.unref === 'function') timer.unref()
+        })
       }
+      if (serviceDisposed) return
       const fresh = await store.getTask(taskId)
       if (fresh && fresh.activeRoundId === roundId) {
         await finishRound(taskId, { status: 'completed', note: '轮次结束（未收到 task_complete）' })
@@ -1202,12 +1366,32 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     // round instead of having to poll. `silent` is for internal housekeeping
     // (rebuilding a session), where a notice would only be noise.
     if (!options.silent) {
-      try {
-        await announceRoundEnd(taskId, options, finished)
-      } catch (error) {
-        log('dsh-bots: round notice failed', error)
+      const handledByRealtime = Boolean(
+        realtimeRuntime?.slowBridge &&
+        finished?.task &&
+        realtimeRuntime.slowBridge.conversationIdOfTask(finished.task),
+      )
+      if (handledByRealtime) {
+        try {
+          await realtimeRuntime.slowBridge.notifyRoundFinished(finished.task, finished.round, options)
+        } catch (error) {
+          log('dsh-bots: realtime slowBridge round notice failed', error)
+        }
+      } else {
+        try {
+          await announceRoundEnd(taskId, options, finished)
+        } catch (error) {
+          log('dsh-bots: round notice failed', error)
+        }
       }
-      if (roomService && finished?.task?.sourceRoomId) {
+      // If a Realtime Bot owns this room task, its Fast Runtime proactively speaks
+      // in the Room with the taskCard attached; avoid posting a duplicate cold system card.
+      let realtimeRoomBot = false
+      if (finished?.task?.sourceRoomId && finished.task.assignee?.kind === 'bot') {
+        const assigneeBot = await store.getBot(finished.task.assignee.id).catch(() => null)
+        realtimeRoomBot = isRealtimeBot(assigneeBot)
+      }
+      if (roomService && finished?.task?.sourceRoomId && !realtimeRoomBot) {
         const label = options.status === 'completed' ? '已完成本轮并进入待验收' : `执行受阻（${options.note || '失败'}）`
         void roomService.postTaskCard(finished.task, `任务 ${finished.task.id}「${finished.task.title}」${label}`).catch(() => {})
       }
@@ -1328,12 +1512,19 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
       return acpRes
     }
 
-    const { sessionId } = await ensureTaskAgent(task, bot, scope)
+    const { sessionId, agent: taskAgent } = await ensureTaskAgent(task, bot, scope)
+    // Apply dedicated `slowModel` route when a Realtime Bot runs its backing Slow DSH session
+    if (isRealtimeBot(bot) && bot.runtime?.slowModel?.provider && bot.runtime?.slowModel?.model) {
+      await applyExplicitModelSelection(sessionId, bot.runtime.slowModel, taskAgent)
+    }
     // The agent is created before the session->bot binding exists, so its first
     // attach saw "no bot binding". Re-apply persona, tool set and skill guard now
     // that the task session is bound to this bot.
     await rebind(sessionId)
     const round = await store.startRound({ taskId: task.id, botId: bot.id, sessionId })
+    if (realtimeRuntime?.slowBridge) {
+      realtimeRuntime.slowBridge.notifyRoundStarted(task, round)
+    }
     try {
       await deliver(sessionId, taskPrompt(task, bot, scope))
     } catch (error) {
@@ -1808,12 +1999,14 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
       store.listRooms(),
     ])
     const acp = acpRuntime ? { ...acpRuntime.state(), scan: acpRuntime.cachedScan() } : null
-    const rounds = await store.read(db => db.rounds.map(({id, taskId, sessionId, botId, status, startedAt, endedAt, note, result, acpRunId}) =>
-      ({ id, taskId, sessionId, botId, status, startedAt, endedAt, note: String(note || result || '').slice(0, 500), acpRunId })))
-    return { bots, tasks, bindings: bindings.map(({ externalId, defaults, engineKey, ...binding }) => binding), workspaces, members, rooms, acp, rounds }
+    const realtimeProgress = realtimeRuntime ? realtimeRuntime.allActiveProgress() : {}
+    const rounds = await store.read(db => db.rounds.map(({id, taskId, taskRevision, runtimeType, sessionId, botId, status, startedAt, endedAt, note, result, acpRunId}) =>
+      ({ id, taskId, taskRevision: taskRevision || 1, runtimeType: runtimeType || 'dsh', sessionId, botId, status, startedAt, endedAt, note: String(note || result || '').slice(0, 500), acpRunId })))
+    return { bots, tasks, bindings: bindings.map(({ externalId, defaults, engineKey, ...binding }) => binding), workspaces, members, rooms, acp, realtimeProgress, rounds }
   }
 
   async function dispose() {
+    serviceDisposed = true
     for (const sessionId of [...disposers.keys()]) detach(sessionId)
   }
 
@@ -1843,7 +2036,9 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     dispose,
     setAcpRuntime,
     setRoomService,
+    setRealtimeRuntime,
     rooms: () => roomService,
+    realtime: () => realtimeRuntime,
     memory,
     ensureRoomBotSession,
     runRoomBotTurn,
@@ -1851,7 +2046,11 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     waitForSessionIdle,
     readAssistantReplySince,
     cancelSession,
+    killSessionJobs,
+    steerTask,
+    modelCatalog,
     isAcpBot,
+    isRealtimeBot,
     acp: () => acpRuntime,
     roleOfSession,
     agentCwdOf,

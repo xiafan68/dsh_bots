@@ -8,6 +8,7 @@ import { createService } from './service.mjs'
 import { createApi } from './bff.mjs'
 import { registerTools } from './tools.mjs'
 import { createAcpRuntime } from './acp/runtime.mjs'
+import { createRealtimeRuntime } from './realtime/runtime.mjs'
 
 export const name = '@dsh-external/dsh-bots'
 export const inject = []
@@ -65,7 +66,18 @@ export function apply(ctx, config = {}) {
     log,
   })
   service.setRoomService(rooms)
-  const api = createApi({ ctx, store, service, memory, rooms, log })
+  const realtime = createRealtimeRuntime({
+    ctx,
+    store,
+    service,
+    memory,
+    storageDir,
+    emit: (event, data) => emitEvent(event, data),
+    log,
+  })
+  service.setRealtimeRuntime(realtime)
+  void realtime.restore().catch((error) => log('dsh-bots: realtime restore failed', error))
+  const api = createApi({ ctx, store, service, memory, rooms, realtime, log })
   emitEvent = api.emit
 
   // External coding agents (Claude Code, Codex, Gemini CLI, Antigravity, …) run
@@ -89,6 +101,7 @@ export function apply(ctx, config = {}) {
     disposeTools()
     api.dispose?.()
     service.dispose()
+    void realtime.dispose().catch((error) => log('dsh-bots: realtime dispose failed', error))
     void acp.dispose().catch((error) => log('dsh-bots: acp dispose failed', error))
   }, 'dsh-bots: cleanup')
 
@@ -143,5 +156,5 @@ export function apply(ctx, config = {}) {
   }
   expose()
 
-  return { name: SERVICE_NAME, store, service, api, memory, rooms }
+  return { name: SERVICE_NAME, store, service, api, memory, rooms, realtime }
 }
