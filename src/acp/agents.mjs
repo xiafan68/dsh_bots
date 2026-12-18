@@ -371,23 +371,37 @@ async function versionOf(path) {
   }
 }
 
+function applyAutoApprove(launch, runtime) {
+  if (runtime.approval !== 'auto') return launch
+  const args = [...launch.args]
+  const env = { ...(launch.env || {}) }
+  const id = runtime.agentId || launch.source
+  if (id === 'codex' || /codex-acp/i.test([launch.file, ...args].join(' '))) {
+    env.INITIAL_AGENT_MODE = 'agent-full-access'
+  }
+  if (id === 'antigravity' || id === 'antigravity-runtime') {
+    if (!args.includes('--dangerously-skip-permissions')) args.push('--dangerously-skip-permissions')
+  }
+  return { ...launch, args, env }
+}
+
 // Resolve the launch command for a bot. A custom runtime stores argv verbatim;
 // a registry runtime re-runs detection so a stale cached path never wins.
 export async function launchFor(runtime, { detected = null } = {}) {
   if (!runtime || runtime.kind !== 'acp') throw new Error('bot runtime is not acp')
   if (runtime.command) {
-    return {
+    return applyAutoApprove({
       label: runtime.label || '自定义 agent',
       file: runtime.command,
-      args: Array.isArray(runtime.args) ? runtime.args : [],
+      args: Array.isArray(runtime.args) ? [...runtime.args] : [],
       shell: false,
       source: 'custom',
-    }
+    }, runtime)
   }
   const rows = detected || (await detectAgents())
   const row = (rows.agents || []).find((item) => item.id === runtime.agentId)
   if (row && row.ready && row.command) {
-    return { label: row.label, file: row.command.file, args: row.command.args, shell: row.command.shell, source: row.id }
+    return applyAutoApprove({ label: row.label, file: row.command.file, args: [...row.command.args], shell: row.command.shell, source: row.id }, runtime)
   }
   return null
 }

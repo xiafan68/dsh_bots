@@ -8,8 +8,9 @@ import { createBoardBridge } from './bridge.mjs'
 import { agentLabel, detectAgents, launchFor } from './agents.mjs'
 
 const BOARD_MCP = fileURLToPath(new URL('./board-mcp.mjs', import.meta.url))
-const TASK_TIMEOUT_MS = Number(process.env.DSH_BOTS_ACP_TASK_TIMEOUT_MS || 30 * 60 * 1000)
-const CHAT_TIMEOUT_MS = Number(process.env.DSH_BOTS_ACP_CHAT_TIMEOUT_MS || 10 * 60 * 1000)
+const TASK_TIMEOUT_MS = Number(process.env.DSH_BOTS_ACP_TASK_TIMEOUT_MS || 60 * 60 * 1000)
+const CHAT_TIMEOUT_MS = Number(process.env.DSH_BOTS_ACP_CHAT_TIMEOUT_MS || 60 * 60 * 1000)
+const IDLE_TIMEOUT_MS = Number(process.env.DSH_BOTS_ACP_IDLE_TIMEOUT_MS || 20 * 60 * 1000)
 const SCAN_TTL_MS = 60_000
 
 export function createAcpRuntime({ store, service, log = () => {}, storageDir }) {
@@ -163,6 +164,7 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
         return {
           ...launch, ...scope, persona, mcpServers: mcpServersFor(token),
           timeout: taskId ? TASK_TIMEOUT_MS : CHAT_TIMEOUT_MS,
+          idleTimeout: IDLE_TIMEOUT_MS,
           onReady(mode) { delivery.mode = mode; deliveries.set(botId, delivery) },
           release: () => bridge.revoke(token),
         }
@@ -188,7 +190,7 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
       ...scope, sessionId: 'acp-' + randomUUID(), acp: true, botId: bot.id, kind,
       taskId: task?.id || null, additionalWorkspaceIds: task?.additionalWorkspaceIds || [],
       engineKey: engineKey(bot), label: agentLabel(bot.runtime), title: task?.title || bot.name,
-      defaults: { model, effort, deny: approval === 'never' },
+      defaults: { model, effort, deny: approval === 'never', autoApprove: approval === 'auto' },
     }
     await attach(registry, record, true)
     return { sessionId: record.sessionId, botId: bot.id, workspaceId: scope.workspaceId, created: true }

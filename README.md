@@ -46,7 +46,7 @@ Bots + 共享任务看板，作为 DSH 插件安装在侧栏。人可以直接�
 
 ## 外部 Agent 与模型
 
-在同一个 DSH Web profile 中先启用 `@dsh-platform/agent-acp`，再启用本插件。已在 DSH 0.3.0-rc.2、Node 24 上验证。查看已登录的 `/dsh-bots/api/state`，应有 `build = v55-native-acp` 和 `acp.ready = true`。缺少驱动时仍可使用普通 DSH Bot。
+在同一个 DSH Web profile 中先启用 `@dsh-platform/agent-acp`，再启用本插件。已在 DSH 0.3.0-rc.2、Node 24 上验证。查看已登录的 `/dsh-bots/api/state`，应有 `build = v57-bot-mention` 和 `acp.ready = true`。缺少驱动时仍可使用普通 DSH Bot。
 
 1. 在本机安装并登录要使用的 CLI。进入「Bots → 编辑 → 本机外部 agent」，重新扫描并选择 Codex、Claude Code 等引擎。Codex 和 Claude Code 默认经 npx 运行 ACP 适配器，首次启动可能要下载依赖。也能指定可信的 stdio 程序和参数。
 2. 选私聊工作区。模型 ID、推理强度 ID 可留空，使用引擎默认设置。进入私聊点输入框的「ACP 模型」查看该引擎的实际选项。切换只作用于这条会话。要让新任务采用相同设置，把 ID 填回 Bot 配置。不要在参数里存密钥。

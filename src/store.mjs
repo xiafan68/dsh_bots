@@ -540,7 +540,7 @@ export function normalizeRuntime(value) {
   if (Array.isArray(value.args)) runtime.args = value.args.map(String).filter(Boolean)
   if (!runtime.agentId && !runtime.command) return null
   if (typeof value.label === 'string' && value.label.trim()) runtime.label = value.label.trim().slice(0, 80)
-  if (value.approval === 'never') runtime.approval = 'never'
+  if (value.approval === 'never' || value.approval === 'auto') runtime.approval = value.approval
   if (typeof value.model === 'string' && value.model.trim()) runtime.model = value.model.trim()
   if (typeof value.effort === 'string' && value.effort.trim()) runtime.effort = value.effort.trim()
   return runtime

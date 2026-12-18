@@ -8,10 +8,15 @@ const WORKER_TOOLS = ['task_get', 'task_comment', 'task_complete', 'task_block',
 const WORKER_DENY = ['task_create', 'task_assign', 'task_dispatch', 'task_update', 'task_new_session', 'bot_list', 'bot_create', 'bot_update']
 const ORCHESTRATOR_DENY = ['session_list', 'session_get']
 
+// Presets whose tool catalog strips task_* tools (e.g. chat's allowlist) or
+// omits local shell/filesystem tools. Bot sessions must not inherit them when
+// the user switches the global UI default to a lightweight chat mode.
+const RESTRICTED_PRESETS = new Set(['chat', 'minimal'])
+
 const ROLE_ORCHESTRATOR = `你是这台 DSH 里的**主控 bot**（私人助理）。用户大多数时候只跟你说话。
 
 你的职责：
-1. 可以直接解答和讨论。用户明确委托时再调用 task_create，并确认执行工作区。
+1. 可以直接解答和讨论。用户明确委托时再调用 task_create，并确认执行工作区。用户消息中若出现 \`@[Bot名](dsh-bot:<bot_id>|...)\`，表示用户明确点名该 Bot，委托或指派时直接以 \`<bot_id>\` 为准。
 2. 任务描述必须自包含：背景、目标、验收标准、相关位置、禁止事项。执行者看不到你和用户的对话。
 3. 决策由你来做：能自己决定，就不要「问一下用户」；只有涉及不可逆、花钱、改变既有约定时才问。
 4. 分派前先看看 task_list，能合并的就合并，别造一堆重复任务。
@@ -682,6 +687,88 @@ export function createService({ ctx, store, log, botSkills }) {
     }
   }
 
+  function agentPresetService() {
+    try {
+      return ctx.get('agentPresets', false) || null
+    } catch {
+      return null
+    }
+  }
+
+  function agentPresetOf(agent) {
+    if (!agent) return null
+    const presets = agentPresetService()
+    if (presets) {
+      try {
+        if (typeof presets.composedPreset === 'function' && agent.ctx) {
+          const composed = presets.composedPreset(agent.ctx)
+          if (typeof composed === 'string' && composed) return composed
+        }
+      } catch {
+        /* ignore */
+      }
+      try {
+        if (typeof presets.presetForSession === 'function' && agent.session) {
+          const recorded = presets.presetForSession(agent.session)
+          if (typeof recorded === 'string' && recorded) return recorded
+        }
+      } catch {
+        /* ignore */
+      }
+    }
+    const headerPreset = agent.session && agent.session.header && agent.session.header.agentPreset
+    return typeof headerPreset === 'string' && headerPreset ? headerPreset : null
+  }
+
+  async function resolveBotPreset() {
+    const presets = agentPresetService()
+    if (!presets) return undefined
+    const current = typeof presets.defaultId === 'string' ? presets.defaultId : undefined
+    if (current && !RESTRICTED_PRESETS.has(current)) return current
+    if (typeof presets.list === 'function') {
+      try {
+        const rows = await presets.list()
+        const usable = (Array.isArray(rows) ? rows : []).filter((row) => row && row.id && !row.broken)
+        const standard = usable.find((row) => row.id === 'standard')
+        if (standard) return standard.id
+        const configured = presets.config && typeof presets.config.default === 'string' ? presets.config.default : null
+        if (configured && !RESTRICTED_PRESETS.has(configured) && usable.some((row) => row.id === configured)) {
+          return configured
+        }
+        const fallback = usable.find((row) => !RESTRICTED_PRESETS.has(row.id))
+        if (fallback) return fallback.id
+      } catch (error) {
+        trace('agentPresets.list failed: ' + String(error && error.message ? error.message : error))
+      }
+    }
+    if (typeof presets.resolve === 'function') {
+      try {
+        const resolved = await presets.resolve('standard')
+        if (resolved && resolved.id && !resolved.broken) return resolved.id
+      } catch {
+        /* ignore */
+      }
+    }
+    return undefined
+  }
+
+  async function ensureAgentPreset(agent) {
+    const current = agentPresetOf(agent)
+    if (!current || !RESTRICTED_PRESETS.has(current)) return false
+    const presets = agentPresetService()
+    if (!presets || typeof presets.select !== 'function') return false
+    const target = await resolveBotPreset()
+    if (!target || RESTRICTED_PRESETS.has(target)) return false
+    try {
+      await presets.select(agent, target)
+      trace(`switched preset ${current} -> ${target} for ${sessionIdOfAgent(agent)}`)
+      return true
+    } catch (error) {
+      trace(`agentPresets.select failed: ${String(error && error.message ? error.message : error)}`)
+      return false
+    }
+  }
+
   async function ensureSession({ botId, taskId, kind = taskId ? 'task' : 'private', workspacePath, workspaceId: explicitWorkspaceId, title }) {
     const registry = agents()
     if (!registry || typeof registry.create !== 'function') throw new Error('agents service unavailable')
@@ -689,15 +776,16 @@ export function createService({ ctx, store, log, botSkills }) {
     const workspaceId = explicitWorkspaceId
     if (!cwd || !workspaceId) throw new Error('工作区不可用，请重新选择。')
     const controller = ctx.get('sessionController', false)
+    const agentPreset = botId ? await resolveBotPreset() : undefined
     let sessionId = null
     let announced = false
     if (controller && typeof controller.create === 'function') {
       try {
-        const created = await controller.create({ workspaceId })
+        const created = await controller.create(agentPreset ? { workspaceId, agentPreset } : { workspaceId })
         if (created && created.sessionId) {
           sessionId = created.sessionId
           announced = true
-          trace('controller.create -> ' + sessionId)
+          trace('controller.create -> ' + sessionId + (agentPreset ? ' preset=' + agentPreset : ''))
           await ensureModelSelection(sessionId)
         } else {
           trace('controller.create returned no id: ' + JSON.stringify(created || null).slice(0, 200))
@@ -737,12 +825,13 @@ export function createService({ ctx, store, log, botSkills }) {
     let agent = typeof registry.get === 'function' ? registry.get(sessionId) : null
     if (!agent) agent = await resumeSession(sessionId)
     if (!agent) { trace('rebind ' + sessionId + ': no live agent yet'); return }
+    await ensureAgentPreset(agent)
     attached.delete(sessionId)
     detach(sessionId)
     await attach(agent)
   }
 
-  async function nativeBot(botId) {
+  async function availableBot(botId) {
     const bot = await store.getBot(botId)
     if (!bot || bot.archived) throw new Error('找不到可用的 Bot，请重新选择。')
     if (isAcpBot(bot) && !acpRuntime) throw new Error('外部 Bot 需要 dsh-agent-acp。')
@@ -752,14 +841,14 @@ export function createService({ ctx, store, log, botSkills }) {
   // The workspace menu always creates a distinct conversation. Leave its title
   // to DSH so multiple conversations with the same Bot remain distinguishable.
   async function createWorkspaceChat(botId, workspaceId) {
-    const bot = await nativeBot(botId)
+    const bot = botId === null ? null : await availableBot(botId)
     if (!workspaceId) throw new Error('请选择工作区。')
     const scope = await workspaceScope(await listWorkspaces(), workspaceId)
     if (isAcpBot(bot)) return acpRuntime.create(bot, 'workspace', scope)
     const { sessionId } = await ensureSession({
-      botId: bot.id, kind: 'workspace', workspaceId: scope.workspaceId, workspacePath: scope.cwd,
+      botId, kind: 'workspace', workspaceId: scope.workspaceId, workspacePath: scope.cwd,
     })
-    return { sessionId, botId: bot.id, workspaceId: scope.workspaceId }
+    return { sessionId, botId, workspaceId: scope.workspaceId }
   }
 
   // DSH's New Session page already owns a blank session and its editor draft.
@@ -775,17 +864,22 @@ export function createService({ ctx, store, log, botSkills }) {
     const workspace = (await registry?.list())?.find(w => w.sessionIds?.includes(sessionId))
     const workspaceId = workspace?.workspaceId || workspace?.id
     if (!workspaceId) throw new Error('找不到对话所属的工作区，请重新打开新对话。')
-    if (botId !== null) {
-      await nativeBot(botId)
-      await workspaceScope(await listWorkspaces(), workspaceId)
-    }
+    const binding = await store.bindingFor(sessionId)
+    if (binding && binding.kind !== 'workspace') throw new Error('固定私聊和任务会话不能更换 Bot。')
+    const bot = botId === null ? null : await availableBot(botId)
     const { items } = await controller.list({}, new AbortController().signal)
     const row = items.find(item => item.sessionId === sessionId)
     if (!row?.blank || row.running || row.parentSessionId) throw new Error('只能在发送第一条消息前选择 Bot。')
+    // A running agent owns its session id. Crossing drivers must leave that
+    // identity, its external thread and any local draft with the original tab.
+    if (binding?.acp || isAcpBot(bot)) {
+      if (binding?.acp && isAcpBot(bot) && binding.botId === botId) return { sessionId, workspaceId, botId }
+      return createWorkspaceChat(botId, workspaceId)
+    }
+    if (bot) await workspaceScope(await listWorkspaces(), workspaceId)
     const agent = await liveAgent(sessionId)
     if (!agent) throw new Error('无法打开此会话，请重新创建对话。')
-    if ((await store.bindingFor(sessionId))?.acp) throw new Error('外部会话请通过工作区新建。')
-    if (botId && isAcpBot(await store.getBot(botId))) return createWorkspaceChat(botId, workspaceId)
+    if (bot) await ensureAgentPreset(agent)
     await store.setWorkspaceBot(sessionId, workspaceId, botId)
     await attach(agent, true)
     return { sessionId, workspaceId, botId }
@@ -815,9 +909,9 @@ export function createService({ ctx, store, log, botSkills }) {
   async function openPrivateChat(botId, options) {
     const bot = await store.getBot(botId)
     if (!bot) throw new Error('bot not found')
+    if (bot.archived) throw new Error('Bot 已停用')
     if (isAcpBot(bot)) {
       if (!acpRuntime) throw new Error('外部 agent 运行时还没就绪')
-      if (bot.archived) throw new Error('Bot 已停用')
       return acpRuntime.openPrivate(bot, options)
     }
     // A bot owns exactly one private conversation: once it exists, every open
@@ -1002,11 +1096,16 @@ export function createService({ ctx, store, log, botSkills }) {
       const live = typeof registry.get === 'function' ? registry.get(task.sessionId) : null
       const agent = live || await resumeSession(task.sessionId)
       const cwd = agentCwdOf(agent)
-      if (agent && (!cwd || sameDirectory(cwd, scope.cwd))) {
+      const preset = agentPresetOf(agent)
+      if (agent && (!cwd || sameDirectory(cwd, scope.cwd)) && !RESTRICTED_PRESETS.has(preset)) {
         grantFullAccess(agent)
         return { agent, sessionId: task.sessionId, rebuilt: false }
       }
-      trace(`task ${task.id} session ${task.sessionId} cannot be resumed: rebuilding`)
+      if (agent && RESTRICTED_PRESETS.has(preset)) {
+        trace(`task ${task.id} session ${task.sessionId} uses restricted preset ${preset}: rebuilding`)
+      } else {
+        trace(`task ${task.id} session ${task.sessionId} cannot be resumed: rebuilding`)
+      }
       const rebuilt = await rebuildTaskSession(task, bot, scope)
       return { agent: rebuilt.agent, sessionId: rebuilt.sessionId, rebuilt: true }
     }

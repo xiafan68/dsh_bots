@@ -66,6 +66,18 @@ test('任务用标题命名，私聊保留 Bot 名，只有精确匹配的旧自
   assert.equal(await reopen(bot.name+' · T-9999'),bot.name+' · T-9999')
 })
 
+test('停用 Bot 后保留历史，但禁止新私聊和任务派发', async t => {
+  const {store,service,bot}=await setup(t)
+  await store.updateBot(bot.id,{archived:true})
+  await assert.rejects(service.openBotChat(bot.id),/已停用/)
+  const task=await store.createTask({title:'停用测试',assignee:bot.id,workspaceId:'work'})
+  const result=await service.dispatchTask(task.id)
+  assert.equal(result.ok,false)
+  assert.match(result.error,/已停用|归档/)
+  await store.updateBot(bot.id,{archived:false})
+  assert.equal((await service.openBotChat(bot.id)).created,true)
+})
+
 test('宿主提供会话恢复时保留 DSH 预设和技能提供者',async t=>{
   const {host,service,bot,agents}=await setup(t)
   const restored=[]
@@ -372,4 +384,108 @@ test('恢复中断的 ACP 轮次时标为受阻，不重复投递',async t=>{
   await acp.mount(driver)
   assert.equal((await store.getTask(task.id)).status,'blocked')
   assert.equal(prompts.length,1)
+})
+
+test('空白工作区对话可切换外部 Bot、原生 Bot 和普通 DSH，不改写外部线程',async t=>{
+  const {store,service,registry,host,bot,entries}=await external(t)
+  const other=await store.createBot({name:'另一个引擎',runtime:{kind:'acp',command:process.execPath}})
+  const native=await store.createBot({name:'原生'})
+  const start=await service.createWorkspaceChat(bot.id,'work')
+  const workspace=registry.list()[0]
+  workspace.sessionIds=[start.sessionId]
+  registry.list=()=>[workspace]
+  const row={sessionId:start.sessionId,blank:true,running:false}
+  host.sessionController.list=async()=>({items:[row]})
+  const choose=id=>service.setWorkspaceBot(start.sessionId,id)
+  await entries.get(start.sessionId).saveId('original-thread')
+  assert.equal((await choose(bot.id)).sessionId,start.sessionId)
+  const alternate=await choose(other.id)
+  const ordinary=await choose(native.id)
+  const plain=await choose(null)
+  assert.equal(new Set([start,alternate,ordinary,plain].map(item=>item.sessionId)).size,4)
+  assert.equal((await store.bindingFor(alternate.sessionId)).botId,other.id)
+  assert.equal((await store.bindingFor(ordinary.sessionId)).botId,native.id)
+  assert.equal(await store.bindingFor(plain.sessionId),null)
+  assert.equal((await store.bindingFor(start.sessionId)).externalId,'original-thread')
+  row.blank=false
+  await assert.rejects(choose(null),/第一条消息/)
+  row.blank=true
+  await store.bindSession({sessionId:start.sessionId,kind:'task'})
+  await assert.rejects(choose(other.id),/不能更换/)
+})
+
+test('默认 preset 为 chat 时，Bot 会话自动使用 standard，已有 chat 任务会话派发时自动重建，空白页选 Bot 自动切回 standard',async t=>{
+  const {store,service,bot,registry,host,agents}=await setup(t)
+  const createRequests=[]
+  const sessionPresets=new Map()
+  const selected=[]
+  let defaultId='chat'
+  host.agentPresets={
+    get defaultId(){ return defaultId },
+    config:{default:'standard'},
+    list:async()=>[{id:'standard',order:1},{id:'chat',order:2},{id:'ptc',order:3}],
+    composedPreset:ctx=>ctx && ctx.preset,
+    presetForSession:session=>sessionPresets.get(session.id) ?? null,
+    select:async(agent,preset)=>{
+      selected.push({sessionId:agent.session.id,preset})
+      sessionPresets.set(agent.session.id,preset)
+      if(agent.ctx) agent.ctx.preset=preset
+      return preset
+    },
+  }
+  host.sessionController.create=async req=>{
+    createRequests.push(req)
+    const sessionId='p'+createRequests.length
+    const preset=req.agentPreset || defaultId
+    sessionPresets.set(sessionId,preset)
+    agents.set(sessionId,{session:{id:sessionId,header:{agentPreset:preset}},ctx:{preset,get:()=>null}})
+    return {sessionId,agentPreset:preset}
+  }
+
+  // 1. Default is chat: private chat, workspace bot chat and task dispatch all request standard; plain chat does not override.
+  await service.openBotChat(bot.id)
+  await service.createWorkspaceChat(bot.id,'work')
+  await service.createWorkspaceChat(null,'work')
+  const task=await store.createTask({title:'核对规范',workspaceId:'work',assignee:bot.id,status:'todo'})
+  const first=await service.dispatchTask(task.id)
+  assert.equal(first.ok,true)
+  assert.deepEqual(createRequests,[
+    {workspaceId:'home',agentPreset:'standard'},
+    {workspaceId:'work',agentPreset:'standard'},
+    {workspaceId:'work'},
+    {workspaceId:'work',agentPreset:'standard'},
+  ])
+
+  // 2. Existing task session stuck on chat is automatically rebuilt on next dispatch.
+  await store.finishRound(task.id,{status:'completed'})
+  sessionPresets.set(first.sessionId,'chat')
+  agents.get(first.sessionId).ctx.preset='chat'
+  const second=await service.dispatchTask(task.id)
+  assert.equal(second.ok,true)
+  assert.notEqual(second.sessionId,first.sessionId)
+  assert.equal(createRequests.at(-1).agentPreset,'standard')
+
+  // 3. Full-capability user default (ptc) is preserved rather than forced to standard.
+  defaultId='ptc'
+  await service.createWorkspaceChat(bot.id,'work')
+  assert.deepEqual(createRequests.at(-1),{workspaceId:'work',agentPreset:'ptc'})
+
+  // 4. Selecting a native Bot on a blank chat-preset draft switches the draft to standard before attach.
+  defaultId='chat'
+  const workspace=registry.list()[0]
+  const draftId='draft-chat'
+  workspace.sessionIds=[draftId]
+  registry.list=()=>[workspace]
+  host.sessionController.list=async()=>({items:[{sessionId:draftId,blank:true,running:false}]})
+  const order=[]
+  const draftCtx={
+    preset:'chat',
+    get:name=>name==='systemPrompt'?{section(){order.push('attach:'+draftCtx.preset);return ()=>{}}}:null,
+  }
+  const draftAgent={session:{id:draftId,header:{agentPreset:'chat'}},ctx:draftCtx}
+  sessionPresets.set(draftId,'chat')
+  agents.set(draftId,draftAgent)
+  await service.setWorkspaceBot(draftId,bot.id)
+  assert.deepEqual(selected,[{sessionId:draftId,preset:'standard'}])
+  assert.deepEqual(order,['attach:standard'])
 })

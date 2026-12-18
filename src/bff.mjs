@@ -3,7 +3,7 @@ import { ALIGNMENTS, STATUSES, PRIORITY_LIST } from './store.mjs'
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v55-native-acp'
+export const BUILD = 'v57-bot-mention'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)
@@ -147,7 +147,7 @@ export function createApi({ ctx, store, service, log }) {
       if (method === 'POST' && path === '/workspace-chats') {
         const body = await readBody(req)
         try {
-          const result = await service.createWorkspaceChat(asString(body.botId), asString(body.workspaceId))
+          const result = await service.createWorkspaceChat(body.botId === null ? null : asString(body.botId), asString(body.workspaceId))
           return sendJson(res, 201, result)
         } catch (error) { return sendJson(res, 409, { error: error.message }) }
       }

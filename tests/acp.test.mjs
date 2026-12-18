@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url'
 import assert from 'node:assert/strict'
 import { createAcpRuntime } from '../src/acp/runtime.mjs'
 import { createBoardBridge } from '../src/acp/bridge.mjs'
-import { detectAgents } from '../src/acp/agents.mjs'
+import { detectAgents, launchFor } from '../src/acp/agents.mjs'
+import { normalizeRuntime } from '../src/store.mjs'
 
 const FAKE = fileURLToPath(new URL('./fixtures/fake-acp-agent.mjs', import.meta.url))
 let pass = 0
@@ -116,6 +117,26 @@ try {
       if (row.ready) assert.ok(row.command && row.command.file)
     }
     assert.match(data.summary, /ACP agent|没有发现/)
+  })
+
+  await check('approval=auto 透传引擎免确认启动参数且保留 normalizeRuntime 校验', async () => {
+    assert.equal(normalizeRuntime({ kind: 'acp', agentId: 'codex', approval: 'auto' }).approval, 'auto')
+    assert.equal(normalizeRuntime({ kind: 'acp', agentId: 'codex', approval: 'never' }).approval, 'never')
+    assert.equal(normalizeRuntime({ kind: 'acp', agentId: 'codex', approval: 'other' }).approval, 'ask')
+    const detected = {
+      agents: [
+        { id: 'codex', label: 'Codex CLI', ready: true, command: { file: 'node', args: ['npx-cli.js', 'codex-acp'], shell: false } },
+        { id: 'antigravity', label: 'Antigravity', ready: true, command: { file: 'agy', args: ['acp'], shell: false } },
+      ],
+    }
+    const codexAuto = await launchFor({ kind: 'acp', agentId: 'codex', approval: 'auto' }, { detected })
+    assert.equal(codexAuto.env.INITIAL_AGENT_MODE, 'agent-full-access')
+    const codexAsk = await launchFor({ kind: 'acp', agentId: 'codex', approval: 'ask' }, { detected })
+    assert.equal(codexAsk.env, undefined)
+    const agyAuto = await launchFor({ kind: 'acp', agentId: 'antigravity', approval: 'auto' }, { detected })
+    assert.deepEqual(agyAuto.args, ['acp', '--dangerously-skip-permissions'])
+    // Ensure cached command args were not mutated
+    assert.deepEqual(detected.agents[1].command.args, ['acp'])
   })
 } finally {
   await runtime.dispose()
