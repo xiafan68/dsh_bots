@@ -1033,13 +1033,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
       // Poll the session runtime state: prompt() queues a turn asynchronously,
       // so wait for it to start, then for two consecutive idle samples.
       for (let tick = 0; tick < 3600; tick += 1) {
-        let snapshot = null
-        try {
-          snapshot = await controller.state({ sessionId })
-        } catch (error) {
-          trace('round watcher state failed: ' + String(error && error.message ? error.message : error))
-        }
-        const running = !!(snapshot && (snapshot.running || snapshot.active || (Array.isArray(snapshot.queue) && snapshot.queue.length)))
+        const running = await isSessionRunning(sessionId)
         if (running) {
           seenRunning = true
           idleTicks = 0
@@ -1486,19 +1480,46 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     return { sessionId, acp: false }
   }
 
+  function extractTextBlocks(content) {
+    if (typeof content === 'string') return content.trim()
+    if (!Array.isArray(content)) return ''
+    return content
+      .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text)
+      .join('\n\n')
+      .trim()
+  }
+
+  function snapshotEventsOfSession(session) {
+    if (!session || typeof session !== 'object') return []
+    try {
+      if (typeof session.snapshotEvents === 'function') {
+        const inherited = typeof session.inheritedEventCount === 'number' ? session.inheritedEventCount : 0
+        if (inherited > 0 && typeof session.ownEvents === 'function') return [...session.ownEvents()]
+        return [...session.snapshotEvents()]
+      }
+      if (typeof session.ownEvents === 'function') return [...session.ownEvents()]
+      if (Array.isArray(session.events)) return [...session.events]
+    } catch { /* ignore */ }
+    return []
+  }
+
   async function readSessionEvents(sessionId) {
+    const agent = attached.get(sessionId) || await liveAgent(sessionId).catch(() => null)
+    const fromAgent = snapshotEventsOfSession(agent?.session)
+    if (fromAgent.length) return fromAgent
     const query = ctx.get('sessionQuery', false)
     if (query && typeof query.observeSession === 'function') {
       const obs = await query.observeSession(sessionId, { projectionMode: 'none' })
       try {
-        return Array.isArray(obs?.events) ? [...obs.events] : []
+        if (Array.isArray(obs?.events)) return [...obs.events]
+        const snap = typeof obs?.snapshot === 'function' ? obs.snapshot() : obs?.state
+        if (Array.isArray(snap?.events)) return [...snap.events]
       } finally {
         if (typeof obs?.[Symbol.dispose] === 'function') obs[Symbol.dispose]()
         else if (typeof obs?.close === 'function') obs.close()
       }
     }
-    const agent = await liveAgent(sessionId)
-    if (agent?.session && Array.isArray(agent.session.events)) return [...agent.session.events]
     return []
   }
 
@@ -1507,18 +1528,33 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     return events.length
   }
 
-  async function waitForSessionIdle(sessionId, signal) {
+  async function isSessionRunning(sessionId) {
+    const agent = attached.get(sessionId) || (agents()?.get ? agents().get(sessionId) : null)
+    if (agent && agent.status === 'running') return true
     const controller = ctx.get('sessionController', false)
-    if (!controller || typeof controller.state !== 'function') {
-      throw new Error('sessionController.state 不可用')
+    if (controller && typeof controller.state === 'function') {
+      try {
+        const snapshot = await controller.state({ sessionId })
+        if (snapshot && (
+          snapshot.running ||
+          snapshot.active ||
+          snapshot.status === 'running' ||
+          snapshot.turnOpen ||
+          (Array.isArray(snapshot.queue) && snapshot.queue.length > 0)
+        )) {
+          return true
+        }
+      } catch { /* ignore */ }
     }
+    return false
+  }
+
+  async function waitForSessionIdle(sessionId, signal) {
     let seenRunning = false
     let idleTicks = 0
     for (let tick = 0; tick < 1800; tick += 1) {
       if (signal?.aborted) throw new Error('已停止本轮发言')
-      let snapshot = null
-      try { snapshot = await controller.state({ sessionId }) } catch { /* ignore */ }
-      const running = !!(snapshot && (snapshot.running || snapshot.active || (Array.isArray(snapshot.queue) && snapshot.queue.length)))
+      const running = await isSessionRunning(sessionId)
       if (running) {
         seenRunning = true
         idleTicks = 0
@@ -1532,25 +1568,196 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     }
   }
 
-  async function readAssistantReplySince(sessionId, sinceIndex = 0) {
-    const events = await readSessionEvents(sessionId).catch(() => [])
+  function extractTurnReply(events, { sinceIndex = 0, turn = null } = {}) {
     const slice = events.slice(Math.max(0, sinceIndex))
-    const parts = []
+    let lastForTurn = ''
+    let lastAny = ''
     for (const ev of slice) {
       if (!ev || ev.type !== 'assistant/message') continue
-      const content = ev.data?.content || ev.data?.message?.content || []
-      if (typeof content === 'string' && content.trim()) {
-        parts.push(content.trim())
-      } else if (Array.isArray(content)) {
-        const text = content
-          .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
-          .map((b) => b.text)
-          .join('\n')
-          .trim()
-        if (text) parts.push(text)
+      const text = extractTextBlocks(ev.data?.message?.content ?? ev.data?.content)
+      if (!text) continue
+      lastAny = text
+      if (turn !== null && turn !== undefined && ev.data?.turn === turn) {
+        lastForTurn = text
       }
     }
-    return parts.join('\n\n').trim()
+    return (lastForTurn || lastAny).trim()
+  }
+
+  async function readAssistantReplySince(sessionId, sinceIndex = 0, turn = null) {
+    const events = await readSessionEvents(sessionId).catch(() => [])
+    return extractTurnReply(events, { sinceIndex, turn })
+  }
+
+  // Run one complete native DSH turn for a room bot, subscribing to DSH's
+  // first-class `session/event` and `agent/status` events BEFORE `deliver()` so
+  // multi-step tool-calling turns never return early and always capture the
+  // final assistant reply.
+  async function runRoomBotTurn(sessionId, prompt, signal) {
+    if (signal?.aborted) throw new Error('已停止本轮发言')
+    const beforeIndex = await lastSessionSeq(sessionId)
+
+    // Fallback when running in minimal harnesses without ctx.on
+    if (typeof ctx.on !== 'function') {
+      await deliver(sessionId, prompt)
+      await waitForSessionIdle(sessionId, signal)
+      const text = await readAssistantReplySince(sessionId, beforeIndex)
+      return { text, sessionId }
+    }
+
+    return new Promise((resolve, reject) => {
+      let done = false
+      let seenRunning = false
+      let seenTurnStart = false
+      let turnEnded = false
+      let endedTurn = null
+      let endedReason = null
+      let lastAssistantText = ''
+      let lastSessionRef = null
+      let settleTimer = null
+      let pollTimer = null
+      let hardTimer = null
+      let offSession = () => {}
+      let offStatus = () => {}
+      let offDisposed = () => {}
+
+      const cleanup = () => {
+        if (settleTimer) { clearTimeout(settleTimer); settleTimer = null }
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null }
+        if (hardTimer) { clearTimeout(hardTimer); hardTimer = null }
+        try { offSession() } catch { /* ignore */ }
+        try { offStatus() } catch { /* ignore */ }
+        try { offDisposed() } catch { /* ignore */ }
+        if (signal) signal.removeEventListener('abort', onAbort)
+      }
+
+      const finish = async () => {
+        if (done) return
+        done = true
+        cleanup()
+        try {
+          let text = ''
+          if (lastSessionRef) {
+            const snap = snapshotEventsOfSession(lastSessionRef)
+            if (snap.length) text = extractTurnReply(snap, { sinceIndex: beforeIndex, turn: endedTurn })
+          }
+          if (!text) text = await readAssistantReplySince(sessionId, beforeIndex, endedTurn)
+          if (!text) text = lastAssistantText
+          if (!text && endedReason === 'aborted') {
+            return reject(new Error('本轮发言已中止'))
+          }
+          if (!text && endedReason === 'error') {
+            return reject(new Error('Bot 执行出错，未生成回复'))
+          }
+          resolve({ text: String(text || '').trim(), sessionId })
+        } catch (error) {
+          reject(error)
+        }
+      }
+
+      const fail = (error) => {
+        if (done) return
+        done = true
+        cleanup()
+        reject(error)
+      }
+
+      const scheduleFinish = (delayMs = 200) => {
+        if (done || settleTimer) return
+        settleTimer = setTimeout(() => {
+          settleTimer = null
+          void finish()
+        }, delayMs)
+      }
+
+      const onAbort = () => fail(new Error('已停止本轮发言'))
+      if (signal) signal.addEventListener('abort', onAbort, { once: true })
+
+      offSession = ctx.on('session/event', (session, event) => {
+        if (done || !session || String(session.id) !== String(sessionId) || !event) return
+        lastSessionRef = session
+        if (event.type === 'turn/start') {
+          seenTurnStart = true
+          seenRunning = true
+          if (settleTimer) { clearTimeout(settleTimer); settleTimer = null }
+          return
+        }
+        if (event.type === 'assistant/message') {
+          seenTurnStart = true
+          seenRunning = true
+          const text = extractTextBlocks(event.data?.message?.content ?? event.data?.content)
+          if (text) lastAssistantText = text
+          return
+        }
+        if (event.type === 'tool/call' || event.type === 'tool/result') {
+          seenTurnStart = true
+          seenRunning = true
+          return
+        }
+        if (event.type === 'turn/end') {
+          turnEnded = true
+          endedTurn = event.data?.turn ?? null
+          endedReason = event.data?.reason?.kind ?? null
+          // Give agent/status -> idle a brief moment to arrive; resolve shortly after either way.
+          scheduleFinish(250)
+        }
+      }) || (() => {})
+
+      offStatus = ctx.on('agent/status', (payload) => {
+        if (done || !payload) return
+        const agent = payload.agent || payload
+        const id = sessionIdOfAgent(agent) || payload.sessionId || agent?.id
+        if (String(id) !== String(sessionId)) return
+        if (agent?.session) lastSessionRef = agent.session
+        const status = payload.status || agent?.status
+        if (status === 'running') {
+          seenRunning = true
+          if (settleTimer) { clearTimeout(settleTimer); settleTimer = null }
+          return
+        }
+        if (status === 'idle') {
+          if (turnEnded) {
+            if (settleTimer) { clearTimeout(settleTimer); settleTimer = null }
+            void finish()
+          } else if (seenRunning && (seenTurnStart || lastAssistantText)) {
+            scheduleFinish(300)
+          }
+        }
+      }) || (() => {})
+
+      offDisposed = ctx.on('agent/disposed', (payload) => {
+        if (done || !payload) return
+        const agent = payload.agent || payload
+        const id = sessionIdOfAgent(agent) || agent?.id
+        if (String(id) !== String(sessionId)) return
+        if (agent?.session) lastSessionRef = agent.session
+        void finish()
+      }) || (() => {})
+
+      // Safety-net poll (every 2s) in case an environment drops agent/status
+      // after turn/end or completes without emitting turn/end.
+      pollTimer = setInterval(async () => {
+        if (done) return
+        try {
+          const running = await isSessionRunning(sessionId)
+          if (running) {
+            seenRunning = true
+          } else if (turnEnded || (seenRunning && (seenTurnStart || lastAssistantText))) {
+            void finish()
+          }
+        } catch { /* ignore */ }
+      }, 2000)
+      if (typeof pollTimer.unref === 'function') pollTimer.unref()
+
+      hardTimer = setTimeout(() => {
+        fail(new Error('Bot 群聊响应超时（超过 15 分钟）'))
+      }, 15 * 60 * 1000)
+      if (typeof hardTimer.unref === 'function') hardTimer.unref()
+
+      Promise.resolve()
+        .then(() => deliver(sessionId, prompt))
+        .catch((error) => fail(error))
+    })
   }
 
   async function cancelSession(sessionId) {
@@ -1615,6 +1822,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     rooms: () => roomService,
     memory,
     ensureRoomBotSession,
+    runRoomBotTurn,
     lastSessionSeq,
     waitForSessionIdle,
     readAssistantReplySince,

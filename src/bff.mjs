@@ -4,7 +4,7 @@ import { inspectRepo, worktreeStatus, mergeTaskWorktree, removeTaskWorktree } fr
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v58-rooms-memory-worktree'
+export const BUILD = 'v59-rooms-native-turn'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)

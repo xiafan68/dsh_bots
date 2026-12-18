@@ -202,6 +202,9 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
       return { text: String(text || '').trim(), sessionId }
     }
 
+    if (typeof service.runRoomBotTurn === 'function') {
+      return service.runRoomBotTurn(sessionId, prompt, signal)
+    }
     const beforeSeq = await service.lastSessionSeq(sessionId)
     await service.deliver(sessionId, prompt)
     await service.waitForSessionIdle(sessionId, signal)

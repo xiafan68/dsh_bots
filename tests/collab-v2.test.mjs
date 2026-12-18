@@ -11,6 +11,7 @@ import { BotsStore } from '../src/store.mjs'
 import { createMemoryStore } from '../src/memory.mjs'
 import { inspectRepo, ensureTaskWorktree, worktreeStatus, mergeTaskWorktree, removeTaskWorktree } from '../src/worktree.mjs'
 import { createRoomService, extractMentionedBotIds } from '../src/rooms.mjs'
+import { createService } from '../src/service.mjs'
 import { createApi, ROUTE_PREFIX } from '../src/bff.mjs'
 import { registerTools } from '../src/tools.mjs'
 import { createBoardBridge } from '../src/acp/bridge.mjs'
@@ -567,6 +568,96 @@ test('Phase 4: 群聊双层架构、@Bot 顺序/并行调度、接力熔断与�
     // SSE events were emitted for room messages & status transitions
     assert.ok(emitted.some((e) => e.event === 'room.message'))
     assert.ok(emitted.some((e) => e.event === 'room.status'))
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+// ---------------------------------------------------------------------------
+// Regression: Native DSH multi-step tool-calling room turn (session/event + agent/status + snapshotEvents)
+// ---------------------------------------------------------------------------
+test('Phase 4 回归: 原生 DSH 多步工具调用群聊轮次等待 turn/end 并提取 snapshotEvents 最终回复', async () => {
+  const dir = await makeTempDir('dsh-v2-native-turn-')
+  try {
+    const store = new BotsStore({ dir })
+    const listeners = new Map()
+    const emitHost = (name, ...args) => {
+      for (const fn of listeners.get(name) || []) fn(...args)
+    }
+
+    const sessionId = 'session-native-room-1'
+    const logEvents = []
+    // DSH 0.3 session exposes snapshotEvents(), NOT a plain `.events` array
+    const session = {
+      id: sessionId,
+      snapshotEvents: () => Object.freeze([...logEvents]),
+    }
+    const agent = { id: sessionId, session, status: 'idle', ctx: { get: () => null } }
+
+    const fakeCtx = {
+      on(name, fn) {
+        if (!listeners.has(name)) listeners.set(name, new Set())
+        listeners.get(name).add(fn)
+        return () => listeners.get(name)?.delete(fn)
+      },
+      get(name) {
+        if (name === 'agents') return { get: (id) => (id === sessionId ? agent : null), list: () => [agent] }
+        if (name === 'sessionController') {
+          return {
+            // Simulate a controller.state() shape that does NOT return `{ running: true }`
+            async state() { return {} },
+            async prompt({ sessionId: sid }) {
+              assert.equal(sid, sessionId)
+              setTimeout(() => {
+                agent.status = 'running'
+                emitHost('agent/status', { agent, status: 'running' })
+                const e1 = { type: 'turn/start', data: { turn: 1 } }
+                logEvents.push(e1)
+                emitHost('session/event', session, e1)
+              }, 20)
+              setTimeout(() => {
+                const e2 = { type: 'assistant/message', data: { turn: 1, message: { content: [{ type: 'text', text: '我先查一下任务列表…' }] } } }
+                logEvents.push(e2)
+                emitHost('session/event', session, e2)
+                const e3 = { type: 'tool/call', data: { name: 'task_list', callId: 'c1' } }
+                logEvents.push(e3)
+                emitHost('session/event', session, e3)
+              }, 50)
+              setTimeout(() => {
+                const e4 = { type: 'tool/result', data: { message: { callId: 'c1' } } }
+                logEvents.push(e4)
+                emitHost('session/event', session, e4)
+                const e5 = {
+                  type: 'assistant/message',
+                  data: {
+                    turn: 1,
+                    message: {
+                      content: [{ type: 'text', text: '目前还有 T-0052 未完成。' }],
+                    },
+                  },
+                }
+                logEvents.push(e5)
+                emitHost('session/event', session, e5)
+                const e6 = { type: 'turn/end', data: { turn: 1, reason: { kind: 'finished' } } }
+                logEvents.push(e6)
+                emitHost('session/event', session, e6)
+                agent.status = 'idle'
+                emitHost('agent/status', { agent, status: 'idle' })
+              }, 110)
+            },
+          }
+        }
+        return null
+      },
+    }
+
+    const service = createService({ ctx: fakeCtx, store, log: () => {}, storageDir: dir })
+    const result = await service.runRoomBotTurn(sessionId, '还有什么任务没有完成')
+    assert.equal(result.sessionId, sessionId)
+    assert.equal(result.text, '目前还有 T-0052 未完成。')
+    // Ensure listeners were cleaned up
+    assert.equal(listeners.get('session/event')?.size || 0, 0)
+    assert.equal(listeners.get('agent/status')?.size || 0, 0)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
