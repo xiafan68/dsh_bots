@@ -652,9 +652,14 @@ test('Phase 4 回归: 原生 DSH 多步工具调用群聊轮次等待 turn/end �
     }
 
     const service = createService({ ctx: fakeCtx, store, log: () => {}, storageDir: dir })
-    const result = await service.runRoomBotTurn(sessionId, '还有什么任务没有完成')
+    const progress = []
+    const result = await service.runRoomBotTurn(sessionId, '还有什么任务没有完成', undefined, (p) => progress.push(p))
     assert.equal(result.sessionId, sessionId)
     assert.equal(result.text, '目前还有 T-0052 未完成。')
+    assert.ok(progress.some((p) => p.stage === 'thinking'))
+    assert.ok(progress.some((p) => p.stage === 'tool' && p.tool === 'task_list' && p.detail.includes('task_list')))
+    assert.ok(progress.some((p) => p.stage === 'drafting' && p.preview.includes('T-0052')))
+    assert.ok(progress.some((p) => p.stage === 'finishing'))
     // Ensure listeners were cleaned up
     assert.equal(listeners.get('session/event')?.size || 0, 0)
     assert.equal(listeners.get('agent/status')?.size || 0, 0)

@@ -1593,12 +1593,17 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
   // first-class `session/event` and `agent/status` events BEFORE `deliver()` so
   // multi-step tool-calling turns never return early and always capture the
   // final assistant reply.
-  async function runRoomBotTurn(sessionId, prompt, signal) {
+  async function runRoomBotTurn(sessionId, prompt, signal, onProgress = null) {
     if (signal?.aborted) throw new Error('已停止本轮发言')
     const beforeIndex = await lastSessionSeq(sessionId)
+    const report = (patch) => {
+      if (typeof onProgress !== 'function') return
+      try { onProgress({ sessionId, ...patch }) } catch { /* ignore */ }
+    }
 
     // Fallback when running in minimal harnesses without ctx.on
     if (typeof ctx.on !== 'function') {
+      report({ stage: 'thinking', detail: '正在思考分析…' })
       await deliver(sessionId, prompt)
       await waitForSessionIdle(sessionId, signal)
       const text = await readAssistantReplySince(sessionId, beforeIndex)
@@ -1680,24 +1685,41 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
           seenTurnStart = true
           seenRunning = true
           if (settleTimer) { clearTimeout(settleTimer); settleTimer = null }
+          report({ stage: 'thinking', detail: '正在思考分析…' })
           return
         }
         if (event.type === 'assistant/message') {
           seenTurnStart = true
           seenRunning = true
           const text = extractTextBlocks(event.data?.message?.content ?? event.data?.content)
-          if (text) lastAssistantText = text
+          if (text) {
+            lastAssistantText = text
+            report({ stage: 'drafting', detail: '正在整理回复…', preview: text.slice(0, 160) })
+          }
           return
         }
-        if (event.type === 'tool/call' || event.type === 'tool/result') {
+        if (event.type === 'tool/call') {
           seenTurnStart = true
           seenRunning = true
+          const toolName = String(event.data?.name || '').trim()
+          report({
+            stage: 'tool',
+            tool: toolName || null,
+            detail: toolName ? `正在调用工具 ${toolName}…` : '正在调用工具…',
+          })
+          return
+        }
+        if (event.type === 'tool/result') {
+          seenTurnStart = true
+          seenRunning = true
+          report({ stage: 'thinking', tool: null, detail: '工具执行完成，继续思考…' })
           return
         }
         if (event.type === 'turn/end') {
           turnEnded = true
           endedTurn = event.data?.turn ?? null
           endedReason = event.data?.reason?.kind ?? null
+          report({ stage: 'finishing', tool: null, detail: '即将发送回复…' })
           // Give agent/status -> idle a brief moment to arrive; resolve shortly after either way.
           scheduleFinish(250)
         }
@@ -1711,6 +1733,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
         if (agent?.session) lastSessionRef = agent.session
         const status = payload.status || agent?.status
         if (status === 'running') {
+          if (!seenRunning) report({ stage: 'thinking', detail: '正在思考分析…' })
           seenRunning = true
           if (settleTimer) { clearTimeout(settleTimer); settleTimer = null }
           return
@@ -1754,6 +1777,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
       }, 15 * 60 * 1000)
       if (typeof hardTimer.unref === 'function') hardTimer.unref()
 
+      report({ stage: 'queued', detail: '已派发给 Bot，正在启动…' })
       Promise.resolve()
         .then(() => deliver(sessionId, prompt))
         .catch((error) => fail(error))

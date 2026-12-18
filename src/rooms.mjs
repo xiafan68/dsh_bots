@@ -86,6 +86,7 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
   const roomsDir = join(storageDir, 'rooms')
   const writeQueues = new Map()
   const activeControllers = new Map() // key `${roomId}:${botId}` -> { abort, sessionId }
+  const liveProgress = new Map() // key `${roomId}:${botId}` -> { roomId, botId, status, startedAt, stage, tool, detail, preview, sessionId, updatedAt }
   const acpWaiters = new Map() // sessionId -> { resolve, reject }
 
   function roomFile(roomId) {
@@ -159,7 +160,51 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
 
   async function setBotStatus(roomId, botId, status, extra = {}) {
     await store.setRoomBotCursor(roomId, botId, { status, ...extra })
-    emit('room.status', { roomId, botId, status, ...extra })
+    const key = `${roomId}:${botId}`
+    if (status === 'running') {
+      const prev = liveProgress.get(key) || {}
+      const next = {
+        roomId,
+        botId,
+        status: 'running',
+        startedAt: prev.startedAt || extra.startedAt || Date.now(),
+        stage: extra.stage || prev.stage || 'queued',
+        tool: extra.tool !== undefined ? extra.tool : (prev.tool || null),
+        detail: extra.detail || prev.detail || '正在准备思考…',
+        preview: extra.preview !== undefined ? extra.preview : (prev.preview || ''),
+        sessionId: extra.sessionId || prev.sessionId || null,
+        updatedAt: Date.now(),
+      }
+      liveProgress.set(key, next)
+      emit('room.status', next)
+    } else {
+      liveProgress.delete(key)
+      emit('room.status', { roomId, botId, status, ...extra })
+    }
+  }
+
+  function updateBotProgress(roomId, botId, patch = {}) {
+    const key = `${roomId}:${botId}`
+    const prev = liveProgress.get(key)
+    if (!prev) return
+    const next = {
+      ...prev,
+      ...patch,
+      roomId,
+      botId,
+      status: 'running',
+      updatedAt: Date.now(),
+    }
+    liveProgress.set(key, next)
+    emit('room.status', next)
+  }
+
+  function activeProgress(roomId) {
+    const out = []
+    for (const entry of liveProgress.values()) {
+      if (entry.roomId === roomId) out.push({ ...entry })
+    }
+    return out
   }
 
   function notifyAcpTurn(sessionId, payload) {
@@ -171,15 +216,16 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     return true
   }
 
-  async function executeBotTurn({ room, bot, prompt, messages, hop, signal }) {
+  async function executeBotTurn({ room, bot, prompt, messages, hop, signal, onProgress }) {
     if (typeof runTurn === 'function') {
-      return runTurn({ room, bot, prompt, messages, hop, signal })
+      return runTurn({ room, bot, prompt, messages, hop, signal, onProgress })
     }
     const { sessionId, acp } = await service.ensureRoomBotSession(room, bot)
     if (signal?.aborted) throw new Error('已取消发言')
     const key = `${room.id}:${bot.id}`
     const prev = activeControllers.get(key)
     if (prev) prev.sessionId = sessionId
+    onProgress?.({ sessionId, stage: 'thinking', detail: acp ? '外部 Agent 正在思考与执行…' : '正在思考分析…' })
 
     if (acp) {
       const replyPromise = new Promise((resolve, reject) => {
@@ -203,7 +249,7 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     }
 
     if (typeof service.runRoomBotTurn === 'function') {
-      return service.runRoomBotTurn(sessionId, prompt, signal)
+      return service.runRoomBotTurn(sessionId, prompt, signal, onProgress)
     }
     const beforeSeq = await service.lastSessionSeq(sessionId)
     await service.deliver(sessionId, prompt)
@@ -221,8 +267,14 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     if (!bot || bot.archived) return null
 
     const abort = new AbortController()
-    activeControllers.set(key, { abort, sessionId: room.botCursors?.[botId]?.sessionId || null })
-    await setBotStatus(roomId, botId, 'running')
+    const initialSessionId = room.botCursors?.[botId]?.sessionId || null
+    activeControllers.set(key, { abort, sessionId: initialSessionId })
+    await setBotStatus(roomId, botId, 'running', {
+      startedAt: Date.now(),
+      stage: 'queued',
+      detail: '已收到点名，正在准备思考…',
+      sessionId: initialSessionId,
+    })
 
     try {
       const cursor = room.botCursors?.[botId] || { lastSyncedSeq: 0, sessionId: null }
@@ -235,7 +287,15 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
       const workspace = room.workspaceId ? workspaces.find((w) => w.id === room.workspaceId) : null
 
       const prompt = formatRoomDeltaPrompt({ room, bot, messages, peerBots, workspace })
-      const { text, sessionId } = await executeBotTurn({ room, bot, prompt, messages, hop, signal: abort.signal })
+      const { text, sessionId } = await executeBotTurn({
+        room,
+        bot,
+        prompt,
+        messages,
+        hop,
+        signal: abort.signal,
+        onProgress: (patch) => updateBotProgress(roomId, botId, patch),
+      })
       const finalText = text || '（已完成本轮处理，无文本回复）'
 
       const replyMsg = await appendMessage(roomId, {
@@ -430,6 +490,7 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
 
   return {
     listMessages,
+    activeProgress,
     appendMessage,
     postUserMessage,
     stopBot,

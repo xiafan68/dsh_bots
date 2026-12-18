@@ -4,7 +4,7 @@ import { inspectRepo, worktreeStatus, mergeTaskWorktree, removeTaskWorktree } fr
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v59-rooms-native-turn'
+export const BUILD = 'v60-rooms-live-hint'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)
@@ -645,7 +645,8 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, lo
           const room = await store.getRoom(roomId)
           if (!room) return sendJson(res, 404, { error: 'room not found' })
           const messages = rooms ? await rooms.listMessages(roomId, { limit: Number(url.searchParams.get('limit') || 100) }) : []
-          return sendJson(res, 200, { room, messages })
+          const progress = rooms ? rooms.activeProgress(roomId) : []
+          return sendJson(res, 200, { room, messages, progress })
         }
         if (method === 'PATCH') {
           const room = await store.updateRoom(roomId, await readBody(req))
@@ -665,7 +666,7 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, lo
             limit: Number(url.searchParams.get('limit') || 100),
             afterSeq: Number(url.searchParams.get('afterSeq') || 0),
           })
-          return sendJson(res, 200, { messages })
+          return sendJson(res, 200, { messages, progress: rooms.activeProgress(roomId) })
         }
         if (method === 'POST') {
           const body = await readBody(req)
