@@ -24,14 +24,47 @@ const PRIORITIES = ['low', 'normal', 'high', 'urgent']
 
 const DEFAULT_DB = () => ({
   version: 1,
-  seq: { task: 0, bot: 0, round: 0, comment: 0 },
+  seq: { task: 0, bot: 0, round: 0, comment: 0, room: 0 },
+  members: [],
   bots: [],
   tasks: [],
   rounds: [],
+  rooms: [],
   bindings: [],
   notifications: [],
   settings: { defaultWorkspaceId: null },
 })
+
+function roomIdOf(n) {
+  return `room-${String(n).padStart(3, '0')}`
+}
+
+export function normalizeActor(value) {
+  if (!value) return null
+  if (typeof value === 'string') {
+    const s = value.trim()
+    if (!s) return null
+    return { kind: 'human', id: s, name: s === 'human' || s === 'me' ? '我' : s }
+  }
+  if (typeof value === 'object') {
+    const kind = value.kind === 'bot' ? 'bot' : value.kind === 'system' ? 'system' : 'human'
+    const id = String(value.id || (kind === 'human' ? 'local' : '')).trim()
+    if (!id) return null
+    const name = String(value.name || (id === 'local' || id === 'me' ? '我' : id)).trim().slice(0, 80)
+    return { kind, id, name }
+  }
+  return null
+}
+
+export function normalizeWorktree(value) {
+  if (!value || typeof value !== 'object') return null
+  const enabled = Boolean(value.enabled)
+  const path = typeof value.path === 'string' && value.path.trim() ? value.path.trim() : null
+  const branch = typeof value.branch === 'string' && value.branch.trim() ? value.branch.trim() : null
+  const baseBranch = typeof value.baseBranch === 'string' && value.baseBranch.trim() ? value.baseBranch.trim() : null
+  if (!enabled && !path && !branch) return null
+  return { enabled, path, branch, baseBranch }
+}
 
 function clone(value) {
   return JSON.parse(JSON.stringify(value))
@@ -66,6 +99,19 @@ export class BotsStore {
     this.db = null
     this.loading = null
     this.queue = Promise.resolve()
+    this.listeners = new Set()
+  }
+
+  onChange(listener) {
+    if (typeof listener !== 'function') return () => {}
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  notifyChange(info) {
+    for (const listener of [...this.listeners]) {
+      try { listener(info) } catch { /* ignore */ }
+    }
   }
 
   async fileStamp() {
@@ -90,8 +136,8 @@ export class BotsStore {
       try {
         const raw = await readFile(this.file, 'utf8')
         const parsed = JSON.parse(raw)
-        this.db = { ...DEFAULT_DB(), ...parsed, settings: { ...DEFAULT_DB().settings, ...(parsed.settings || {}) } }
-        for (const key of ['bots', 'tasks', 'rounds', 'bindings', 'notifications']) {
+        this.db = { ...DEFAULT_DB(), ...parsed, seq: { ...DEFAULT_DB().seq, ...(parsed.seq || {}) }, settings: { ...DEFAULT_DB().settings, ...(parsed.settings || {}) } }
+        for (const key of ['members', 'bots', 'tasks', 'rounds', 'rooms', 'bindings', 'notifications']) {
           if (!Array.isArray(this.db[key])) this.db[key] = []
         }
       } catch (error) {
@@ -142,11 +188,39 @@ export class BotsStore {
       const result = fn(db)
       await this.persist(db)
       this.db = db
+      this.notifyChange({ at: Date.now() })
       return result
     }
     const operation = this.queue.then(run)
     this.queue = operation.catch(() => {})
     return operation
+  }
+
+  // ---------------------------------------------------------------- members
+
+  async listMembers() {
+    return this.read((db) => clone(db.members).sort((a, b) => (b.lastSeenAt || 0) - (a.lastSeenAt || 0)))
+  }
+
+  async touchMember(input) {
+    const actor = normalizeActor(input)
+    if (!actor || actor.kind !== 'human') return null
+    const existing = this.peek((db) => db.members.find((m) => m.id === actor.id))
+    const now = Date.now()
+    if (existing && existing.name === actor.name && now - (existing.lastSeenAt || 0) < 60_000) {
+      return clone(existing)
+    }
+    return this.write((db) => {
+      const hit = db.members.find((m) => m.id === actor.id)
+      if (hit) {
+        hit.name = actor.name
+        hit.lastSeenAt = now
+        return clone(hit)
+      }
+      const member = { id: actor.id, name: actor.name, createdAt: now, lastSeenAt: now }
+      db.members.push(member)
+      return clone(member)
+    })
   }
 
   // ---------------------------------------------------------------- bots
@@ -256,6 +330,15 @@ export class BotsStore {
     return this.write((db) => {
       const now = Date.now()
       const n = nextSeq(db, 'task')
+      const createdBy = normalizeActor(input.createdBy)
+      const reviewer = input.reviewer !== undefined
+        ? normalizeActor(input.reviewer)
+        : (createdBy && createdBy.kind === 'human' ? createdBy : null)
+      const watchers = [...new Set([
+        ...(Array.isArray(input.watchers) ? input.watchers.map(String).filter(Boolean) : []),
+        ...(createdBy?.kind === 'human' ? [createdBy.id] : []),
+        ...(reviewer?.kind === 'human' ? [reviewer.id] : []),
+      ])]
       const task = {
         id: taskIdOf(n),
         title: String(input.title || '').trim() || '未命名任务',
@@ -264,6 +347,12 @@ export class BotsStore {
         alignment: Object.hasOwn(ALIGNMENTS, input.alignment) ? input.alignment : 'decision',
         // A reference for navigation only. Never attach a bot persona to this session.
         sourceSessionId: typeof input.sourceSessionId === 'string' ? input.sourceSessionId.trim().slice(0, 256) || null : null,
+        sourceRoomId: typeof input.sourceRoomId === 'string' ? input.sourceRoomId.trim().slice(0, 128) || null : null,
+        sourceMessageIds: Array.isArray(input.sourceMessageIds) ? input.sourceMessageIds.map(String).filter(Boolean).slice(0, 50) : [],
+        createdBy,
+        reviewer,
+        watchers,
+        worktree: normalizeWorktree(input.worktree),
         status: TASK_STATUSES.includes(input.status) ? input.status : 'backlog',
         assignee: normalizeAssignee(input.assignee),
         agentRequired: input.agentRequired !== false,
@@ -312,6 +401,17 @@ export class BotsStore {
       }
       if (patch.notify !== undefined) task.notify = ['silent', 'visible'].includes(patch.notify) ? patch.notify : null
       if (patch.assignee !== undefined) task.assignee = normalizeAssignee(patch.assignee)
+      if (patch.reviewer !== undefined) {
+        task.reviewer = normalizeActor(patch.reviewer)
+        if (task.reviewer?.kind === 'human') {
+          const set = new Set(Array.isArray(task.watchers) ? task.watchers : [])
+          set.add(task.reviewer.id)
+          task.watchers = [...set]
+        }
+      }
+      if (patch.watchers !== undefined) task.watchers = [...new Set((Array.isArray(patch.watchers) ? patch.watchers : []).map(String).filter(Boolean))]
+      if (patch.sourceRoomId !== undefined) task.sourceRoomId = typeof patch.sourceRoomId === 'string' && patch.sourceRoomId.trim() ? patch.sourceRoomId.trim() : null
+      if (patch.worktree !== undefined) task.worktree = normalizeWorktree(patch.worktree)
       if (patch.agentRequired !== undefined) task.agentRequired = Boolean(patch.agentRequired)
       if (patch.labels !== undefined) task.labels = Array.isArray(patch.labels) ? patch.labels.map(String) : []
       if (patch.activeRoundId !== undefined) task.activeRoundId = patch.activeRoundId
@@ -320,11 +420,23 @@ export class BotsStore {
     })
   }
 
-  async addComment(id, author, text) {
+  async addComment(id, author, text, actorInfo) {
     return this.write((db) => {
       const task = db.tasks.find((item) => item.id === id)
       if (!task) return null
-      const comment = { id: `c${nextSeq(db, 'comment')}`, author: String(author || 'human'), text: String(text || ''), at: Date.now() }
+      const actor = actorInfo ? normalizeActor(actorInfo) : null
+      const comment = {
+        id: `c${nextSeq(db, 'comment')}`,
+        author: String(author || (actor?.kind === 'human' ? 'human' : actor?.id) || 'human'),
+        ...(actor ? { authorId: actor.id, authorName: actor.name, authorKind: actor.kind } : {}),
+        text: String(text || ''),
+        at: Date.now(),
+      }
+      if (actor?.kind === 'human') {
+        const set = new Set(Array.isArray(task.watchers) ? task.watchers : [])
+        set.add(actor.id)
+        task.watchers = [...set]
+      }
       task.comments.push(comment)
       task.updatedAt = Math.max(Date.now(), task.updatedAt + 1)
       return clone(comment)
@@ -410,7 +522,7 @@ export class BotsStore {
   }
 
   // A human decision only applies to the revision they actually saw.
-  async reviewTask(id, { action, text, expectedUpdatedAt }) {
+  async reviewTask(id, { action, text, expectedUpdatedAt, actor }) {
     return this.write((db) => {
       const task = db.tasks.find(item => item.id === id)
       if (!task || task.activeRoundId || task.updatedAt !== expectedUpdatedAt) return null
@@ -419,8 +531,10 @@ export class BotsStore {
       if (accept ? task.status !== 'in_review' :
           action !== 'reply' || !note || !['in_review', 'blocked'].includes(task.status)) return null
       const now = Math.max(Date.now(), task.updatedAt + 1)
+      const reviewer = actor ? normalizeActor(actor) : null
       const comment = {
         id: 'c' + nextSeq(db, 'comment'), author: 'human', at: now,
+        ...(reviewer ? { authorId: reviewer.id, authorName: reviewer.name, authorKind: reviewer.kind } : {}),
         text: accept ? '已验收本次交付' : (task.status === 'blocked' ? '决定：' : '修改要求：') + note,
       }
       task.comments.push(comment)
@@ -486,6 +600,101 @@ export class BotsStore {
     })
   }
 
+  // ---------------------------------------------------------------- rooms
+
+  async listRooms() {
+    return this.read((db) => clone(db.rooms).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)))
+  }
+
+  async getRoom(id) {
+    return this.read((db) => {
+      const room = db.rooms.find((item) => item.id === id)
+      return room ? clone(room) : null
+    })
+  }
+
+  async createRoom(input) {
+    return this.write((db) => {
+      const now = Date.now()
+      const createdBy = normalizeActor(input.createdBy)
+      const memberIds = [...new Set([
+        ...(Array.isArray(input.memberIds) ? input.memberIds.map(String).filter(Boolean) : []),
+        ...(createdBy?.kind === 'human' ? [createdBy.id] : []),
+      ])]
+      const botIds = [...new Set((Array.isArray(input.botIds) ? input.botIds : []).map(String).filter(Boolean))]
+      const room = {
+        id: roomIdOf(nextSeq(db, 'room')),
+        title: String(input.title || '').trim() || '未命名群聊',
+        workspaceId: input.workspaceId || null,
+        memberIds,
+        botIds,
+        dispatchMode: input.dispatchMode === 'parallel' ? 'parallel' : 'sequential',
+        maxHops: Number.isInteger(input.maxHops) ? Math.max(0, Math.min(5, input.maxHops)) : 3,
+        taskId: typeof input.taskId === 'string' && input.taskId.trim() ? input.taskId.trim() : null,
+        botCursors: {},
+        summary: String(input.summary || '').trim(),
+        lastSeq: 0,
+        lastMessagePreview: '',
+        createdBy,
+        createdAt: now,
+        updatedAt: now,
+      }
+      db.rooms.push(room)
+      return clone(room)
+    })
+  }
+
+  async updateRoom(id, patch) {
+    return this.write((db) => {
+      const room = db.rooms.find((item) => item.id === id)
+      if (!room) return null
+      if (patch.title !== undefined) room.title = String(patch.title || '').trim() || room.title
+      if (patch.workspaceId !== undefined) room.workspaceId = patch.workspaceId || null
+      if (patch.memberIds !== undefined) room.memberIds = [...new Set((Array.isArray(patch.memberIds) ? patch.memberIds : []).map(String).filter(Boolean))]
+      if (patch.botIds !== undefined) room.botIds = [...new Set((Array.isArray(patch.botIds) ? patch.botIds : []).map(String).filter(Boolean))]
+      if (patch.dispatchMode === 'sequential' || patch.dispatchMode === 'parallel') room.dispatchMode = patch.dispatchMode
+      if (patch.maxHops !== undefined && Number.isInteger(Number(patch.maxHops))) {
+        room.maxHops = Math.max(0, Math.min(5, Number(patch.maxHops)))
+      }
+      if (patch.summary !== undefined) room.summary = String(patch.summary || '').trim()
+      if (patch.taskId !== undefined) room.taskId = typeof patch.taskId === 'string' && patch.taskId.trim() ? patch.taskId.trim() : null
+      room.updatedAt = Math.max(Date.now(), (room.updatedAt || 0) + 1)
+      return clone(room)
+    })
+  }
+
+  async deleteRoom(id) {
+    return this.write((db) => {
+      const idx = db.rooms.findIndex((item) => item.id === id)
+      if (idx < 0) return false
+      db.rooms.splice(idx, 1)
+      return true
+    })
+  }
+
+  async setRoomBotCursor(roomId, botId, patch) {
+    return this.write((db) => {
+      const room = db.rooms.find((item) => item.id === roomId)
+      if (!room) return null
+      if (!room.botCursors || typeof room.botCursors !== 'object') room.botCursors = {}
+      const prev = room.botCursors[botId] || { sessionId: null, lastSyncedSeq: 0, status: 'idle' }
+      room.botCursors[botId] = { ...prev, ...patch }
+      return clone(room.botCursors[botId])
+    })
+  }
+
+  async recordRoomActivity(roomId, { seq, preview, memberId } = {}) {
+    return this.write((db) => {
+      const room = db.rooms.find((item) => item.id === roomId)
+      if (!room) return null
+      if (typeof seq === 'number' && seq > (room.lastSeq || 0)) room.lastSeq = seq
+      if (typeof preview === 'string') room.lastMessagePreview = preview.slice(0, 140)
+      if (memberId && !room.memberIds.includes(memberId)) room.memberIds.push(memberId)
+      room.updatedAt = Math.max(Date.now(), (room.updatedAt || 0) + 1)
+      return clone(room)
+    })
+  }
+
   // ---------------------------------------------------------------- notifications
 
   async pushNotification(entry) {
@@ -520,7 +729,11 @@ export function normalizeAssignee(value) {
   }
   if (typeof value === 'object' && value.kind) {
     if (value.kind === 'bot' && value.id) return { kind: 'bot', id: String(value.id) }
-    if (value.kind === 'human') return { kind: 'human', id: String(value.id || 'me') }
+    if (value.kind === 'human') {
+      const out = { kind: 'human', id: String(value.id || 'me') }
+      if (typeof value.name === 'string' && value.name.trim()) out.name = value.name.trim().slice(0, 80)
+      return out
+    }
     return null
   }
   return null

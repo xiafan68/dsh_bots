@@ -1,9 +1,15 @@
 import { workspaceScope, sameDirectory } from './workspaces.mjs'
 import { delegationGuide } from './store.mjs'
+import { ensureTaskWorktree } from './worktree.mjs'
 import { randomUUID } from 'node:crypto'
 
-const ORCHESTRATOR_TOOLS = ['bot_list', 'task_create', 'task_list', 'task_get', 'task_update', 'task_assign', 'task_dispatch', 'task_new_session', 'task_comment']
-const WORKER_TOOLS = ['task_get', 'task_comment', 'task_complete', 'task_block', 'session_list', 'session_get']
+const MEMORY_AND_HISTORY_TOOLS = [
+  'task_list', 'task_search', 'task_get', 'room_read',
+  'workspace_memory_list', 'workspace_memory_read', 'workspace_memory_write',
+  'bot_memory_list', 'bot_memory_read', 'bot_memory_write',
+]
+const ORCHESTRATOR_TOOLS = ['bot_list', 'task_create', 'task_update', 'task_assign', 'task_dispatch', 'task_new_session', 'task_comment', ...MEMORY_AND_HISTORY_TOOLS]
+const WORKER_TOOLS = ['task_comment', 'task_complete', 'task_block', 'session_list', 'session_get', ...MEMORY_AND_HISTORY_TOOLS]
 
 const WORKER_DENY = ['task_create', 'task_assign', 'task_dispatch', 'task_update', 'task_new_session', 'bot_list', 'bot_create', 'bot_update']
 const ORCHESTRATOR_DENY = ['session_list', 'session_get']
@@ -37,7 +43,7 @@ const ROLE_WORKER = `你是这台 DSH 里的一个**执行 bot**，通过任务�
 4. 中途有实质进展或需要决策时用 task_comment 留言，不要沉默。
 5. 你没有创建、指派、派发任务的权限——那是主控 bot 的事。
 
-关于你手上的工具：task_get / task_comment / task_complete / task_block，以及 session_list / session_get（查看协作中其他会话的概况）。`
+关于你手上的工具：task_get / task_list / task_search / task_comment / task_complete / task_block、workspace_memory_* / bot_memory_*（工作区公共记忆与个人长期记忆）、room_read（查看关联群聊讨论），以及 session_list / session_get。`
 
 function textOf(value) {
   return typeof value === 'string' ? value : ''
@@ -55,12 +61,16 @@ function sessionIdOfAgent(agent) {
   return null
 }
 
-export function createService({ ctx, store, log, botSkills }) {
+export function createService({ ctx, store, log, botSkills, memory = null, storageDir = '' }) {
   const ns = { agents: null, llm: null }
   // Set by index.mjs once the ACP runtime (external coding agents) is up.
   let acpRuntime = null
+  let roomService = null
   function setAcpRuntime(runtime) {
     acpRuntime = runtime
+  }
+  function setRoomService(rooms) {
+    roomService = rooms
   }
   function isAcpBot(bot) {
     return Boolean(bot && bot.runtime && bot.runtime.kind === 'acp')
@@ -586,8 +596,19 @@ export function createService({ ctx, store, log, botSkills }) {
     const ready = []
     if (taskSession) ready.push(upgradeTaskTitle(agent, binding, bot).catch(e => trace('legacy title: ' + e.message)))
     const extra = await botSkills?.prompt(bot)
+    const wsId = binding?.workspaceId || bot.workspaceId || null
+    const [wsMemPrompt, botMemPrompt] = await Promise.all([
+      memory ? memory.workspacePrompt(wsId) : Promise.resolve(''),
+      memory ? memory.botPrompt(bot.id, wsId) : Promise.resolve(''),
+    ])
+    const recentTasks = wsId ? store.peek((db) => {
+      const list = (db.tasks || []).filter((t) => t.workspaceId === wsId).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 8)
+      if (!list.length) return ''
+      return '【本工作区近期任务】（需要完整背景、历史评论或轮次结论时调用 task_get / task_list / task_search）\n' +
+        list.map((t) => `- ${t.id} [${t.status}] ${t.title}`).join('\n')
+    }) : ''
     if (attached.get(sessionId) !== agent) return
-    const text = [botPrompt(bot, binding?.kind), extra].filter(Boolean).join('\n\n')
+    const text = [botPrompt(bot, binding?.kind), extra, wsMemPrompt, botMemPrompt, recentTasks].filter(Boolean).join('\n\n')
     const disposePersona = applyPersona(agent, text)
     const disposeRoster = bot.isOrchestrator ? applyRoster(agent, { ...bot, workspaceId: binding?.workspaceId || bot.workspaceId }) : () => {}
     const disposeTools = restrictTools(agent, bot.isOrchestrator ? ORCHESTRATOR_DENY : WORKER_DENY)
@@ -1192,6 +1213,10 @@ export function createService({ ctx, store, log, botSkills }) {
       } catch (error) {
         log('dsh-bots: round notice failed', error)
       }
+      if (roomService && finished?.task?.sourceRoomId) {
+        const label = options.status === 'completed' ? '已完成本轮并进入待验收' : `执行受阻（${options.note || '失败'}）`
+        void roomService.postTaskCard(finished.task, `任务 ${finished.task.id}「${finished.task.title}」${label}`).catch(() => {})
+      }
     }
     return finished
   }
@@ -1281,12 +1306,33 @@ export function createService({ ctx, store, log, botSkills }) {
         await store.updateTask(task.id, { workspaceId: scope.workspaceId, expectedUpdatedAt: task.updatedAt })
         task.workspaceId = scope.workspaceId
       }
+      if (task.worktree?.enabled && storageDir) {
+        const wt = await ensureTaskWorktree({
+          repoPath: scope.cwd,
+          workspaceId: scope.workspaceId,
+          taskId: task.id,
+          baseBranch: task.worktree.baseBranch,
+          storageDir,
+        })
+        await store.updateTask(task.id, {
+          worktree: { enabled: true, path: wt.path, branch: wt.branch, baseBranch: wt.baseBranch },
+        })
+        task.worktree = { enabled: true, path: wt.path, branch: wt.branch, baseBranch: wt.baseBranch }
+        scope = { ...scope, cwd: wt.path, repoRoot: wt.repoRoot, worktreeBranch: wt.branch }
+      }
     } catch (error) { return { ok: false, error: error.message } }
 
     // External coding agents (Claude Code / Codex / Gemini CLI / Antigravity …)
     // run over ACP in the task's workspace instead of a DSH session. They get
     // the same round lifecycle, only the executor is a child process.
-    if (isAcpBot(bot)) return acpRuntime ? acpRuntime.dispatch(task, bot, scope) : { ok: false, error: '需要 dsh-agent-acp' }
+    if (isAcpBot(bot)) {
+      if (!acpRuntime) return { ok: false, error: '需要 dsh-agent-acp' }
+      const acpRes = await acpRuntime.dispatch(task, bot, scope)
+      if (acpRes?.ok && roomService && task.sourceRoomId) {
+        void roomService.postTaskCard({ ...task, status: 'in_progress' }, `已派发任务 ${task.id} 给 ${bot.name}`).catch(() => {})
+      }
+      return acpRes
+    }
 
     const { sessionId } = await ensureTaskAgent(task, bot, scope)
     // The agent is created before the session->bot binding exists, so its first
@@ -1301,6 +1347,9 @@ export function createService({ ctx, store, log, botSkills }) {
       return { ok: false, error: `无法把任务投递到 ${bot.name} 的会话：${error && error.message ? error.message : error}` }
     }
 
+    if (roomService && task.sourceRoomId) {
+      void roomService.postTaskCard({ ...task, status: 'in_progress' }, `已派发任务 ${task.id} 给 ${bot.name}`).catch(() => {})
+    }
     void watchRound(task.id, round.id, sessionId, bot)
     return { ok: true, taskId: task.id, sessionId, roundId: round.id, botId: bot.id }
   }
@@ -1398,17 +1447,139 @@ export function createService({ ctx, store, log, botSkills }) {
     return { ok: true, taskId: task.id, roundId }
   }
 
+  // ---------------------------------------------------------------- room backing sessions
+
+  async function ensureRoomBotSession(room, bot) {
+    const scope = await workspaceScope(await listWorkspaces(), room.workspaceId || bot.workspaceId)
+    const existingId = room.botCursors?.[bot.id]?.sessionId
+    if (existingId) {
+      const bound = await store.bindingFor(existingId)
+      if (bound && bound.kind === 'room' && bound.botId === bot.id && bound.workspaceId === scope.workspaceId) {
+        if (bound.acp && isAcpBot(bot)) {
+          return { sessionId: existingId, acp: true }
+        }
+        if (!bound.acp && !isAcpBot(bot)) {
+          const agent = await liveAgent(existingId)
+          if (agent) {
+            await attach(agent, true)
+            return { sessionId: existingId, acp: false }
+          }
+        }
+      }
+    }
+    if (isAcpBot(bot)) {
+      if (!acpRuntime) throw new Error('外部 Bot 需要启用 dsh-agent-acp。')
+      const created = await acpRuntime.create(bot, 'room', scope, { id: null, title: `${room.title} · ${bot.name}`, roomId: room.id })
+      await store.setRoomBotCursor(room.id, bot.id, { sessionId: created.sessionId })
+      return { sessionId: created.sessionId, acp: true }
+    }
+    const { sessionId } = await ensureSession({
+      botId: bot.id,
+      kind: 'room',
+      title: `${room.title} · ${bot.name}`,
+      workspaceId: scope.workspaceId,
+      workspacePath: scope.cwd,
+    })
+    await store.bindSession({ sessionId, botId: bot.id, kind: 'room', roomId: room.id, workspaceId: scope.workspaceId, taskId: null })
+    await rebind(sessionId)
+    await store.setRoomBotCursor(room.id, bot.id, { sessionId })
+    return { sessionId, acp: false }
+  }
+
+  async function readSessionEvents(sessionId) {
+    const query = ctx.get('sessionQuery', false)
+    if (query && typeof query.observeSession === 'function') {
+      const obs = await query.observeSession(sessionId, { projectionMode: 'none' })
+      try {
+        return Array.isArray(obs?.events) ? [...obs.events] : []
+      } finally {
+        if (typeof obs?.[Symbol.dispose] === 'function') obs[Symbol.dispose]()
+        else if (typeof obs?.close === 'function') obs.close()
+      }
+    }
+    const agent = await liveAgent(sessionId)
+    if (agent?.session && Array.isArray(agent.session.events)) return [...agent.session.events]
+    return []
+  }
+
+  async function lastSessionSeq(sessionId) {
+    const events = await readSessionEvents(sessionId).catch(() => [])
+    return events.length
+  }
+
+  async function waitForSessionIdle(sessionId, signal) {
+    const controller = ctx.get('sessionController', false)
+    if (!controller || typeof controller.state !== 'function') {
+      throw new Error('sessionController.state 不可用')
+    }
+    let seenRunning = false
+    let idleTicks = 0
+    for (let tick = 0; tick < 1800; tick += 1) {
+      if (signal?.aborted) throw new Error('已停止本轮发言')
+      let snapshot = null
+      try { snapshot = await controller.state({ sessionId }) } catch { /* ignore */ }
+      const running = !!(snapshot && (snapshot.running || snapshot.active || (Array.isArray(snapshot.queue) && snapshot.queue.length)))
+      if (running) {
+        seenRunning = true
+        idleTicks = 0
+      } else if (seenRunning) {
+        idleTicks += 1
+        if (idleTicks >= 2) break
+      } else if (tick >= 20) {
+        break
+      }
+      await new Promise((resolve) => setTimeout(resolve, 600))
+    }
+  }
+
+  async function readAssistantReplySince(sessionId, sinceIndex = 0) {
+    const events = await readSessionEvents(sessionId).catch(() => [])
+    const slice = events.slice(Math.max(0, sinceIndex))
+    const parts = []
+    for (const ev of slice) {
+      if (!ev || ev.type !== 'assistant/message') continue
+      const content = ev.data?.content || ev.data?.message?.content || []
+      if (typeof content === 'string' && content.trim()) {
+        parts.push(content.trim())
+      } else if (Array.isArray(content)) {
+        const text = content
+          .filter((b) => b && b.type === 'text' && typeof b.text === 'string')
+          .map((b) => b.text)
+          .join('\n')
+          .trim()
+        if (text) parts.push(text)
+      }
+    }
+    return parts.join('\n\n').trim()
+  }
+
+  async function cancelSession(sessionId) {
+    const controller = ctx.get('sessionController', false)
+    if (controller && typeof controller.cancel === 'function') {
+      await controller.cancel({ sessionId })
+      return true
+    }
+    const agent = await liveAgent(sessionId)
+    if (agent && typeof agent.cancel === 'function') {
+      await agent.cancel({ kind: 'user' })
+      return true
+    }
+    return false
+  }
+
   async function state() {
-    const [bots, tasks, bindings, workspaces] = await Promise.all([
+    const [bots, tasks, bindings, workspaces, members, rooms] = await Promise.all([
       store.listBots(),
       store.listTasks(),
       store.listBindings(),
       listWorkspaces(),
+      store.listMembers(),
+      store.listRooms(),
     ])
     const acp = acpRuntime ? { ...acpRuntime.state(), scan: acpRuntime.cachedScan() } : null
     const rounds = await store.read(db => db.rounds.map(({id, taskId, sessionId, botId, status, startedAt, endedAt, note, result, acpRunId}) =>
       ({ id, taskId, sessionId, botId, status, startedAt, endedAt, note: String(note || result || '').slice(0, 500), acpRunId })))
-    return { bots, tasks, bindings: bindings.map(({ externalId, defaults, engineKey, ...binding }) => binding), workspaces, acp, rounds }
+    return { bots, tasks, bindings: bindings.map(({ externalId, defaults, engineKey, ...binding }) => binding), workspaces, members, rooms, acp, rounds }
   }
 
   async function dispose() {
@@ -1440,6 +1611,14 @@ export function createService({ ctx, store, log, botSkills }) {
     detach,
     dispose,
     setAcpRuntime,
+    setRoomService,
+    rooms: () => roomService,
+    memory,
+    ensureRoomBotSession,
+    lastSessionSeq,
+    waitForSessionIdle,
+    readAssistantReplySince,
+    cancelSession,
     isAcpBot,
     acp: () => acpRuntime,
     roleOfSession,

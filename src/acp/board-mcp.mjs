@@ -22,12 +22,108 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] },
   },
   {
-    name: 'board_task_get',
-    description: '读取任务板上指定任务的完整内容：标题、说明、验收线索、状态、指派、评论与最近结果。开始工作前先调用。',
+    name: 'board_task_list',
+    description: '列出任务板的在办与历史任务，可按状态、工作区或关键词过滤。',
     inputSchema: {
       type: 'object',
-      properties: { task_id: { type: 'string', description: '任务 id，例如 T-0003' } },
+      properties: {
+        status: { type: 'string', description: '可选状态过滤' },
+        workspace_id: { type: 'string', description: '可选工作区 ID' },
+        keyword: { type: 'string', description: '可选关键词' },
+        limit: { type: 'number', description: '最多返回条数，默认 30' },
+      },
+    },
+  },
+  {
+    name: 'board_task_search',
+    description: '在任务板全部历史任务中按关键词检索（覆盖标题、说明、评论和交付结论）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: '搜索关键词' },
+        workspace_id: { type: 'string', description: '可选工作区 ID' },
+        limit: { type: 'number', description: '最多返回条数，默认 15' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'board_task_get',
+    description: '读取任务板上任意任务的完整上下文与历史：标题、说明、评论、历次执行轮次、Git 分支与关联群聊摘录。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string', description: '任务 id，例如 T-0003' },
+        comment_limit: { type: 'number', description: '最多返回评论条数，默认 50' },
+      },
       required: ['task_id'],
+    },
+  },
+  {
+    name: 'workspace_memory_list',
+    description: '列出当前工作区的公共记忆目录（团队成员与 Bot 共享）。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'workspace_memory_read',
+    description: '读取当前工作区指定公共记忆条目的完整正文。',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string', description: '记忆条目 ID' } },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'workspace_memory_write',
+    description: '新增或更新当前工作区的公共记忆（沉淀架构约定、决策、环境说明）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '可选：更新已有条目 ID' },
+        title: { type: 'string', description: '记忆标题' },
+        content: { type: 'string', description: 'Markdown 正文' },
+        tags: { type: 'array', items: { type: 'string' }, description: '可选标签' },
+      },
+      required: ['title', 'content'],
+    },
+  },
+  {
+    name: 'bot_memory_list',
+    description: '列出你自己的私有长期记忆目录。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'bot_memory_read',
+    description: '读取你自己某条私有长期记忆的完整正文。',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string', description: '记忆条目 ID' } },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'bot_memory_write',
+    description: '新增或更新你自己的私有长期记忆。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '可选：更新已有条目 ID' },
+        title: { type: 'string', description: '记忆标题' },
+        content: { type: 'string', description: 'Markdown 正文' },
+        workspace_id: { type: 'string', description: '可选关联工作区 ID' },
+      },
+      required: ['title', 'content'],
+    },
+  },
+  {
+    name: 'board_room_read',
+    description: '读取指定群聊或当前关联群聊的讨论记录。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        room_id: { type: 'string', description: '群聊 ID，留空则读当前关联群聊' },
+        limit: { type: 'number', description: '最多返回条数，默认 30' },
+      },
     },
   },
   {

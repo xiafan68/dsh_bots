@@ -43,22 +43,56 @@ const textOutput = (decl) => ({
 const additionalWorkspaces = { type: 'array', items: { type: 'string' },
   description: '本任务需要的附加工作区 ID 列表，仅选择任务明确需要的目录。传空数组清除。' }
 
-function fmtTask(task) {
-  const assignee = task.assignee ? `${task.assignee.kind}:${task.assignee.id}` : '未指派'
+export function formatTaskDetail(task, { rounds = [], roomMessages = [], maxComments = 50, compact = false } = {}) {
+  const assignee = task.assignee
+    ? (task.assignee.kind === 'human' ? `human:${task.assignee.name || task.assignee.id}` : `${task.assignee.kind}:${task.assignee.id}`)
+    : '未指派'
   const lines = [
     `${task.id}  [${task.status}]  ${task.title}`,
     `指派 ${assignee} · 优先级 ${task.priority} · agentRequired ${task.agentRequired ? 'yes' : 'no'}${task.workspaceId ? ` · workspace ${task.workspaceId}` : ''}${task.sessionId ? ` · 会话 ${task.sessionId}` : ''}`,
   ]
+  if (task.createdBy?.name || task.reviewer?.name) {
+    lines.push([
+      task.createdBy?.name ? `发起人 ${task.createdBy.name}` : '',
+      task.reviewer?.name ? `验收人 ${task.reviewer.name}` : '',
+    ].filter(Boolean).join(' · '))
+  }
   if (task.additionalWorkspaceIds?.length) lines.push('附加工作区 ' + task.additionalWorkspaceIds.join('、'))
+  if (task.worktree?.branch || task.worktree?.path) {
+    lines.push(`Git Worktree：分支 ${task.worktree.branch || '未建'}（基准 ${task.worktree.baseBranch || 'HEAD'}）${task.worktree.path ? ` · 路径 ${task.worktree.path}` : ''}`)
+  }
+  if (task.sourceRoomId) lines.push(`来源群聊：${task.sourceRoomId}`)
   if (task.humanReview) lines.push('由用户验收，交付或受阻时请等待用户在协作台处理。')
   if (task.alignment) lines.push('协作约定：' + ALIGNMENTS[task.alignment])
   if (task.brief.trim()) lines.push(`说明：${task.brief.trim()}`)
-  if (task.result) lines.push(`结果：${task.result}`)
+  if (task.result) lines.push(`最新结果：${task.result}`)
+  if (!compact && rounds.length) {
+    lines.push('历史执行轮次：')
+    for (const r of rounds) {
+      const when = r.startedAt ? new Date(r.startedAt).toISOString().slice(0, 16).replace('T', ' ') : ''
+      const note = String(r.result || r.note || '').replace(/\s+/g, ' ').slice(0, 260)
+      lines.push(`  - ${r.id} [${r.status}] bot=${r.botId || '未知'} ${when}${note ? ` · ${note}` : ''}`)
+    }
+  }
   if (task.comments.length) {
-    lines.push('评论：')
-    for (const comment of task.comments.slice(-5)) lines.push(`  - [${comment.author}] ${comment.text}`)
+    const shown = compact ? task.comments.slice(-5) : task.comments.slice(-maxComments)
+    lines.push(`评论（共 ${task.comments.length} 条${shown.length < task.comments.length ? `，显示最近 ${shown.length} 条` : ''}）：`)
+    for (const comment of shown) {
+      const who = comment.authorName || comment.author || 'human'
+      lines.push(`  - [${comment.id || ''}${comment.id ? ' ' : ''}${who}] ${comment.text}`)
+    }
+  }
+  if (!compact && roomMessages.length) {
+    lines.push('来源群聊摘录：')
+    for (const m of roomMessages) {
+      lines.push(`  - #${m.seq} [${m.sender?.name || '成员'}] ${m.text}`)
+    }
   }
   return lines.join('\n')
+}
+
+function fmtTask(task) {
+  return formatTaskDetail(task, { compact: true })
 }
 
 export function registerTools({ ctx, store, service, log }) {
@@ -216,18 +250,34 @@ export function registerTools({ ctx, store, service, log }) {
 
   register({
     name: 'task_list',
-    description: '读任务板。不带参数返回全部未结束任务；可按状态或指派过滤。汇报进展前先调它，不要凭印象。',
-    roles: ['orchestrator'],
+    description: '读任务板（包含历史与在办任务）。可按状态、工作区、指派人或关键词过滤。',
+    roles: ['orchestrator', 'worker'],
     parameters: {
       status: { type: 'string', description: 'backlog / todo / in_progress / in_review / done / blocked / canceled；留空返回全部' },
+      workspace_id: { type: 'string', description: '只看指定 workspace 的任务（id 或路径）' },
       assignee_bot_id: { type: 'string', description: '只看某个 bot 的任务' },
+      keyword: { type: 'string', description: '按标题、说明、评论或结果关键词筛选' },
       limit: { type: 'number', description: '最多返回多少条，默认 30' },
     },
-    async run({ args, store }) {
+    async run({ args, store, service }) {
       let tasks = await store.listTasks()
       if (args.status) tasks = tasks.filter((task) => task.status === args.status)
+      if (args.workspace_id) {
+        const wsId = await service.normalizeWorkspace(String(args.workspace_id)) || String(args.workspace_id)
+        tasks = tasks.filter((task) => task.workspaceId === wsId)
+      }
       if (args.assignee_bot_id) tasks = tasks.filter((task) => task.assignee && task.assignee.id === args.assignee_bot_id)
-      const limit = Number(args.limit) > 0 ? Number(args.limit) : 30
+      if (args.keyword && String(args.keyword).trim()) {
+        const q = String(args.keyword).trim().toLowerCase()
+        tasks = tasks.filter((t) =>
+          String(t.id || '').toLowerCase().includes(q) ||
+          String(t.title || '').toLowerCase().includes(q) ||
+          String(t.brief || '').toLowerCase().includes(q) ||
+          String(t.result || '').toLowerCase().includes(q) ||
+          (t.comments || []).some((c) => String(c.text || '').toLowerCase().includes(q)),
+        )
+      }
+      const limit = Number(args.limit) > 0 ? Math.min(Number(args.limit), 80) : 30
       if (!tasks.length) return '没有匹配的任务。'
       const shown = tasks.slice(0, limit)
       const counts = tasks.reduce((acc, task) => ((acc[task.status] = (acc[task.status] || 0) + 1), acc), {})
@@ -237,14 +287,59 @@ export function registerTools({ ctx, store, service, log }) {
   })
 
   register({
-    name: 'task_get',
-    description: '读一条任务的完整内容，包括评论与最近结果。',
+    name: 'task_search',
+    description: '在任务板全部历史与在办任务中按关键词检索（覆盖标题、说明、评论和交付结论），便于查找相关历史上下文。',
     roles: ['orchestrator', 'worker'],
-    parameters: { task_id: { type: 'string', required: true, description: '任务 id，例如 T-0003' } },
-    async run({ args, store }) {
+    parameters: {
+      query: { type: 'string', required: true, description: '搜索关键词' },
+      workspace_id: { type: 'string', description: '可选：限定工作区 ID 或路径' },
+      limit: { type: 'number', description: '最多返回几条，默认 15' },
+    },
+    async run({ args, store, service }) {
+      const q = String(args.query || '').trim().toLowerCase()
+      if (!q) return '请提供搜索关键词。'
+      let tasks = await store.listTasks()
+      if (args.workspace_id) {
+        const wsId = await service.normalizeWorkspace(String(args.workspace_id)) || String(args.workspace_id)
+        tasks = tasks.filter((t) => t.workspaceId === wsId)
+      }
+      const hits = tasks.filter((t) =>
+        String(t.id || '').toLowerCase().includes(q) ||
+        String(t.title || '').toLowerCase().includes(q) ||
+        String(t.brief || '').toLowerCase().includes(q) ||
+        String(t.result || '').toLowerCase().includes(q) ||
+        (t.labels || []).some((l) => String(l).toLowerCase().includes(q)) ||
+        (t.comments || []).some((c) => String(c.text || '').toLowerCase().includes(q)),
+      )
+      const cap = Math.max(1, Math.min(30, Number(args.limit) || 15))
+      if (!hits.length) return `没有找到包含「${args.query}」的任务。`
+      return `找到 ${hits.length} 条相关任务：\n\n` + hits.slice(0, cap).map(fmtTask).join('\n\n')
+    },
+  })
+
+  register({
+    name: 'task_get',
+    description: '读一条任务的完整上下文与历史，包括全部说明、历史评论、历次执行轮次、Git 分支信息与关联群聊摘录。',
+    roles: ['orchestrator', 'worker'],
+    parameters: {
+      task_id: { type: 'string', required: true, description: '任务 id，例如 T-0003' },
+      comment_limit: { type: 'number', description: '最多返回多少条评论，默认 50' },
+      include_rounds: { type: 'boolean', description: '是否包含历史执行轮次，默认 true' },
+      include_source_room: { type: 'boolean', description: '是否包含关联群聊摘录，默认 true' },
+    },
+    async run({ args, store, service }) {
       const task = await store.getTask(args.task_id)
       if (!task) return `没有任务 ${args.task_id}。`
-      return fmtTask(task)
+      const rounds = args.include_rounds === false ? [] : await store.listRounds(task.id)
+      let roomMessages = []
+      if (args.include_source_room !== false && task.sourceRoomId && service.rooms?.()) {
+        const all = await service.rooms().listMessages(task.sourceRoomId, { limit: 60 }).catch(() => [])
+        roomMessages = task.sourceMessageIds?.length
+          ? all.filter((m) => task.sourceMessageIds.includes(m.id))
+          : all.slice(-12)
+      }
+      const maxComments = Math.max(1, Math.min(200, Number(args.comment_limit) || 50))
+      return formatTaskDetail(task, { rounds, roomMessages, maxComments })
     },
   })
 
@@ -472,6 +567,163 @@ export function registerTools({ ctx, store, service, log }) {
         `bot：${bot ? `${bot.id}「${bot.name}」` : '无'}`,
         `任务：${task ? `${task.id}「${task.title}」 状态 ${task.status}` : '无'}`,
       ].join('\n')
+    },
+  })
+
+  async function resolveCurrentWorkspaceId({ args, sessionId, bot, store, service }) {
+    if (args.workspace_id) {
+      const norm = await service.normalizeWorkspace(String(args.workspace_id))
+      return norm || String(args.workspace_id)
+    }
+    const binding = sessionId ? await store.bindingFor(sessionId) : null
+    if (binding?.workspaceId) return binding.workspaceId
+    if (bot?.workspaceId) return bot.workspaceId
+    const list = await service.listWorkspaces()
+    return list.find((w) => w.default)?.id || list[0]?.id || null
+  }
+
+  register({
+    name: 'workspace_memory_list',
+    description: '列出当前工作区的公共记忆目录（所有人类成员与 Bot 共享的项目共识、约定与决策）。',
+    roles: ['orchestrator', 'worker'],
+    parameters: { workspace_id: { type: 'string', description: '可选：工作区 ID 或路径，默认当前工作区' } },
+    async run(ctxArg) {
+      if (!ctxArg.service.memory) return '记忆服务未启用。'
+      const wsId = await resolveCurrentWorkspaceId(ctxArg)
+      if (!wsId) return '无法确定当前工作区。'
+      const entries = await ctxArg.service.memory.listWorkspace(wsId)
+      if (!entries.length) return `工作区 ${wsId} 暂无公共记忆。`
+      return entries.map((e) => `- ${e.id} · ${e.title}${e.tags?.length ? ` [${e.tags.join(', ')}]` : ''} — ${e.summary || ''}（更新者：${e.updatedBy}）`).join('\n')
+    },
+  })
+
+  register({
+    name: 'workspace_memory_read',
+    description: '读取指定工作区公共记忆条目的完整正文。',
+    roles: ['orchestrator', 'worker'],
+    parameters: {
+      id: { type: 'string', required: true, description: '记忆条目 ID，例如 mem-xxxxxxxx' },
+      workspace_id: { type: 'string', description: '可选：工作区 ID，默认当前工作区' },
+    },
+    async run(ctxArg) {
+      if (!ctxArg.service.memory) return '记忆服务未启用。'
+      const wsId = await resolveCurrentWorkspaceId(ctxArg)
+      if (!wsId) return '无法确定当前工作区。'
+      const entry = await ctxArg.service.memory.readWorkspace(wsId, ctxArg.args.id)
+      if (!entry) return `工作区 ${wsId} 下没有记忆条目 ${ctxArg.args.id}。`
+      return `# ${entry.title} (${entry.id})\n更新者：${entry.updatedBy}${entry.source ? ` · 来源：${entry.source}` : ''}\n\n${entry.content}`
+    },
+  })
+
+  register({
+    name: 'workspace_memory_write',
+    description: '新增或更新一条工作区公共记忆（沉淀项目级架构决策、接口约定、环境说明，供全体成员与 Bot 共享）。',
+    roles: ['orchestrator', 'worker'],
+    parameters: {
+      id: { type: 'string', description: '可选：更新已有条目时填其 ID，新建留空' },
+      title: { type: 'string', required: true, description: '记忆标题' },
+      content: { type: 'string', required: true, description: 'Markdown 格式正文' },
+      tags: { type: 'array', items: { type: 'string' }, description: '可选标签列表' },
+      workspace_id: { type: 'string', description: '可选：工作区 ID，默认当前工作区' },
+    },
+    async run(ctxArg) {
+      if (!ctxArg.service.memory) return '记忆服务未启用。'
+      const wsId = await resolveCurrentWorkspaceId(ctxArg)
+      if (!wsId) return '无法确定当前工作区。'
+      const binding = ctxArg.sessionId ? await ctxArg.store.bindingFor(ctxArg.sessionId) : null
+      const saved = await ctxArg.service.memory.writeWorkspace(wsId, {
+        id: ctxArg.args.id,
+        title: ctxArg.args.title,
+        content: ctxArg.args.content,
+        tags: ctxArg.args.tags,
+        updatedBy: ctxArg.bot ? `${ctxArg.bot.name}(${ctxArg.bot.id})` : 'agent',
+        source: binding?.taskId || binding?.roomId || ctxArg.sessionId || null,
+      })
+      return `已写入工作区公共记忆 ${saved.id}「${saved.title}」。`
+    },
+  })
+
+  register({
+    name: 'bot_memory_list',
+    description: '列出你自己的私有长期记忆目录（跨会话沉淀的个人经验、工作习惯与踩坑记录）。',
+    roles: ['orchestrator', 'worker'],
+    parameters: {},
+    async run({ bot, service }) {
+      if (!service.memory) return '记忆服务未启用。'
+      if (!bot) return '当前会话未绑定 Bot，无私有记忆。'
+      const entries = await service.memory.listBot(bot.id)
+      if (!entries.length) return '你还没有私有记忆。'
+      return entries.map((e) => `- ${e.id} · ${e.title}${e.workspaceId ? ` (ws:${e.workspaceId})` : ''} — ${e.summary || ''}`).join('\n')
+    },
+  })
+
+  register({
+    name: 'bot_memory_read',
+    description: '读取你自己某条私有长期记忆的完整正文。',
+    roles: ['orchestrator', 'worker'],
+    parameters: { id: { type: 'string', required: true, description: '记忆条目 ID' } },
+    async run({ args, bot, service }) {
+      if (!service.memory) return '记忆服务未启用。'
+      if (!bot) return '当前会话未绑定 Bot。'
+      const entry = await service.memory.readBot(bot.id, args.id)
+      if (!entry) return `没有找到私有记忆 ${args.id}。`
+      return `# ${entry.title} (${entry.id})\n\n${entry.content}`
+    },
+  })
+
+  register({
+    name: 'bot_memory_write',
+    description: '新增或更新你自己的私有长期记忆（记录个人可复用的经验、排查技巧、用户偏好）。',
+    roles: ['orchestrator', 'worker'],
+    parameters: {
+      id: { type: 'string', description: '可选：更新已有条目时填其 ID' },
+      title: { type: 'string', required: true, description: '记忆标题' },
+      content: { type: 'string', required: true, description: 'Markdown 格式正文' },
+      workspace_id: { type: 'string', description: '可选：关联工作区 ID，通用经验可留空' },
+    },
+    async run({ args, bot, sessionId, store, service }) {
+      if (!service.memory) return '记忆服务未启用。'
+      if (!bot) return '当前会话未绑定 Bot。'
+      const binding = sessionId ? await store.bindingFor(sessionId) : null
+      const saved = await service.memory.writeBot(bot.id, {
+        id: args.id,
+        title: args.title,
+        content: args.content,
+        workspaceId: args.workspace_id || null,
+        updatedBy: `${bot.name}(${bot.id})`,
+        source: binding?.taskId || binding?.roomId || sessionId || null,
+      })
+      return `已写入私有记忆 ${saved.id}「${saved.title}」。`
+    },
+  })
+
+  register({
+    name: 'room_read',
+    description: '读取指定群聊（或当前任务关联来源群聊）的最近讨论消息。',
+    roles: ['orchestrator', 'worker'],
+    parameters: {
+      room_id: { type: 'string', description: '群聊 ID，例如 room-001；留空时尝试读取当前会话/任务关联的群聊' },
+      limit: { type: 'number', description: '最多返回几条消息，默认 30' },
+    },
+    async run({ args, sessionId, store, service }) {
+      const rooms = service.rooms?.()
+      if (!rooms) return '群聊服务未启用。'
+      let roomId = args.room_id ? String(args.room_id).trim() : ''
+      if (!roomId && sessionId) {
+        const binding = await store.bindingFor(sessionId)
+        if (binding?.roomId) roomId = binding.roomId
+        else if (binding?.taskId) {
+          const task = await store.getTask(binding.taskId)
+          if (task?.sourceRoomId) roomId = task.sourceRoomId
+        }
+      }
+      if (!roomId) return '请提供 room_id，当前会话没有关联群聊。'
+      const room = await store.getRoom(roomId)
+      if (!room) return `群聊 ${roomId} 不存在。`
+      const msgs = await rooms.listMessages(roomId, { limit: Number(args.limit) || 30 })
+      if (!msgs.length) return `群聊「${room.title}」暂无消息。`
+      return `【群聊 · ${room.title} (${room.id})】\n` +
+        msgs.map((m) => `#${m.seq} [${m.sender?.name || '成员'}] ${m.text}`).join('\n')
     },
   })
 

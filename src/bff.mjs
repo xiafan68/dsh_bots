@@ -1,9 +1,10 @@
 import { readFile } from 'node:fs/promises'
 import { ALIGNMENTS, STATUSES, PRIORITY_LIST } from './store.mjs'
+import { inspectRepo, worktreeStatus, mergeTaskWorktree, removeTaskWorktree } from './worktree.mjs'
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v57-bot-mention'
+export const BUILD = 'v58-rooms-memory-worktree'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)
@@ -68,13 +69,95 @@ function assigneeOf(body) {
   return undefined
 }
 
-export function createApi({ ctx, store, service, log }) {
+function decodeHeader(value) {
+  if (typeof value !== 'string') return ''
+  const raw = value.trim()
+  if (!raw) return ''
+  try { return decodeURIComponent(raw) } catch { return raw }
+}
+
+function actorOf(req) {
+  const h = (req && req.headers) || {}
+  const gwId = decodeHeader(h['x-dsh-user-id'] || h['x-forwarded-user'])
+  const gwName = decodeHeader(h['x-dsh-user-name'] || h['x-dsh-user-display-name'] || gwId)
+  if (gwId) {
+    return { kind: 'human', id: gwId.slice(0, 80), name: (gwName || gwId).slice(0, 80), source: 'gateway' }
+  }
+  const localId = decodeHeader(h['x-dsh-bots-member-id'])
+  const localName = decodeHeader(h['x-dsh-bots-member-name'])
+  if (localId || localName) {
+    const id = (localId || localName).slice(0, 80)
+    const name = (localName || localId).slice(0, 80)
+    return { kind: 'human', id, name, source: 'local' }
+  }
+  return { kind: 'human', id: 'local', name: '我', source: 'default' }
+}
+
+export function createApi({ ctx, store, service, memory = null, rooms = null, log }) {
+  const sseClients = new Set()
+  let sseSeq = 0
+  let stateTimer = null
+
+  function emit(event, data) {
+    if (!sseClients.size) return
+    sseSeq += 1
+    const frame = `id: ${sseSeq}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`
+    for (const client of [...sseClients]) {
+      try {
+        if (client.res.writableEnded || client.res.destroyed) {
+          sseClients.delete(client)
+          continue
+        }
+        client.res.write(frame)
+      } catch {
+        sseClients.delete(client)
+      }
+    }
+  }
+
+  function scheduleStateEvent() {
+    if (!sseClients.size || stateTimer) return
+    stateTimer = setTimeout(() => {
+      stateTimer = null
+      emit('state', { at: Date.now() })
+    }, 80)
+  }
+
+  const offStoreChange = typeof store.onChange === 'function' ? store.onChange(() => scheduleStateEvent()) : () => {}
+
+  const heartbeat = setInterval(() => {
+    for (const client of [...sseClients]) {
+      try {
+        if (client.res.writableEnded || client.res.destroyed) sseClients.delete(client)
+        else client.res.write(': ping\n\n')
+      } catch {
+        sseClients.delete(client)
+      }
+    }
+  }, 25000)
+  if (typeof heartbeat.unref === 'function') heartbeat.unref()
+
   async function handle(req, res) {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
     const path = url.pathname.slice(ROUTE_PREFIX.length) || '/'
     const method = (req.method || 'GET').toUpperCase()
+    const actor = actorOf(req)
     try {
       if (method !== 'GET' && !sameOrigin(req)) return sendJson(res, 403, { error: 'cross-origin write rejected' })
+
+      if (method === 'GET' && path === '/events') {
+        res.statusCode = 200
+        res.setHeader('content-type', 'text/event-stream; charset=utf-8')
+        res.setHeader('cache-control', 'no-cache, no-transform')
+        res.setHeader('connection', 'keep-alive')
+        res.setHeader('x-accel-buffering', 'no')
+        if (typeof res.flushHeaders === 'function') res.flushHeaders()
+        const client = { res, memberId: actor.id, connectedAt: Date.now() }
+        sseClients.add(client)
+        res.write(`event: hello\ndata: ${JSON.stringify({ build: BUILD, me: actor, at: Date.now() })}\n\n`)
+        req.on('close', () => { sseClients.delete(client) })
+        return
+      }
 
       // Static, packaged parser. The browser renders tokens as React elements.
       if (method === 'GET' && path === '/marked-18.4.2.mjs') {
@@ -83,11 +166,29 @@ export function createApi({ ctx, store, service, log }) {
         return res.end(source)
       }
 
+      if (actor.source !== 'default' || method !== 'GET') {
+        void store.touchMember(actor).catch(() => {})
+      }
+
       if (method === 'GET' && (path === '/' || path === '/state')) {
         const state = await service.state()
         const pending = await store.pendingNotifications()
         const inbox = pending.filter((item) => item.target === 'orchestrator' && !item.urgent).length
-        return sendJson(res, 200, { ...state, alignments: ALIGNMENTS, inbox, build: BUILD, statuses: STATUSES, priorities: PRIORITY_LIST, trace: typeof service.debug === 'function' ? service.debug() : [] })
+        return sendJson(res, 200, { ...state, me: actor, alignments: ALIGNMENTS, inbox, build: BUILD, statuses: STATUSES, priorities: PRIORITY_LIST, trace: typeof service.debug === 'function' ? service.debug() : [] })
+      }
+
+      if (path === '/members' && method === 'GET') {
+        return sendJson(res, 200, { me: actor, members: await store.listMembers() })
+      }
+      if (path === '/members/me' && method === 'POST') {
+        const body = await readBody(req)
+        const next = {
+          kind: 'human',
+          id: asString(body.id, actor.id).trim() || actor.id,
+          name: asString(body.name, actor.name).trim() || actor.name,
+        }
+        const member = await store.touchMember(next)
+        return sendJson(res, 200, { member, members: await store.listMembers() })
       }
 
       if (url.pathname === '/dsh-bots/skills' && url.searchParams.get('library') === 'bot') {
@@ -200,6 +301,12 @@ export function createApi({ ctx, store, service, log }) {
           status: body.status,
           humanReview: true,
           sourceSessionId: asString(body.sourceSessionId),
+          sourceRoomId: asString(body.sourceRoomId),
+          sourceMessageIds: body.sourceMessageIds,
+          createdBy: body.createdBy || actor,
+          reviewer: body.reviewer !== undefined ? body.reviewer : actor,
+          watchers: body.watchers,
+          worktree: body.worktree,
           alignment: asString(body.alignment),
           assignee: assigneeOf(body) ?? null,
           agentRequired: body.agentRequired,
@@ -214,7 +321,14 @@ export function createApi({ ctx, store, service, log }) {
 
       const reviewMatch = path.match(/^\/tasks\/([^/]+)\/review$/)
       if (reviewMatch && method === 'POST') {
-        const task = await store.reviewTask(reviewMatch[1], await readBody(req))
+        const body = await readBody(req)
+        const task = await store.reviewTask(reviewMatch[1], { ...body, actor })
+        if (task && rooms && task.sourceRoomId) {
+          const note = body.action === 'accept'
+            ? `${actor.name} 已验收通过任务 ${task.id}「${task.title}」`
+            : `${actor.name} 对任务 ${task.id} 提出了回复/修改要求`
+          void rooms.postTaskCard(task, note).catch(() => {})
+        }
         return task ? sendJson(res, 200, { task }) :
           sendJson(res, 409, { error: '任务状态已变化或缺少答复，请刷新确认本轮交付。' })
       }
@@ -369,9 +483,248 @@ export function createApi({ ctx, store, service, log }) {
       const commentMatch = path.match(/^\/tasks\/([^/]+)\/comment$/)
       if (commentMatch && method === 'POST') {
         const body = await readBody(req)
-        const comment = await store.addComment(commentMatch[1], asString(body.author, 'human'), asString(body.text))
+        const author = asString(body.author, 'human')
+        const comment = await store.addComment(commentMatch[1], author, asString(body.text), author === 'human' ? actor : null)
         if (!comment) return sendJson(res, 404, { error: 'task not found' })
         return sendJson(res, 200, { comment })
+      }
+
+      // ---------------------------------------------------------------- memories (Workspace & Bot)
+      const wsMemListMatch = path.match(/^\/workspaces\/([^/]+)\/memories$/)
+      if (wsMemListMatch) {
+        if (!memory) return sendJson(res, 409, { error: '记忆服务未启用' })
+        const wsId = decodeURIComponent(wsMemListMatch[1])
+        if (method === 'GET') return sendJson(res, 200, { entries: await memory.listWorkspace(wsId) })
+        if (method === 'POST') {
+          const body = await readBody(req)
+          try {
+            const entry = await memory.writeWorkspace(wsId, {
+              id: body.id, title: body.title, content: body.content, tags: body.tags,
+              updatedBy: actor.name, source: body.source || null,
+            })
+            emit('memory.updated', { scope: 'workspace', workspaceId: wsId, id: entry.id })
+            return sendJson(res, 201, { entry })
+          } catch (error) { return sendJson(res, 400, { error: error.message }) }
+        }
+      }
+      const wsMemItemMatch = path.match(/^\/workspaces\/([^/]+)\/memories\/([^/]+)$/)
+      if (wsMemItemMatch) {
+        if (!memory) return sendJson(res, 409, { error: '记忆服务未启用' })
+        const wsId = decodeURIComponent(wsMemItemMatch[1])
+        const entryId = decodeURIComponent(wsMemItemMatch[2])
+        if (method === 'GET') {
+          const entry = await memory.readWorkspace(wsId, entryId)
+          return entry ? sendJson(res, 200, { entry }) : sendJson(res, 404, { error: 'memory not found' })
+        }
+        if (method === 'DELETE') {
+          const ok = await memory.deleteWorkspace(wsId, entryId)
+          if (ok) emit('memory.updated', { scope: 'workspace', workspaceId: wsId, id: entryId, deleted: true })
+          return ok ? sendJson(res, 200, { ok }) : sendJson(res, 404, { error: 'memory not found' })
+        }
+      }
+
+      const botMemListMatch = path.match(/^\/bots\/([^/]+)\/memories$/)
+      if (botMemListMatch) {
+        if (!memory) return sendJson(res, 409, { error: '记忆服务未启用' })
+        const botId = decodeURIComponent(botMemListMatch[1])
+        if (method === 'GET') return sendJson(res, 200, { entries: await memory.listBot(botId) })
+        if (method === 'POST') {
+          const body = await readBody(req)
+          try {
+            const entry = await memory.writeBot(botId, {
+              id: body.id, title: body.title, content: body.content, tags: body.tags,
+              workspaceId: body.workspaceId || null, updatedBy: actor.name, source: body.source || null,
+            })
+            emit('memory.updated', { scope: 'bot', botId, id: entry.id })
+            return sendJson(res, 201, { entry })
+          } catch (error) { return sendJson(res, 400, { error: error.message }) }
+        }
+      }
+      const botMemItemMatch = path.match(/^\/bots\/([^/]+)\/memories\/([^/]+)$/)
+      if (botMemItemMatch) {
+        if (!memory) return sendJson(res, 409, { error: '记忆服务未启用' })
+        const botId = decodeURIComponent(botMemItemMatch[1])
+        const entryId = decodeURIComponent(botMemItemMatch[2])
+        if (method === 'GET') {
+          const entry = await memory.readBot(botId, entryId)
+          return entry ? sendJson(res, 200, { entry }) : sendJson(res, 404, { error: 'memory not found' })
+        }
+        if (method === 'DELETE') {
+          const ok = await memory.deleteBot(botId, entryId)
+          if (ok) emit('memory.updated', { scope: 'bot', botId, id: entryId, deleted: true })
+          return ok ? sendJson(res, 200, { ok }) : sendJson(res, 404, { error: 'memory not found' })
+        }
+      }
+
+      // ---------------------------------------------------------------- git worktree
+      const wsGitMatch = path.match(/^\/workspaces\/([^/]+)\/git$/)
+      if (wsGitMatch && method === 'GET') {
+        const wsId = decodeURIComponent(wsGitMatch[1])
+        const wsPath = await service.workspacePathFor(wsId)
+        if (!wsPath) return sendJson(res, 404, { error: 'workspace not found' })
+        return sendJson(res, 200, await inspectRepo(wsPath))
+      }
+      const taskWtMatch = path.match(/^\/tasks\/([^/]+)\/worktree$/)
+      if (taskWtMatch && method === 'GET') {
+        const task = await store.getTask(taskWtMatch[1])
+        if (!task) return sendJson(res, 404, { error: 'task not found' })
+        const repoPath = task.workspaceId ? await service.workspacePathFor(task.workspaceId) : null
+        const info = await worktreeStatus({
+          repoPath,
+          worktreePath: task.worktree?.path || null,
+          branch: task.worktree?.branch || null,
+          baseBranch: task.worktree?.baseBranch || null,
+        })
+        return sendJson(res, 200, { worktree: { ...(task.worktree || {}), ...info } })
+      }
+      const taskWtMergeMatch = path.match(/^\/tasks\/([^/]+)\/worktree\/merge$/)
+      if (taskWtMergeMatch && method === 'POST') {
+        const task = await store.getTask(taskWtMergeMatch[1])
+        if (!task) return sendJson(res, 404, { error: 'task not found' })
+        const body = await readBody(req)
+        const repoPath = task.workspaceId ? await service.workspacePathFor(task.workspaceId) : null
+        try {
+          const result = await mergeTaskWorktree({
+            repoPath,
+            worktreePath: task.worktree?.path,
+            branch: task.worktree?.branch,
+            baseBranch: body.baseBranch || task.worktree?.baseBranch,
+            removeAfter: body.removeAfter === true,
+          })
+          if (result.removed) {
+            await store.updateTask(task.id, { worktree: { ...task.worktree, path: null } })
+          }
+          await store.addComment(task.id, 'human', `已将分支 ${result.mergedBranch} 合并至 ${result.targetBranch}`, actor)
+          return sendJson(res, 200, result)
+        } catch (error) { return sendJson(res, 409, { error: error.message }) }
+      }
+      const taskWtRemoveMatch = path.match(/^\/tasks\/([^/]+)\/worktree\/remove$/)
+      if (taskWtRemoveMatch && method === 'POST') {
+        const task = await store.getTask(taskWtRemoveMatch[1])
+        if (!task) return sendJson(res, 404, { error: 'task not found' })
+        const body = await readBody(req)
+        const repoPath = task.workspaceId ? await service.workspacePathFor(task.workspaceId) : null
+        try {
+          const result = await removeTaskWorktree({
+            repoPath,
+            worktreePath: task.worktree?.path,
+            branch: task.worktree?.branch,
+            deleteBranch: body.deleteBranch === true,
+            force: body.force === true,
+          })
+          await store.updateTask(task.id, {
+            worktree: body.deleteBranch ? null : { ...(task.worktree || {}), path: null },
+          })
+          return sendJson(res, 200, result)
+        } catch (error) { return sendJson(res, 409, { error: error.message }) }
+      }
+
+      // ---------------------------------------------------------------- group chat rooms
+      if (path === '/rooms' && method === 'GET') {
+        return sendJson(res, 200, { rooms: await store.listRooms() })
+      }
+      if (path === '/rooms' && method === 'POST') {
+        const body = await readBody(req)
+        const room = await store.createRoom({
+          title: asString(body.title, '新群聊'),
+          workspaceId: body.workspaceId || null,
+          memberIds: body.memberIds,
+          botIds: body.botIds,
+          dispatchMode: body.dispatchMode,
+          maxHops: body.maxHops,
+          taskId: body.taskId,
+          summary: body.summary,
+          createdBy: actor,
+        })
+        return sendJson(res, 201, { room })
+      }
+      const roomMatch = path.match(/^\/rooms\/([^/]+)$/)
+      if (roomMatch) {
+        const roomId = roomMatch[1]
+        if (method === 'GET') {
+          const room = await store.getRoom(roomId)
+          if (!room) return sendJson(res, 404, { error: 'room not found' })
+          const messages = rooms ? await rooms.listMessages(roomId, { limit: Number(url.searchParams.get('limit') || 100) }) : []
+          return sendJson(res, 200, { room, messages })
+        }
+        if (method === 'PATCH') {
+          const room = await store.updateRoom(roomId, await readBody(req))
+          return room ? sendJson(res, 200, { room }) : sendJson(res, 404, { error: 'room not found' })
+        }
+        if (method === 'DELETE') {
+          const ok = await store.deleteRoom(roomId)
+          return ok ? sendJson(res, 200, { ok }) : sendJson(res, 404, { error: 'room not found' })
+        }
+      }
+      const roomMsgsMatch = path.match(/^\/rooms\/([^/]+)\/messages$/)
+      if (roomMsgsMatch) {
+        if (!rooms) return sendJson(res, 409, { error: '群聊服务未启用' })
+        const roomId = roomMsgsMatch[1]
+        if (method === 'GET') {
+          const messages = await rooms.listMessages(roomId, {
+            limit: Number(url.searchParams.get('limit') || 100),
+            afterSeq: Number(url.searchParams.get('afterSeq') || 0),
+          })
+          return sendJson(res, 200, { messages })
+        }
+        if (method === 'POST') {
+          const body = await readBody(req)
+          try {
+            const { message, triggeredBotIds } = await rooms.postUserMessage(roomId, {
+              sender: actor,
+              text: asString(body.text),
+              mentions: body.mentions,
+              replyTo: body.replyTo,
+            })
+            return sendJson(res, 201, { message, triggeredBotIds })
+          } catch (error) { return sendJson(res, 400, { error: error.message }) }
+        }
+      }
+      const roomBotActionMatch = path.match(/^\/rooms\/([^/]+)\/bots\/([^/]+)\/(stop|reset)$/)
+      if (roomBotActionMatch && method === 'POST') {
+        if (!rooms) return sendJson(res, 409, { error: '群聊服务未启用' })
+        const [, roomId, botId, action] = roomBotActionMatch
+        const result = action === 'stop' ? await rooms.stopBot(roomId, botId) : await rooms.resetBot(roomId, botId)
+        return sendJson(res, 200, result)
+      }
+      const roomTaskMatch = path.match(/^\/rooms\/([^/]+)\/tasks$/)
+      if (roomTaskMatch && method === 'POST') {
+        if (!rooms) return sendJson(res, 409, { error: '群聊服务未启用' })
+        const body = await readBody(req)
+        try {
+          const task = await rooms.createTaskFromMessages(roomTaskMatch[1], {
+            messageIds: body.messageIds,
+            title: body.title,
+            brief: body.brief,
+            assignee: assigneeOf(body) ?? null,
+            reviewer: body.reviewer || actor,
+            priority: body.priority,
+            alignment: body.alignment,
+            worktree: body.worktree,
+            actor,
+          })
+          return sendJson(res, 201, { task })
+        } catch (error) { return sendJson(res, 400, { error: error.message }) }
+      }
+      const taskRoomMatch = path.match(/^\/tasks\/([^/]+)\/room$/)
+      if (taskRoomMatch && method === 'POST') {
+        if (!rooms) return sendJson(res, 409, { error: '群聊服务未启用' })
+        try {
+          const result = await rooms.createRoomFromTask(taskRoomMatch[1], actor)
+          return sendJson(res, result.created ? 201 : 200, result)
+        } catch (error) { return sendJson(res, 400, { error: error.message }) }
+      }
+      const roomMsgMemMatch = path.match(/^\/rooms\/([^/]+)\/messages\/([^/]+)\/memory$/)
+      if (roomMsgMemMatch && method === 'POST') {
+        if (!rooms) return sendJson(res, 409, { error: '群聊服务未启用' })
+        const body = await readBody(req)
+        try {
+          const entry = await rooms.saveMessageToWorkspaceMemory(roomMsgMemMatch[1], roomMsgMemMatch[2], {
+            title: body.title, tags: body.tags, actor,
+          })
+          emit('memory.updated', { scope: 'workspace', id: entry.id })
+          return sendJson(res, 201, { entry })
+        } catch (error) { return sendJson(res, 400, { error: error.message }) }
       }
 
       return sendJson(res, 404, { error: `no route for ${method} ${path}` })
@@ -383,6 +736,16 @@ export function createApi({ ctx, store, service, log }) {
   }
 
   return {
+    emit,
+    dispose() {
+      offStoreChange()
+      clearInterval(heartbeat)
+      if (stateTimer) clearTimeout(stateTimer)
+      for (const client of [...sseClients]) {
+        try { client.res.end() } catch { /* ignore */ }
+      }
+      sseClients.clear()
+    },
     handler: (req, res) => {
       void handle(req, res)
     },

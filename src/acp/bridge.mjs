@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
+import { formatTaskDetail } from '../tools.mjs'
 
 const MAX_BODY = 128 * 1024
 
@@ -13,9 +14,9 @@ export function createBoardBridge({ store, service, log = () => {} }) {
   let server = null
   let url = ''
 
-  function issue({ runId, botId, taskId = null, roundId = null, label = '', botSkills = [], onToolsListed }) {
+  function issue({ runId, botId, taskId = null, roomId = null, workspaceId = null, roundId = null, label = '', botSkills = [], onToolsListed }) {
     const token = randomBytes(24).toString('hex')
-    grants.set(token, { runId, botId, taskId, roundId, label, onToolsListed, botSkills: new Set(botSkills), startedAt: Date.now(), closed: false, delivered: new Set() })
+    grants.set(token, { runId, botId, taskId, roomId, workspaceId, roundId, label, onToolsListed, botSkills: new Set(botSkills), startedAt: Date.now(), closed: false, delivered: new Set() })
     return token
   }
 
@@ -34,15 +35,59 @@ export function createBoardBridge({ store, service, log = () => {} }) {
     grants.delete(token)
   }
 
+  async function toolTaskList(grant, args) {
+    let tasks = await store.listTasks()
+    if (args.status) tasks = tasks.filter((t) => t.status === args.status)
+    const wsId = args.workspace_id || (!args.status && !args.keyword ? grant.workspaceId : null)
+    if (args.workspace_id) tasks = tasks.filter((t) => t.workspaceId === String(args.workspace_id))
+    else if (wsId && args.all !== true) tasks = tasks.filter((t) => t.workspaceId === wsId)
+    if (args.keyword && String(args.keyword).trim()) {
+      const q = String(args.keyword).trim().toLowerCase()
+      tasks = tasks.filter((t) =>
+        String(t.id || '').toLowerCase().includes(q) ||
+        String(t.title || '').toLowerCase().includes(q) ||
+        String(t.brief || '').toLowerCase().includes(q) ||
+        String(t.result || '').toLowerCase().includes(q) ||
+        (t.comments || []).some((c) => String(c.text || '').toLowerCase().includes(q)),
+      )
+    }
+    const limit = Math.max(1, Math.min(80, Number(args.limit) || 30))
+    if (!tasks.length) return { text: '没有匹配的任务。' }
+    return { text: tasks.slice(0, limit).map((t) => formatTaskDetail(t, { compact: true })).join('\n\n') }
+  }
+
+  async function toolTaskSearch(_grant, args) {
+    const q = String(args.query || '').trim().toLowerCase()
+    if (!q) return { text: '缺少 query', isError: true }
+    let tasks = await store.listTasks()
+    if (args.workspace_id) tasks = tasks.filter((t) => t.workspaceId === String(args.workspace_id))
+    const hits = tasks.filter((t) =>
+      String(t.id || '').toLowerCase().includes(q) ||
+      String(t.title || '').toLowerCase().includes(q) ||
+      String(t.brief || '').toLowerCase().includes(q) ||
+      String(t.result || '').toLowerCase().includes(q) ||
+      (t.comments || []).some((c) => String(c.text || '').toLowerCase().includes(q)),
+    )
+    const limit = Math.max(1, Math.min(30, Number(args.limit) || 15))
+    if (!hits.length) return { text: `没有找到包含「${args.query}」的任务。` }
+    return { text: hits.slice(0, limit).map((t) => formatTaskDetail(t, { compact: true })).join('\n\n') }
+  }
+
   async function toolTaskGet(grant, args) {
     const taskId = String(args.task_id || grant.taskId || '')
     if (!taskId) return { text: '缺少 task_id', isError: true }
-    if (grant.taskId && taskId.toUpperCase() !== String(grant.taskId).toUpperCase()) {
-      return { text: `这次运行只属于任务 ${grant.taskId}，不能读取其他任务`, isError: true }
-    }
     const task = await store.getTask(taskId)
     if (!task) return { text: `任务 ${taskId} 不存在`, isError: true }
-    return { text: formatTask(task) }
+    const rounds = await store.listRounds(task.id)
+    let roomMessages = []
+    if (task.sourceRoomId && service.rooms?.()) {
+      const all = await service.rooms().listMessages(task.sourceRoomId, { limit: 60 }).catch(() => [])
+      roomMessages = task.sourceMessageIds?.length
+        ? all.filter((m) => task.sourceMessageIds.includes(m.id))
+        : all.slice(-12)
+    }
+    const maxComments = Math.max(1, Math.min(200, Number(args.comment_limit) || 50))
+    return { text: formatTaskDetail(task, { rounds, roomMessages, maxComments }) }
   }
 
   async function toolTaskComment(grant, args) {
@@ -127,8 +172,69 @@ export function createBoardBridge({ store, service, log = () => {} }) {
         try { return { text: await service.botSkills.tool({ ...bot, botSkills }, name, args) } }
         catch (error) { return { text: error.message, isError: true } }
       }
+      case 'board_task_list':
+        return toolTaskList(grant, args)
+      case 'board_task_search':
+        return toolTaskSearch(grant, args)
       case 'board_task_get':
         return toolTaskGet(grant, args)
+      case 'workspace_memory_list': {
+        if (!service.memory || !grant.workspaceId) return { text: '当前运行没有可用的工作区记忆。' }
+        const entries = await service.memory.listWorkspace(grant.workspaceId)
+        if (!entries.length) return { text: '当前工作区暂无公共记忆。' }
+        return { text: entries.map((e) => `- ${e.id} · ${e.title} — ${e.summary || ''}`).join('\n') }
+      }
+      case 'workspace_memory_read': {
+        if (!service.memory || !grant.workspaceId) return { text: '当前运行没有可用的工作区记忆。', isError: true }
+        const entry = await service.memory.readWorkspace(grant.workspaceId, args.id)
+        if (!entry) return { text: `找不到记忆条目 ${args.id}`, isError: true }
+        return { text: `# ${entry.title} (${entry.id})\n\n${entry.content}` }
+      }
+      case 'workspace_memory_write': {
+        if (!service.memory || !grant.workspaceId) return { text: '当前运行没有可用的工作区记忆。', isError: true }
+        const saved = await service.memory.writeWorkspace(grant.workspaceId, {
+          id: args.id, title: args.title, content: args.content, tags: args.tags,
+          updatedBy: `${grant.label || grant.botId}(${grant.botId})`,
+          source: grant.taskId || grant.roomId || grant.runId,
+        })
+        return { text: `已写入工作区公共记忆 ${saved.id}「${saved.title}」。` }
+      }
+      case 'bot_memory_list': {
+        if (!service.memory || !grant.botId) return { text: '记忆服务不可用。' }
+        const entries = await service.memory.listBot(grant.botId)
+        if (!entries.length) return { text: '你还没有私有记忆。' }
+        return { text: entries.map((e) => `- ${e.id} · ${e.title} — ${e.summary || ''}`).join('\n') }
+      }
+      case 'bot_memory_read': {
+        if (!service.memory || !grant.botId) return { text: '记忆服务不可用。', isError: true }
+        const entry = await service.memory.readBot(grant.botId, args.id)
+        if (!entry) return { text: `找不到私有记忆 ${args.id}`, isError: true }
+        return { text: `# ${entry.title} (${entry.id})\n\n${entry.content}` }
+      }
+      case 'bot_memory_write': {
+        if (!service.memory || !grant.botId) return { text: '记忆服务不可用。', isError: true }
+        const saved = await service.memory.writeBot(grant.botId, {
+          id: args.id, title: args.title, content: args.content, workspaceId: args.workspace_id || null,
+          updatedBy: `${grant.label || grant.botId}(${grant.botId})`,
+          source: grant.taskId || grant.roomId || grant.runId,
+        })
+        return { text: `已写入私有记忆 ${saved.id}「${saved.title}」。` }
+      }
+      case 'board_room_read': {
+        const rooms = service.rooms?.()
+        if (!rooms) return { text: '群聊服务未启用。' }
+        let roomId = args.room_id ? String(args.room_id).trim() : (grant.roomId || '')
+        if (!roomId && grant.taskId) {
+          const t = await store.getTask(grant.taskId)
+          if (t?.sourceRoomId) roomId = t.sourceRoomId
+        }
+        if (!roomId) return { text: '请提供 room_id。', isError: true }
+        const room = await store.getRoom(roomId)
+        if (!room) return { text: `群聊 ${roomId} 不存在`, isError: true }
+        const msgs = await rooms.listMessages(roomId, { limit: Number(args.limit) || 30 })
+        if (!msgs.length) return { text: `群聊「${room.title}」暂无消息。` }
+        return { text: `【群聊 · ${room.title} (${room.id})】\n` + msgs.map((m) => `#${m.seq} [${m.sender?.name || '成员'}] ${m.text}`).join('\n') }
+      }
       case 'board_task_comment':
         return toolTaskComment(grant, args)
       case 'board_task_complete':

@@ -13,6 +13,11 @@ Bots + 共享任务看板，作为 DSH 插件安装在侧栏。人可以直接�
 
 ## 现在能做什么
 
+- **多人 + 多 AI 协同（v58）**：
+  - **群聊 Rooms**：侧栏新增「群聊」入口，支持多成员与多个原生/ACP Bot 在同一房间讨论；未 `@` 不打扰 AI，`@Bot` 支持顺序接力或并行回复及 `maxHops` 熔断；支持一键转任务、任务状态卡片回流、消息沉淀到工作区记忆，以及点击「查看执行会话」透明下钻。
+  - **三层记忆 + 完整任务历史**：新增工作区公共记忆（`memory/workspaces/`）与 Bot 私有记忆（`memory/bots/`），并向原生与 ACP Bot 对称开放 `task_list / task_search / task_get`（完整评论/轮次/群聊摘录）及记忆读写工具。
+  - **纯 Git Worktree 任务隔离**：Git 工作区任务可勾选独立 Worktree 执行，自动分配 `dsh-task/<taskId>` 分支与独立目录，协作台提供状态/Diff 预览、一键合并清理与冲突安全回滚。
+  - **实时 SSE 与轻量成员身份**：`GET /dsh-bots/api/events` 实时同步看板与群聊，任务区分发起人/验收人/关注者并支持「与我相关」筛选。详见 [协作台、群聊与多 AI 协同](docs/workbench.md)。
 - **工作区 Bot 对话（v54）**。在「新会话」页选好工作区后点「选择 Bot」，或右键工作区选「新建 Bot 对话」。同一个原生 Bot 可以有多段独立对话，固定私聊照常保留。[操作说明和 API](docs/workbench.md#在工作区指定-bot)
 - 侧栏「**协作台**」按工作区、主责和关键词筛选同一批任务。「等我处理」收拢受阻和待验收的任务。可切回看板，或从工作区右键打开本区任务。
 - 侧栏「**Bots**」按人看职责和在办任务。原生 Bot 首次私聊和重置私聊使用 DSH 默认工作区，已有绑定继续复用。外部 ACP Bot 也在 DSH 的会话页中对话。
@@ -46,7 +51,7 @@ Bots + 共享任务看板，作为 DSH 插件安装在侧栏。人可以直接�
 
 ## 外部 Agent 与模型
 
-在同一个 DSH Web profile 中先启用 `@dsh-platform/agent-acp`，再启用本插件。已在 DSH 0.3.0-rc.2、Node 24 上验证。查看已登录的 `/dsh-bots/api/state`，应有 `build = v57-bot-mention` 和 `acp.ready = true`。缺少驱动时仍可使用普通 DSH Bot。
+在同一个 DSH Web profile 中先启用 `@dsh-platform/agent-acp`，再启用本插件。已在 DSH 0.3.0-rc.2、Node 24 上验证。查看已登录的 `/dsh-bots/api/state`，应有 `build = v58-rooms-memory-worktree` 和 `acp.ready = true`。缺少驱动时仍可使用普通 DSH Bot。
 
 1. 在本机安装并登录要使用的 CLI。进入「Bots → 编辑 → 本机外部 agent」，重新扫描并选择 Codex、Claude Code 等引擎。Codex 和 Claude Code 默认经 npx 运行 ACP 适配器，首次启动可能要下载依赖。也能指定可信的 stdio 程序和参数。
 2. 选私聊工作区。模型 ID、推理强度 ID 可留空，使用引擎默认设置。进入私聊点输入框的「ACP 模型」查看该引擎的实际选项。切换只作用于这条会话。要让新任务采用相同设置，把 ID 填回 Bot 配置。不要在参数里存密钥。
@@ -66,7 +71,7 @@ plugin_manager install_bundle target=D:\codes\dsh_bots
 
 ## 数据
 
-`$DSH_HOME/storages/dsh-bots/db.json`（原子写）。删除它等于清空 bot、任务、绑定与通知。
+`$DSH_HOME/storages/dsh-bots/` 下保存 `db.json`（原子写）、`rooms/<roomId>.jsonl`（群聊时间线）、`memory/{workspaces,bots}/`（Markdown 记忆与索引）、`skills/`（Bot 专属技能）与 `worktrees/`（按需创建的 Git Worktree）。
 
 ## 已验证（真实宿主 + 独立 CLI 实例，2026-11-21）
 

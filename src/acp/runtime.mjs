@@ -61,8 +61,13 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     ]
   }
 
-  async function personaText(bot) {
-    const parts = [bot.systemPrompt?.trim(), await service.botSkills?.prompt(bot)]
+  async function personaText(bot, workspaceId = null) {
+    const [skills, wsMem, botMem] = await Promise.all([
+      service.botSkills?.prompt(bot),
+      service.memory ? service.memory.workspacePrompt(workspaceId) : Promise.resolve(''),
+      service.memory ? service.memory.botPrompt(bot.id, workspaceId) : Promise.resolve(''),
+    ])
+    const parts = [bot.systemPrompt?.trim(), skills, wsMem, botMem]
     return parts.filter(Boolean).join('\n\n')
   }
 
@@ -145,20 +150,21 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
         if (!bot || bot.archived || engineKey(bot) !== record.engineKey) {
           throw new Error('Bot 已变更或停用，请新开会话。')
         }
-        const scope = await workspaceScope(await service.listWorkspaces(), workspaceId, record.additionalWorkspaceIds)
+        const task = taskId && await store.getTask(taskId)
+        const baseScope = await workspaceScope(await service.listWorkspaces(), workspaceId, record.additionalWorkspaceIds)
+        const scope = task?.worktree?.enabled && task.worktree.path ? { ...baseScope, cwd: task.worktree.path } : baseScope
         if (cwd !== scope.cwd || JSON.stringify(scope.additionalDirectories) !== JSON.stringify(record.additionalDirectories)) {
           throw new Error('工作区路径已变更，请新开会话。')
         }
         const launch = await resolveLaunch(bot)
         if (!launch) throw new Error(agentLabel(bot.runtime) + ' 不可用，请检查安装和登录状态。')
         if (launch.shell) throw new Error('无法直接执行批处理文件，请指定可执行程序或 Node 脚本。')
-        const persona = await personaText(bot)
+        const persona = await personaText(bot, workspaceId)
         const delivery = { listed: false, agentId: bot.runtime.agentId, at: Date.now() }
-        const task = taskId && await store.getTask(taskId)
         const roundId = task?.sessionId === id ? task.activeRoundId : null
         await bridge.start()
         const token = bridge.issue({
-          runId: id, botId, taskId, roundId, label: bot.name, botSkills: bot.botSkills,
+          runId: id, botId, taskId, roomId: record.roomId || null, workspaceId, roundId, label: bot.name, botSkills: bot.botSkills,
           onToolsListed: () => { delivery.listed = true },
         })
         return {
@@ -170,6 +176,11 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
         }
       },
       async onTurn({ reason, output }) {
+        if (record.kind === 'room' && service.rooms?.()) {
+          const done = reason.kind === 'completed'
+          service.rooms().notifyAcpTurn(id, done ? { output } : { error: reason.error?.message || reason.kind })
+          return
+        }
         if (!taskId) return
         const task = await store.getTask(taskId)
         if (!task?.activeRoundId || task.sessionId !== id) return
@@ -188,7 +199,7 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     const { model, effort, approval } = bot.runtime
     const record = {
       ...scope, sessionId: 'acp-' + randomUUID(), acp: true, botId: bot.id, kind,
-      taskId: task?.id || null, additionalWorkspaceIds: task?.additionalWorkspaceIds || [],
+      taskId: task?.id || null, roomId: task?.roomId || null, additionalWorkspaceIds: task?.additionalWorkspaceIds || [],
       engineKey: engineKey(bot), label: agentLabel(bot.runtime), title: task?.title || bot.name,
       defaults: { model, effort, deny: approval === 'never', autoApprove: approval === 'auto' },
     }

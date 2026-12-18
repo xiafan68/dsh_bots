@@ -1,4 +1,6 @@
 import { createBotSkills } from './bot-skills.mjs'
+import { createMemoryStore } from './memory.mjs'
+import { createRoomService } from './rooms.mjs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { BotsStore } from './store.mjs'
@@ -51,8 +53,20 @@ export function apply(ctx, config = {}) {
   void store.load().catch((error) => log('store load failed', error))
 
   const botSkills = createBotSkills(join(storageDir, 'skills'))
-  const service = createService({ ctx, store, log, botSkills })
-  const api = createApi({ ctx, store, service, log })
+  const memory = createMemoryStore({ dir: join(storageDir, 'memory'), log })
+  const service = createService({ ctx, store, log, botSkills, memory, storageDir })
+  let emitEvent = () => {}
+  const rooms = createRoomService({
+    store,
+    service,
+    memory,
+    storageDir,
+    emit: (event, data) => emitEvent(event, data),
+    log,
+  })
+  service.setRoomService(rooms)
+  const api = createApi({ ctx, store, service, memory, rooms, log })
+  emitEvent = api.emit
 
   // External coding agents (Claude Code, Codex, Gemini CLI, Antigravity, …) run
   // as ACP child processes; the runtime also hosts the loopback board bridge
@@ -73,6 +87,7 @@ export function apply(ctx, config = {}) {
 
   ctx.effect(() => () => {
     disposeTools()
+    api.dispose?.()
     service.dispose()
     void acp.dispose().catch((error) => log('dsh-bots: acp dispose failed', error))
   }, 'dsh-bots: cleanup')
@@ -128,5 +143,5 @@ export function apply(ctx, config = {}) {
   }
   expose()
 
-  return { name: SERVICE_NAME, store, service, api }
+  return { name: SERVICE_NAME, store, service, api, memory, rooms }
 }
