@@ -322,6 +322,9 @@ export function createRealtimeRuntime({
 
   async function mountFastSession({ sessionId, bot, kind, workspaceId, cwd, title, restore = false }) {
     if (liveSessions.has(sessionId)) {
+      // A runtime hot-reload may still hold sessions mounted before workspace
+      // registration existed. Membership is idempotent, so repair it here too.
+      await service.attachSessionToWorkspace(sessionId, workspaceId)
       return liveSessions.get(sessionId)
     }
 
@@ -337,6 +340,9 @@ export function createRealtimeRuntime({
     let agent = null
     let detachAgent = () => {}
     try {
+      // SessionStore makes the session catalog-visible, while the workspace
+      // sidebar and native openSession() require explicit membership.
+      await service.attachSessionToWorkspace(sessionId, workspaceId)
       agent = createRealtimeFastAgent({
         ctx,
         sessionId,

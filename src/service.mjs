@@ -110,6 +110,29 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     }
   }
 
+  // Native workspaces own an explicit sessionIds list. Mounting a SessionStore
+  // session makes it visible to sessionController, but does not put it in a
+  // workspace: without this call the Web client opens the workspace chooser
+  // instead of the realtime bot's conversation. attachSession validates the
+  // persisted header's cwd against the workspace and publishes the change.
+  // It is idempotent and also backfills realtime sessions created before this
+  // registration step existed.
+  async function attachSessionToWorkspace(sessionId, workspaceId) {
+    const registry = ctx.get('workspaceRegistry', false)
+    if (!registry) throw new Error('DSH 工作区服务不可用，无法把实时会话挂到工作区。')
+    let workspace = typeof registry.get === 'function' ? registry.get(workspaceId) : null
+    if (!workspace && typeof registry.list === 'function') {
+      const rows = await registry.list()
+      workspace = (rows || []).find(w => String(w.workspaceId || w.id) === String(workspaceId)) || null
+    }
+    if (!workspace || typeof workspace.attachSession !== 'function') {
+      throw new Error(`找不到工作区 ${workspaceId}，无法挂载实时会话 ${sessionId}。`)
+    }
+    await workspace.attachSession(sessionId)
+    trace(`workspace ${workspaceId} <- session ${sessionId}`)
+    return true
+  }
+
   // A workspace reference may be a path (bot.workspaceId) or an id (task
   // workspace, client). Storage keeps ids only, so normalize before binding.
   async function normalizeWorkspace(value) {
@@ -2055,6 +2078,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     roleOfSession,
     agentCwdOf,
     workspaceIdForCwd,
+    attachSessionToWorkspace,
     botForSession,
     createWorkspaceChat,
     setWorkspaceBot,

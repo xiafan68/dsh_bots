@@ -54,6 +54,7 @@ function createMockDshHost({ workspaceDir }) {
   const modelSelections = [] // { sessionId, provider, model, reasoningEffort }
   const canceledSessions = []
   const killedJobs = []
+  const workspaceMembers = new Set()
   let slowSeq = 0
 
   function emit(eventName, ...args) {
@@ -158,12 +159,26 @@ function createMockDshHost({ workspaceDir }) {
     { id: 'job-1', sessionId: 'slow-sess-1', status: 'running' },
   ]
 
+  const workspaceEntity = {
+    workspaceId: 'ws-main',
+    title: '主工程',
+    path: workspaceDir,
+    get sessionIds() { return [...workspaceMembers] },
+    async attachSession(sessionId) {
+      const record = storedSessions.get(sessionId)
+      if (!record) throw new Error(`cannot attach session '${sessionId}': its stored header is unavailable`)
+      if (record.header?.cwd !== workspaceDir) {
+        throw new Error(`cannot attach session '${sessionId}' to workspace '${workspaceDir}': its cwd does not match`)
+      }
+      workspaceMembers.add(sessionId)
+    },
+  }
+
   const services = {
     workspaceRegistry: {
       state: { defaultWorkspaceId: 'ws-main' },
-      list: async () => [
-        { workspaceId: 'ws-main', title: '主工程', path: workspaceDir },
-      ],
+      list: async () => [workspaceEntity],
+      get: (id) => id === 'ws-main' ? workspaceEntity : undefined,
     },
     sessionData: {
       async create(id, meta = {}) {
@@ -313,6 +328,7 @@ function createMockDshHost({ workspaceDir }) {
     liveSessions,
     liveAgents,
     storedSessions,
+    workspaceMembers,
     registeredTools,
     slowPrompts,
     modelSelections,
@@ -423,7 +439,22 @@ test('Realtime Bot: 双模型配置、共享基础 Soul、快慢默认/高级定
     assert.ok(hostSession, 'openBotChat must register the rt-* session in the host SessionStore')
     assert.equal(fastAgent.session, hostSession, 'fast agent must write into the real host session')
     assert.ok(host.storedSessions.has(priv.sessionId), 'rt-* session must have a durable host header/log')
+    assert.ok(
+      host.workspaceMembers.has(priv.sessionId),
+      '私聊必须挂进真实工作区，否则原生界面只会停在选择工作区/新建会话',
+    )
+    assert.deepEqual(
+      host.ctx.get('workspaceRegistry').get('ws-main').sessionIds,
+      [priv.sessionId],
+      'rt-* session must appear in exactly one workspace membership',
+    )
     assert.deepEqual(fastAgent.model.current(), { provider: 'deepseek', model: 'deepseek-chat' })
+
+    // Workspace-initiated realtime chats use the same mount path and must also
+    // be accounted for by their workspace.
+    const workspaceChat = await service.createWorkspaceChat(bot.id, 'ws-main')
+    assert.ok(host.workspaceMembers.has(workspaceChat.sessionId))
+    assert.ok(host.ctx.get('workspaceRegistry').get('ws-main').sessionIds.includes(workspaceChat.sessionId))
 
     // 5. Dispatching a Slow Task to the SAME Realtime Bot runs on a separate native Slow DSH session
     //    with `slowModel` (`deepseek-reasoner` + `high`) and `composeSlowSystemPrompt`!
@@ -1176,6 +1207,9 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
     await realtime1.dispose()
     realtime1 = null
     assert.equal(host.liveAgents.get(sessionId), undefined)
+    // Simulate a persistent rt-* conversation created by the previous release:
+    // its log survives, but it was never attached to a workspace.
+    host.workspaceMembers.delete(sessionId)
 
     realtime2 = createRealtimeRuntime({
       ctx: host.ctx,
@@ -1188,6 +1222,10 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
     service.setRealtimeRuntime(realtime2)
     await realtime2.restore()
     assert.ok(realtime2.hasSession(sessionId), 'restore() must remount persisted rt-* session')
+    assert.ok(
+      host.workspaceMembers.has(sessionId),
+      'restore() must also backfill workspace membership for old realtime conversations',
+    )
     assert.ok(host.liveAgents.get(sessionId))
     const restoredHostSession = host.liveSessions.get(sessionId)
     assert.ok(restoredHostSession, 'restored rt-* session must be catalog-visible again')
