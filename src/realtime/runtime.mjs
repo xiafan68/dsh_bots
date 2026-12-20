@@ -1,3 +1,8 @@
+import { userCommands } from './supervisor.mjs'
+import { botDirectory } from './assignments.mjs'
+import { recentActivity } from './progress.mjs'
+import { mountHostTools } from './host-tools.mjs'
+import { createThinkingAdapter } from './subagent-adapter.mjs'
 import { randomUUID } from 'node:crypto'
 import { workspaceScope } from '../workspaces.mjs'
 import { CHANNELS, EVENT_TYPES, checkEventFence, createEventEnvelope } from './envelope.mjs'
@@ -5,10 +10,8 @@ import { createRealtimeEventBus } from './event-bus.mjs'
 import { createContextManager } from './context-manager.mjs'
 import { createInteractionPolicy } from './interaction-policy.mjs'
 import { createRealtimeFastAgent } from './fast-agent.mjs'
-import { executeFastTool } from './fast-tools.mjs'
+import { createFastScheduler } from './fast-budget.mjs'
 import { createSlowEventBridge } from './slow-bridge.mjs'
-
-const MAX_FAST_HOPS = 6
 
 /**
  * Top-level Realtime Agent Runtime Coordinator for `dsh-bots`:
@@ -36,7 +39,8 @@ export function createRealtimeRuntime({
 }) {
   const eventBus = createRealtimeEventBus({ storageDir, log })
   const contextManager = createContextManager({ store, storageDir })
-  const policy = createInteractionPolicy({ ctx, store, contextManager, memory, log, llmStream })
+  const thinking = createThinkingAdapter({ ctx, log })
+  const policy = createInteractionPolicy({ listConversationProgress, thinking, ctx, store, contextManager, memory, log, llmStream })
   const slowBridge = createSlowEventBridge({ ctx, store, eventBus, contextManager, log })
 
   const liveSessions = new Map() // sessionId -> { agent, session, data, detachSession, detachAgent, botId, workspaceId }
@@ -50,6 +54,7 @@ export function createRealtimeRuntime({
       map = new Map()
       progressByConv.set(frame.conversationId, map)
     }
+    frame = { ...frame, recent: recentActivity(map.get(frame.taskId), frame) }
     map.set(frame.taskId, frame)
     emit('realtime.task_progress', frame)
   }
@@ -70,7 +75,7 @@ export function createRealtimeRuntime({
   async function resolveSlowAssignee(bot, explicitAssigneeBotId = null) {
     if (explicitAssigneeBotId) {
       const target = await store.getBot(explicitAssigneeBotId)
-      if (target && !target.archived) return target.id
+      return target && !target.archived ? target.id : null
     }
     const slowTarget = bot?.runtime?.kind === 'realtime' ? (bot.runtime.slowTarget || 'self') : 'self'
     if (slowTarget === 'orchestrator') {
@@ -84,9 +89,49 @@ export function createRealtimeRuntime({
     return bot.id
   }
 
+  async function taskWorkspace(workspaceId, bot) {
+    let normWs = workspaceId || bot?.workspaceId || null
+    if (normWs && typeof service.normalizeWorkspace === 'function') {
+      normWs = (await service.normalizeWorkspace(normWs)) || normWs
+    }
+    if (!normWs && typeof service.listWorkspaces === 'function') {
+      const allWs = await service.listWorkspaces()
+      normWs = (allWs.find((w) => w.default) || allWs[0])?.id || null
+    }
+    return normWs
+  }
+
   const coordinator = {
+    async submitPlan({bot, conversationId, workspaceId, plan, current}) {
+      const tasks = await store.createTaskPlan({plan, bot, conversationId, current,
+        workspaceId:await taskWorkspace(workspaceId,bot)})
+      for (const task of tasks) contextManager.trackConversationTask(conversationId,task.id)
+      const roots = tasks.filter(t=>!t.afterTask)
+      const messages = new Map()
+      for (let i=0; i<roots.length; i+=4) {
+        await Promise.all(roots.slice(i,i+4).map(async task=>{
+          const res = current() ? await service.dispatchTask(task.id,{byBotId:bot.id,expectedUpdatedAt:task.updatedAt})
+            .catch(e=>({error:e.message})) : {error:'对话已更新'}
+          if (res.ok) return
+          const reason = res.error || '启动失败'
+          messages.set(task.id,reason)
+          const live = await store.getTask(task.id)
+          if (live?.status==='todo' && !live.activeRoundId)
+            await store.updateTask(task.id,{status:'blocked',result:reason,expectedUpdatedAt:live.updatedAt})
+              .catch(e=>log('dsh-bots: changed during plan dispatch',e))
+        }))
+      }
+      const fresh = await Promise.all(tasks.map(t=>store.getTask(t.id)))
+      return {taskIds:tasks.map(t=>t.id),output:fresh.map(t=>{
+        const state = t.afterTask ? '等待 '+t.afterTask.id+' 交回' :
+          t.status==='blocked' ? '未启动，'+(messages.get(t.id) || t.result || '请查看任务详情') :
+          t.status==='canceled' ? '已取消' : t.activeRoundId ? '已启动' : '已登记'
+        return t.id+'「'+t.title+'」'+state
+      }).join('  \n')}
+    },
+
     async submitSlowTask({
-      conversationId,
+      conversationId, batchId = null, goal = null, afterTask = null, current,
       roomId = null,
       bot,
       workspaceId,
@@ -97,20 +142,16 @@ export function createRealtimeRuntime({
       priority = 'normal',
     }) {
       const assigneeId = await resolveSlowAssignee(bot, assigneeBotId)
-      let normWs = workspaceId || bot?.workspaceId || null
-      if (normWs && typeof service.normalizeWorkspace === 'function') {
-        normWs = (await service.normalizeWorkspace(normWs)) || normWs
-      }
-      if (!normWs && typeof service.listWorkspaces === 'function') {
-        const allWs = await service.listWorkspaces()
-        normWs = (allWs.find((w) => w.default) || allWs[0])?.id || null
-      }
+      if (!assigneeId) return { ok: false, error: '指定的 Bot 不存在或已停用' }
+      if (afterTask && (await store.getBot(assigneeId))?.runtime?.kind==='acp')
+        return {ok:false,error:'后续任务暂时需要 DSH 执行方。'}
+      const normWs = await taskWorkspace(workspaceId,bot)
       const task = await store.createTask({
         title: String(title || '').trim() || '后台执行任务',
         brief: String(brief || '').trim(),
         assignee: { kind: 'bot', id: assigneeId },
         workspaceId: normWs,
-        conversationId,
+        conversationId, batchId, goal, afterTask,
         sourceSessionId: roomId ? null : conversationId,
         sourceRoomId: roomId || null,
         createdBy: { kind: 'bot', id: bot.id, name: bot.name },
@@ -118,12 +159,15 @@ export function createRealtimeRuntime({
         status: 'todo',
         priority,
         worktree: useWorktree ? { enabled: true } : null,
-      })
+      },{current})
+      if (!task) return {ok:false,error:'用户要求已变化，未创建任务。'}
       contextManager.trackConversationTask(conversationId, task.id)
+      if (task.afterTask) return {ok:true,task,assigneeId}
 
       // Kick off dispatch asynchronously (dispatchTask returns as soon as the prompt is queued
       // into the Slow session; we still catch startup errors and emit task.failed if needed)
       const dispatchRes = await service.dispatchTask(task.id, { byBotId: bot.id })
+        .catch(error => ({ ok: false, error: error.message }))
       if (!dispatchRes?.ok) {
         return { ok: false, error: dispatchRes?.error || '派发失败', task }
       }
@@ -131,30 +175,33 @@ export function createRealtimeRuntime({
         ok: true,
         task,
         assigneeId,
+        cardPosted: dispatchRes.cardPosted,
         roundId: dispatchRes.roundId || null,
         sessionId: dispatchRes.sessionId || null,
       }
     },
 
-    async steerSlowTask({ conversationId, bot, taskId, note }) {
+    async steerSlowTask({ conversationId, bot, taskId, note, expectedUpdatedAt }) {
       const task = await store.getTask(taskId)
-      if (!task) return { ok: false, error: `任务 ${taskId} 不存在` }
+      if (!task || (bot && (task.conversationId || task.sourceSessionId) !== conversationId)) return { ok: false, error: `任务 ${taskId} 不存在` }
       if (['done', 'canceled'].includes(task.status)) {
         return { ok: false, error: `任务 ${task.id} 已结束（${task.status}）` }
       }
       const added = await store.addTaskSupplement(task.id, {
+        expectedUpdatedAt,
         text: note,
         actor: bot ? { kind: 'bot', id: bot.id, name: bot.name } : null,
       })
       const updatedTask = added?.task || task
       const res = await service.steerTask(updatedTask.id, note, { wasWaiting: added?.wasWaiting })
+      if (!res.ok) return { ok:false, error:res.error || '已保存补充，但执行方未能恢复，请查看任务详情。' }
       recordAndEmitProgress({
         conversationId,
         botId: bot?.id || null,
         taskId: updatedTask.id,
         taskTitle: updatedTask.title,
         taskRevision: updatedTask.taskRevision || 1,
-        executionId: updatedTask.activeRoundId || null,
+        executionId: res.roundId || updatedTask.activeRoundId || null,
         eventType: 'task.steered',
         status: updatedTask.status,
         stage: 'steered',
@@ -170,13 +217,15 @@ export function createRealtimeRuntime({
       }
     },
 
-    async reviseSlowTask({ conversationId, bot, taskId, title, brief, clearSupplements = false }) {
+    async reviseSlowTask({ conversationId, bot, taskId, title, brief, clearSupplements = false, expectedUpdatedAt }) {
       const existing = await store.getTask(taskId)
-      if (!existing) return { ok: false, error: `任务 ${taskId} 不存在` }
+      if (!existing || (existing.conversationId || existing.sourceSessionId) !== conversationId) return { ok: false, error: `任务 ${taskId} 不存在` }
       if (existing.status === 'canceled') return { ok: false, error: `任务 ${existing.id} 已取消` }
 
+      if (existing.afterTask) return {ok:false,error:'这项任务正在等待前一项交回，请补充要求或取消后重新安排。'}
       // 1. Bump taskRevision IMMEDIATELY (0ms logical fence against late events from old round!)
       const revised = await store.reviseTask(existing.id, {
+        expectedUpdatedAt,
         title,
         brief,
         note: brief,
@@ -205,12 +254,12 @@ export function createRealtimeRuntime({
       }
     },
 
-    async cancelSlowTask({ conversationId, bot, taskId, reason = '用户取消' }) {
+    async cancelSlowTask({ conversationId, bot, taskId, reason = '用户取消', expectedUpdatedAt }) {
       const existing = await store.getTask(taskId)
-      if (!existing) return { ok: false, error: `任务 ${taskId} 不存在` }
+      if (!existing || (existing.conversationId || existing.sourceSessionId) !== conversationId) return { ok: false, error: `任务 ${taskId} 不存在` }
 
       // Layer 1: Logical cancel fence IMMEDIATELY
-      await store.updateTask(existing.id, { status: 'canceled', waitingUser: null })
+      await store.updateTask(existing.id, { status: 'canceled', waitingUser: null, expectedUpdatedAt })
 
       // Layer 2 & 3: Stop active round + abort DSH session + kill background jobs
       if (existing.activeRoundId) {
@@ -247,9 +296,9 @@ export function createRealtimeRuntime({
       store.listBots(),
       typeof service.listWorkspaces === 'function' ? service.listWorkspaces() : Promise.resolve([]),
     ])
-    const others = allBots.filter((b) => !b.archived && b.id !== bot.id)
+    const others = botDirectory(allBots).filter(b => b.id !== bot.id)
     const peerBotsText = others.length
-      ? others.map((b) => `- ${b.id}「${b.name}」${b.isOrchestrator ? ' [主控]' : ''}${b.runtime?.kind ? ` [${b.runtime.kind}]` : ''}`).join('\n')
+      ? JSON.stringify(others)
       : '（暂无其他协同 Bot）'
     const workspacesText = workspaces.length
       ? workspaces.map((w) => `- ${w.id} · ${w.title || w.path}${w.default ? ' [默认]' : ''}`).join('\n')
@@ -259,63 +308,53 @@ export function createRealtimeRuntime({
 
   // ---------------------------------------------------------------- Native DSH Session Registration
 
-  /**
-   * Create/restore a real host session through the same services the native
-   * agent loop uses.  `SessionStore.prepare` takes a `SessionData`, so the
-   * persistence handle and the header must come from `ctx.sessionData`; the
-   * old `persistence.open(id, 'write')` + `sessions.prepare(id, opts)` path
-   * produced a private fake session that the host catalog could never find.
-   * Failures deliberately propagate: a bot without a host session must not
-   * report a successful mount.
-   */
+  // DSH 0.2 uses an id-based SessionStore and a separate persistence handle.
+  // Newer hosts own the header and event log through SessionData instead.
   async function acquireHostSession(sessionId, cwd, restore = false) {
-    const sessionsSvc = ctx?.get?.('sessions', false)
-    const sessionDataSvc = ctx?.get?.('sessionData', false)
-    if (!sessionsSvc || typeof sessionsSvc.prepare !== 'function' || typeof sessionsSvc.enter !== 'function') {
-      throw new Error(`realtime: DSH sessions service is unavailable; cannot mount session "${sessionId}"`)
+    const sessions = ctx.get('sessions', false)
+    const dataService = ctx.get('sessionData', false)
+    const storage = dataService || ctx.get('sessionPersistence', false)
+    if (!sessions?.prepare || !sessions.enter || !storage?.open || !storage.create) {
+      throw new Error('realtime: host session store or persistence service unavailable')
     }
-    if (!sessionDataSvc || typeof sessionDataSvc.create !== 'function' || typeof sessionDataSvc.open !== 'function') {
-      throw new Error(`realtime: DSH sessionData service is unavailable; cannot create a persisted session "${sessionId}"`)
-    }
-
     const meta = cwd ? { cwd } : {}
-    let data
-    let mode
-    if (restore) {
-      try {
-        data = await sessionDataSvc.open(sessionId, { mode: 'write' })
-        mode = 'restore'
-      } catch (err) {
-        // Bindings created before this fix point at rt-* ids that were never
-        // written to DSH storage. Recreate only "not found"; surface every
-        // other error (corruption, lock, unavailable storage) instead of
-        // silently replacing the user's history.
-        if (err?.name !== 'SessionPersistenceNotFoundError') throw err
-        warn(`realtime session "${sessionId}" has no stored log; creating it under its bound id`, err)
-        data = await sessionDataSvc.create(sessionId, meta)
-        mode = 'create'
-      }
-    } else {
-      data = await sessionDataSvc.create(sessionId, meta)
-      mode = 'create'
-    }
-
+    let session, data
     let detachSession = () => {}
     let entered = false
     try {
-      const session = sessionsSvc.prepare(data, { mode })
-      // Session construction may append the seed/restore marker. Drain those
-      // unstored events into the persistence handle before announcing it.
-      if (typeof data.flush === 'function') await data.flush()
-      detachSession = sessionsSvc.enter(session) || (() => {})
+      if (restore) {
+        try {
+          data = await storage.open(sessionId, dataService ? { mode: 'write' } : 'write')
+        } catch (error) {
+          if (error?.name !== 'SessionPersistenceNotFoundError') throw error
+          warn('realtime: recreating missing session log', sessionId)
+        }
+      }
+      if (dataService) {
+        const mode = data ? 'restore' : 'create'
+        data ??= await storage.create(sessionId, meta)
+        session = sessions.prepare(data, { mode })
+      } else {
+        const read = data ? await data.read(0) : null
+        session = sessions.prepare(sessionId, read ? {
+          seed: read.events, eventState: read.eventState, meta: structuredClone(data.header),
+          inheritedEventCount: data.inheritedEventCount,
+        } : { meta })
+        data ??= await storage.create(session.header, { inheritedEventCount: session.inheritedEventCount })
+        // After enter(), DSH routes session/event into the writer itself.
+        const suffix = session.snapshotEvents(read?.events.length ?? 0)
+        if (suffix.length) await data.append(suffix)
+      }
+      await data.flush?.()
+      detachSession = sessions.enter(session) || (() => {})
       entered = true
-      if (typeof sessionsSvc.announce === 'function') await sessionsSvc.announce(session)
+      await sessions.announce?.(session)
       return { session, data, detachSession }
     } catch (err) {
       if (entered) {
         try { detachSession() } catch { /* ignore */ }
       }
-      try { await data.close?.() } catch { /* ignore */ }
+      try { await data?.close?.() } catch { /* ignore */ }
       throw err
     }
   }
@@ -353,14 +392,16 @@ export function createRealtimeRuntime({
         eventBus,
         contextManager,
         policy,
-        toolEnv: { store, service, memory, coordinator },
+        toolEnv: { store, service, memory, coordinator, thinking, onWorkChange: (rows, activity) => emit('realtime.work', { sessionId, rows, activity }) },
         onProgressFrame: recordAndEmitProgress,
         getBot: () => store.getBot(bot.id),
         getPeerContext: buildPeerContext,
         log,
       })
 
-      if (initialModel && !restore) {
+      const hostTools = await mountHostTools(ctx, agent, service, warn)
+      if (hostTools) agent.hostTools = hostTools
+      if (initialModel) {
         agent.model.select(initialModel)
       }
 
@@ -389,6 +430,7 @@ export function createRealtimeRuntime({
         title: title || bot.name,
       })
 
+      if (hostTools) await service.attach?.(agent, true)
       // Set friendly title via host title service if available
       const cleanTitle = String(title || bot.name || '').trim().slice(0, 80)
       if (cleanTitle) {
@@ -409,7 +451,7 @@ export function createRealtimeRuntime({
         try { await agent.dispose() } catch { /* ignore */ }
       }
       try { detachAgent() } catch { /* ignore */ }
-      try { await data.close?.() } catch { /* ignore */ }
+      try { await data?.close?.() } catch { /* ignore */ }
       try { detachSession() } catch { /* ignore */ }
       throw err
     }
@@ -419,6 +461,7 @@ export function createRealtimeRuntime({
     const entry = liveSessions.get(sessionId)
     if (!entry) return
     liveSessions.delete(sessionId)
+    progressByConv.delete(sessionId)
     await entry.agent.dispose().catch(() => {})
     try { await entry.data?.close?.() } catch { /* ignore */ }
     try { entry.detachAgent() } catch { /* ignore */ }
@@ -530,34 +573,12 @@ export function createRealtimeRuntime({
     let epoch = 0
     const recentToolFacts = []
 
-    async function runRoomFastTools({ bot, toolCalls, originEpoch, hop = 1, triggerUserText = '', beat1Reply = '', priorStepRecords = [] }) {
-      if (!toolCalls?.length) return
-      const stepRecords = [...priorStepRecords]
-      for (const tc of toolCalls) {
-        const output = await executeFastTool(tc.name, tc.args, {
-          conversationId: convId,
-          roomId,
-          bot,
-          workspaceId,
-          contextManager,
-          store,
-          service,
-          memory,
-          coordinator,
-        })
-        const rec = { id: tc.id, name: tc.name, args: tc.args, output, at: Date.now() }
-        stepRecords.push(rec)
-        recentToolFacts.push(rec)
-        if (recentToolFacts.length > 16) recentToolFacts.shift()
-      }
-      if (hop >= MAX_FAST_HOPS) return
-      eventBus.publish(createEventEnvelope({
-        eventType: EVENT_TYPES.FAST_CONTINUATION,
-        channel: CHANNELS.EXECUTION,
-        conversationId: convId,
-        payload: { epoch: originEpoch, hop, triggerUserText, beat1Reply, stepRecords },
-      }))
-    }
+    const runRoomFastTools = createFastScheduler({
+      eventBus, policy, recentToolFacts,
+      current: origin => origin === epoch && roomActors.has(convId),
+      env: { conversationId: convId, roomId, workspaceId, contextManager, store, service, memory, coordinator,
+        onWorkChange: rows => emit('realtime.work', { sessionId:convId, roomId, botId, rows }) },
+    })
 
     const unsubscribe = eventBus.subscribe(convId, async (envelope) => {
       const bot = await store.getBot(botId)
@@ -566,10 +587,13 @@ export function createRealtimeRuntime({
 
       // 1. Background Fast Continuation Tick in Room -> speaks proactively if non-silent!
       if (envelope.event_type === EVENT_TYPES.FAST_CONTINUATION) {
-        const { epoch: tickEpoch, hop = 1, triggerUserText = '', beat1Reply = '', stepRecords = [] } = envelope.payload || {}
-        if (typeof tickEpoch === 'number' && tickEpoch < epoch) return
-        const peerCtx = await buildPeerContext(bot)
-        const res = await policy.runContinuationBeat({
+        const { epoch: tickEpoch, startedAt, finalResult, hop = 1, triggerUserText = '', beat1Reply = '', stepRecords = [] } = envelope.payload || {}
+        const ref = envelope.payload?.analysis
+        const receipt = envelope.payload?.taskReceipt && finalResult && !finalResult.toolCalls?.length
+        if (!ref && !receipt && typeof tickEpoch === 'number' && tickEpoch < epoch) return
+        const peerCtx = finalResult ? null : await buildPeerContext(bot)
+        const res = finalResult || await policy.runContinuationBeat({
+          supervisor:runRoomFastTools.supervisor,startedAt, round: hop + 1,
           conversationId: convId,
           bot,
           workspaceId,
@@ -579,19 +603,22 @@ export function createRealtimeRuntime({
           triggerUserText,
           beat1Reply,
         })
+        if (ref ? !runRoomFastTools.work.accept(ref, res) : !receipt && tickEpoch !== epoch) return
         if (res.shouldSpeak && res.reply) {
-          contextManager.recordTurnMessage(convId, 'assistant', res.reply)
+          contextManager.recordTurnMessage(convId, 'assistant', res.reply, res.routeInfo)
           await roomsSvc.postProactiveBotMessage(roomId, {
             bot,
-            text: res.reply,
+            text: res.reply, replyTo: envelope.payload.origin?.messageId,
+            analysisResult: ref && res.analysisComplete ? { id:ref.id, number:ref.number, revision:ref.revision } : undefined,
+            hop: envelope.payload.origin?.hop || 1,
           })
         }
         if (res.toolCalls?.length && tickEpoch === epoch) {
-          await runRoomFastTools({
+          runRoomFastTools({
             bot,
-            toolCalls: res.toolCalls,
-            originEpoch: tickEpoch,
-            hop: hop + 1,
+            toolCalls: ref ? userCommands(res.toolCalls) : res.toolCalls,
+            epoch: tickEpoch,
+            hop: hop + 1, startedAt, origin: envelope.payload.origin, roomContext: envelope.payload.roomContext,
             triggerUserText,
             beat1Reply: res.reply || beat1Reply,
             priorStepRecords: stepRecords,
@@ -605,6 +632,7 @@ export function createRealtimeRuntime({
       const fence = checkEventFence(envelope, task)
       if (!fence.ok) return
 
+      runRoomFastTools.supervisor.task({bot,epoch,triggerUserText:''},envelope,task)
       recordAndEmitProgress({
         conversationId: convId,
         roomId,
@@ -623,55 +651,42 @@ export function createRealtimeRuntime({
       if (envelope.channel === CHANNELS.BACKGROUND || envelope.event_type === EVENT_TYPES.TASK_PROGRESS || envelope.event_type === EVENT_TYPES.TASK_STARTED) {
         return
       }
-      if (!policy.shouldProactivelySpeak(bot, envelope)) return
-
-      const curEpoch = epoch
-      const peerCtx = await buildPeerContext(bot)
-      const res = await policy.runSlowEventBeat({
-        conversationId: convId,
-        bot,
-        envelope,
-        task,
-        workspaceId,
-        peerBotsText: peerCtx.peerBotsText,
-        workspacesText: peerCtx.workspacesText,
-      })
-
-      if (res.shouldSpeak && res.reply) {
-        contextManager.recordTurnMessage(convId, 'assistant', res.reply)
+      const related = (envelope.event_type === EVENT_TYPES.TASK_INTERMEDIATE && bot.runtime?.feedbackPolicy === 'milestone') ||
+        (envelope.event_type === EVENT_TYPES.TASK_COMPLETED && task?.priority === 'urgent')
+        ? await contextManager.activeTasksForConversation(convId, { includeRecentDone:false }) : []
+      const res = policy.taskNotice(bot, envelope, task, related)
+      if (res) {
+        contextManager.recordTurnMessage(convId, 'assistant', res.reply, res.routeInfo)
         await roomsSvc.postProactiveBotMessage(roomId, {
           bot,
           text: res.reply,
           backingSessionId: task?.sessionId || null,
           taskCard: task
             ? {
-                taskId: task.id,
+                taskId: task.id, revision: task.taskRevision || 1, round: task.activeRoundId,
+                questionId: envelope.payload?.questionId,
                 title: task.title,
                 status: task.status,
                 assignee: task.assignee,
-                result: task.result ? String(task.result).slice(0, 300) : null,
+                result: null,
               }
             : null,
         })
       }
 
-      if (res.toolCalls?.length) {
-        await runRoomFastTools({
-          bot,
-          toolCalls: res.toolCalls,
-          originEpoch: curEpoch,
-          hop: 1,
-          triggerUserText: res.notice?.summary || '',
-          beat1Reply: res.reply || '',
-          priorStepRecords: [],
-        })
-      }
     })
 
     const actor = {
       convId,
-      unsubscribe,
-      nextEpoch: () => ++epoch,
+      unsubscribe() {
+        epoch++
+        runRoomFastTools.interrupt()
+        unsubscribe()
+      },
+      nextEpoch(text) {
+        runRoomFastTools.interrupt(text, ++epoch)
+        return epoch
+      },
       takeToolFacts: () => recentToolFacts.splice(0, recentToolFacts.length),
       runRoomFastTools,
     }
@@ -685,22 +700,39 @@ export function createRealtimeRuntime({
    * - Background Fast Tools + Slow Tasks run asynchronously, and when done/blocked/asking,
    *   the Bot proactively posts follow-up messages straight into the Room!
    */
-  async function runRoomTurn({ room, bot, prompt, messages = [], signal, onProgress }) {
+  async function runRoomTurn({ room, bot, prompt, messages = [], trigger, quoted, hop, signal, onProgress }) {
     const actor = ensureRoomActor(room.id, bot.id, room.workspaceId || bot.workspaceId)
-    const curEpoch = actor.nextEpoch()
-    const latestUserMsg = messages.length ? messages[messages.length - 1] : null
-    const userText = latestUserMsg
-      ? (messages.length > 1
-          ? messages.slice(-6).map((m) => `[${m.sender?.name || '成员'}] ${m.text}`).join('\n')
-          : latestUserMsg.text)
-      : prompt
-
+    const startedAt = Date.now()
+    const message = trigger || messages.at(-1)
+    // Routing must use the actual request, not the last speaker in a relay,
+    // an @ token, or an old instruction quoted by a group member.
+    let userText = message?.text || prompt
+    const names = [bot.id, bot.name].filter(Boolean).sort((a,b) => b.length - a.length)
+    userText = userText.replace(/@\[[^\]\n]+\]\(dsh-bot:([^)\s|]+)(?:\|[^)\n]*)?\)/g,
+      (raw, id) => id === bot.id ? '' : raw)
+    for (const name of names) {
+      const token = '@' + name
+      if (userText.startsWith(token) && /^[\s,，。:：]|^$/.test(userText.slice(token.length))) userText = userText.slice(token.length)
+    }
+    userText = userText.replace(/^[\s,，:：]+/, '') || '你好'
+    const origin = message?.id ? { messageId: message.id, seq: message.seq, hop: hop || 1 } : undefined
+    const excerpt = m => ({ seq:m.seq, name:m.sender?.name, text:m.text.slice(0,600) })
+    const roomContext = message ? {
+      human: message.sender?.kind === 'human', botIds: room.botIds, room: room.title, summary: room.summary?.slice(0,800), sender: message.sender?.name,
+      quoted: quoted ? excerpt(quoted) : undefined,
+      recent: messages.filter(m => m.id !== message.id && m.id !== quoted?.id).slice(-6).map(excerpt),
+    } : undefined
+    const curEpoch = actor.nextEpoch(userText)
     contextManager.recordTurnMessage(actor.convId, 'user', userText)
-    onProgress?.({ sessionId: actor.convId, stage: 'thinking', detail: '快模型正在快速响应…' })
+    onProgress?.({ sessionId: actor.convId, stage: 'thinking', detail: '正在准备回复…' })
 
     const peerCtx = await buildPeerContext(bot)
     let preview = ''
+    const supervisor = actor.runRoomFastTools.supervisor
+    if (roomContext?.human !== false) supervisor.user({bot,epoch:curEpoch,triggerUserText:userText,roomContext,origin})
     const beatRes = await policy.runUserBeat({
+      supervisor,
+      startedAt,
       conversationId: actor.convId,
       bot,
       userText,
@@ -708,6 +740,13 @@ export function createRealtimeRuntime({
       peerBotsText: peerCtx.peerBotsText,
       workspacesText: peerCtx.workspacesText,
       recentToolFacts: actor.takeToolFacts(),
+      work: actor.runRoomFastTools.work,
+      roomContext, speaker: message?.sender?.id,
+      replyTask: message?.sender?.kind === 'human' && quoted?.sender?.kind === 'bot' && quoted.sender.id === bot.id ? quoted.taskCard || quoted.taskRef : undefined,
+      replyOrigin: quoted?.sender?.id === bot.id ? quoted.analysisOrigin : undefined,
+      replyResult: message?.sender?.kind === 'human' && quoted?.sender?.id === bot.id ? quoted.analysisResult : undefined,
+      activity: actor.runRoomFastTools.activity(),
+      interrupted: actor.runRoomFastTools.takeInterruption(curEpoch),
       signal,
       onTextDelta: (delta) => {
         preview += delta
@@ -716,24 +755,23 @@ export function createRealtimeRuntime({
     })
 
     const replyText = (beatRes?.reply || '').trim() || '收到，我马上跟进。'
-    contextManager.recordTurnMessage(actor.convId, 'assistant', replyText)
+    contextManager.recordTurnMessage(actor.convId, 'assistant', replyText, beatRes.routeInfo)
 
     // Schedule Fast Tools asynchronously AFTER returning the immediate Room reply!
     if (!signal?.aborted && beatRes?.toolCalls?.length) {
-      queueMicrotask(() => {
-        void actor.runRoomFastTools({
-          bot,
-          toolCalls: beatRes.toolCalls,
-          originEpoch: curEpoch,
-          hop: 1,
-          triggerUserText: userText,
-          beat1Reply: replyText,
-          priorStepRecords: [],
-        }).catch((err) => log('realtime room fast-tools error', err))
+      actor.runRoomFastTools({
+        bot, startedAt, epoch: curEpoch,
+        toolCalls: beatRes.toolCalls,
+        triggerUserText: userText, origin, roomContext,
+        beat1Reply: replyText,
       })
     }
 
-    return { text: replyText, sessionId: actor.convId }
+    const analysisOrigin = beatRes.analysisOrigin || (beatRes.toolCalls?.some(tc => tc.name === 'fast_delegate') ? origin?.messageId : undefined)
+    const linked = beatRes.taskIds?.length === 1 ? await store.getTask(beatRes.taskIds[0]) : null
+    const taskRef = linked?.conversationId === actor.convId && linked.sourceRoomId === room.id
+      ? { taskId:linked.id, revision:linked.taskRevision || 1, round:linked.activeRoundId } : undefined
+    return { text: replyText, sessionId: actor.convId, analysisOrigin, taskRef }
   }
 
   function getAgent(sessionId) {
@@ -762,6 +800,7 @@ export function createRealtimeRuntime({
 
   return {
     eventBus,
+    mountThinkingGuard: thinking.mount,
     contextManager,
     policy,
     slowBridge,
@@ -771,10 +810,50 @@ export function createRealtimeRuntime({
     restore,
     releaseSession,
     runRoomTurn,
+    handlesRoomTask(task) {
+      return roomActors.has(slowBridge.conversationIdOfTask(task))
+    },
+    resetRoomActor(roomId, botId) {
+      const id = 'room:' + roomId + ':' + botId
+      roomActors.get(id)?.unsubscribe()
+      roomActors.delete(id)
+      progressByConv.delete(id)
+      contextManager.forgetConversation(id)
+    },
+    async focusWork(id, ref, speaker) {
+      if (typeof id !== 'string') return false
+      if (!id.startsWith('room:')) return getAgent(id)?.focusWork(ref) || false
+      let actor = roomActors.get(id)
+      // A restored room can show its saved task cards before the first @.
+      // Recreate the mailbox only for a verified, still-present owner.
+      if (!actor && ref.kind === 'task' && /^T-\d{4,}$/.test(ref.id)) {
+        const task = await store.getTask(ref.id)
+        const owner = task?.createdBy
+        if (!task?.sourceRoomId || owner?.kind !== 'bot' || task.conversationId !== id ||
+            id !== 'room:' + task.sourceRoomId + ':' + owner.id) return false
+        const [room,bot] = await Promise.all([store.getRoom(task.sourceRoomId),store.getBot(owner.id)])
+        if (!room || room.archived || !room.botIds.includes(owner.id) || bot?.runtime?.kind !== 'realtime' || bot.archived) return false
+        actor = ensureRoomActor(room.id, bot.id, room.workspaceId || bot.workspaceId)
+      }
+      return actor?.runRoomFastTools.work.focusWork(ref, speaker) || false
+    },
+    stopAnalysis(id, workId, revision) {
+      const actor = roomActors.get(id)
+      if (actor) return actor.runRoomFastTools.work.stop(workId, revision)
+      return getAgent(id)?.stopAnalysis(workId, revision)
+    },
     getAgent,
     hasSession,
     listConversationProgress,
     allActiveProgress,
+    activitySnapshots() {
+      return Object.fromEntries([...liveSessions].map(([id,{agent}]) => [id,agent.activitySnapshot()]))
+    },
+    activeWork() {
+      const all = [...liveSessions].map(([id, { agent }]) => [id, agent.workSnapshot()])
+      for (const [id, actor] of roomActors) all.push([id, actor.runRoomFastTools.work.snapshot()])
+      return Object.fromEntries(all.filter(([, rows]) => rows.length))
+    },
     readArtifact: (taskId, artifactId) => contextManager.readArtifact(taskId, artifactId),
     flush,
     dispose,

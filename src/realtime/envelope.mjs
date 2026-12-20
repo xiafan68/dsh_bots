@@ -14,14 +14,17 @@ export const CHANNEL_PRIORITY = Object.freeze({
 
 export const EVENT_TYPES = Object.freeze({
   USER_MESSAGE: 'user.message',
+  VOICE_TRANSCRIPT: 'voice.transcript',
   USER_INTERRUPT: 'user.interrupt',
   USER_CONTROL: 'user.control',
   FAST_CONTINUATION: 'fast.continuation',
   TASK_STARTED: 'task.started',
+  TASK_APPROVAL: 'task.approval',
   TASK_PROGRESS: 'task.progress',
   TASK_INTERMEDIATE: 'task.intermediate_result',
   TASK_WAITING_USER: 'task.waiting_user',
   TASK_COMPLETED: 'task.completed',
+  DELIVERIES_READY: 'deliveries.ready',
   TASK_FAILED: 'task.failed',
 })
 
@@ -106,6 +109,16 @@ export function checkEventFence(envelope, task) {
   if (!task) return { ok: false, reason: 'task_not_found' }
   if (task.status === 'canceled') {
     return { ok: false, reason: 'task_canceled' }
+  }
+  if (envelope.event_type === EVENT_TYPES.TASK_COMPLETED && task.deliveryRoundId &&
+      envelope.execution_id && task.deliveryRoundId !== envelope.execution_id) {
+    return { ok: false, reason: 'stale_execution' }
+  }
+  if (envelope.event_type === EVENT_TYPES.TASK_WAITING_USER && envelope.payload.questionId &&
+      task.waitingUser?.id !== envelope.payload.questionId) return { ok:false, reason:'stale_question' }
+  if (!task.activeRoundId && envelope.execution_id &&
+      [EVENT_TYPES.TASK_PROGRESS, EVENT_TYPES.TASK_STARTED, EVENT_TYPES.TASK_APPROVAL, EVENT_TYPES.TASK_INTERMEDIATE].includes(envelope.event_type)) {
+    return { ok:false, reason:'closed_execution' }
   }
   const currentRev = task.taskRevision || 1
   if (envelope.task_revision !== currentRev) {

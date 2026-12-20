@@ -1,3 +1,4 @@
+import { normalizeFastBudget } from './realtime/fast-budget.mjs'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { extraIds } from './workspaces.mjs'
@@ -20,6 +21,7 @@ export function delegationGuide(task) {
     task.feedback && '用户本轮补充：' + task.feedback].filter(Boolean).join('\n')
 }
 
+export const TASK_PERMISSIONS = ['danger-full-access', 'workspace-write', 'inherit']
 const PRIORITIES = ['low', 'normal', 'high', 'urgent']
 
 const DEFAULT_DB = () => ({
@@ -32,7 +34,7 @@ const DEFAULT_DB = () => ({
   rooms: [],
   bindings: [],
   notifications: [],
-  settings: { defaultWorkspaceId: null },
+  settings: { defaultWorkspaceId: null, taskPermission: 'danger-full-access' },
 })
 
 function roomIdOf(n) {
@@ -85,6 +87,90 @@ function botIdOf(n) {
 
 function roundIdOf(n) {
   return `round-${n}`
+}
+
+function appendTask(db, input) {
+  const now = Date.now()
+  const n = nextSeq(db, 'task')
+  const createdBy = normalizeActor(input.createdBy)
+  const reviewer = input.reviewer !== undefined
+    ? normalizeActor(input.reviewer)
+    : (createdBy && createdBy.kind === 'human' ? createdBy : null)
+  const watchers = [...new Set([
+    ...(Array.isArray(input.watchers) ? input.watchers.map(String).filter(Boolean) : []),
+    ...(createdBy?.kind === 'human' ? [createdBy.id] : []),
+    ...(reviewer?.kind === 'human' ? [reviewer.id] : []),
+  ])]
+  const task = {
+    id: taskIdOf(n),
+    title: String(input.title || '').trim() || '未命名任务',
+    brief: String(input.brief || ''),
+    humanReview: input.humanReview === true,
+    alignment: Object.hasOwn(ALIGNMENTS, input.alignment) ? input.alignment : 'decision',
+    // A reference for navigation only. Never attach a bot persona to this session.
+    sourceSessionId: typeof input.sourceSessionId === 'string' ? input.sourceSessionId.trim().slice(0, 256) || null : null,
+    sourceRoomId: typeof input.sourceRoomId === 'string' ? input.sourceRoomId.trim().slice(0, 128) || null : null,
+    sourceMessageIds: Array.isArray(input.sourceMessageIds) ? input.sourceMessageIds.map(String).filter(Boolean).slice(0, 50) : [],
+    createdBy,
+    reviewer,
+    watchers,
+    worktree: normalizeWorktree(input.worktree),
+    status: TASK_STATUSES.includes(input.status) ? input.status : 'backlog',
+    assignee: normalizeAssignee(input.assignee),
+    agentRequired: input.agentRequired !== false,
+    priority: PRIORITIES.includes(input.priority) ? input.priority : 'normal',
+    // How the orchestrator learns about this task's round ending:
+    // null = follow the global default (silent on hand-off, visible on trouble).
+    notify: ['silent', 'visible'].includes(input.notify) ? input.notify : null,
+    additionalWorkspaceIds: extraIds(input.additionalWorkspaceIds ?? [], input.workspaceId),
+    labels: Array.isArray(input.labels) ? input.labels.map(String) : [],
+    workspaceId: input.workspaceId || null,
+    conversationId: typeof input.conversationId === 'string' ? input.conversationId.trim().slice(0, 256) || null : null,
+    ...(input.afterTask && {afterTask:clone(input.afterTask), previousTaskId:input.afterTask.id}),
+    ...(input.goal && input.conversationId && !input.sourceRoomId && !input.batchId &&
+      typeof input.goal === 'string' ? { goal:input.goal.slice(0,4000) } : {}),
+    ...(typeof input.batchId === 'string' && input.batchId && input.conversationId
+      ? { batchId: input.batchId.slice(0, 64) } : {}),
+    taskRevision: Number.isInteger(input.taskRevision) && input.taskRevision >= 1 ? input.taskRevision : 1,
+    contextVersion: Number.isInteger(input.contextVersion) && input.contextVersion >= 1 ? input.contextVersion : 1,
+    supplements: Array.isArray(input.supplements) ? clone(input.supplements) : [],
+    artifactRefs: Array.isArray(input.artifactRefs) ? clone(input.artifactRefs) : [],
+    waitingUser: input.waitingUser && typeof input.waitingUser === 'object' ? clone(input.waitingUser) : null,
+    sessionId: input.sessionId || null,
+    activeRoundId: null,
+    acpRunId: null,
+    result: null,
+    comments: [],
+    createdAt: now,
+    updatedAt: now,
+  }
+  db.tasks.push(task)
+  return task
+}
+
+// A follow-up belongs to one execution, never to whatever runs on the
+// same card later. Close all affected waits in the same board transaction.
+function settleFollowing(db, task, roundId, canFollow = false) {
+  const following = []
+  // Planned cards are appended in dependency order. An unstarted item
+  // has no round yet, so a failed branch can be closed in the same pass.
+  const blocked = new Set()
+  for (const next of db.tasks) {
+    const ref = next.afterTask
+    if (!ref || next.status !== 'todo') continue
+    const direct = ref.id===task.id && ref.roundId===(roundId || null)
+    if (!direct && !blocked.has(ref.id)) continue
+    const ready = Boolean(direct && canFollow && task.taskRevision === ref.revision)
+    if (!ready) {
+      blocked.add(next.id)
+      delete next.afterTask
+      next.status = 'blocked'
+      next.result = task.id + ' 未按原计划交回可用结果，后续任务尚未启动，请确认是否继续。'
+      next.updatedAt = Math.max(Date.now(), next.updatedAt + 1)
+    }
+    following.push({id:next.id,ready})
+  }
+  return following
 }
 
 /**
@@ -182,18 +268,27 @@ export class BotsStore {
     return fn(this.db || DEFAULT_DB())
   }
 
-  async write(fn) {
+  async write(fn, { refreshTaskControls = false } = {}) {
     const run = async () => {
       const db = structuredClone(await this.load())
       const result = fn(db)
       await this.persist(db)
       this.db = db
-      this.notifyChange({ at: Date.now() })
+      this.notifyChange({ at: Date.now(), refreshTaskControls })
       return result
     }
     const operation = this.queue.then(run)
     this.queue = operation.catch(() => {})
     return operation
+  }
+
+  async taskPermission() {
+    return this.read(({settings}) => TASK_PERMISSIONS.includes(settings.taskPermission) ? settings.taskPermission : 'inherit')
+  }
+
+  async setTaskPermission(preset) {
+    if (!TASK_PERMISSIONS.includes(preset)) throw new Error('不支持的任务权限。')
+    return this.write(db => (db.settings.taskPermission = preset), { refreshTaskControls:true })
   }
 
   // ---------------------------------------------------------------- members
@@ -296,7 +391,10 @@ export class BotsStore {
       if (patch.skills !== undefined) bot.skills = Array.isArray(patch.skills) ? patch.skills.map(String) : []
       if (patch.runtime !== undefined) {
         const next = normalizeRuntime(patch.runtime)
-        if (JSON.stringify(next) !== JSON.stringify(bot.runtime)) bot.sessionId = null
+        // The live Fast agent reads settings on every beat. Changing its budget
+        // or handoff mode must not detach an existing private conversation.
+        const sameRealtime = next?.kind === 'realtime' && bot.runtime?.kind === 'realtime'
+        if (!sameRealtime && JSON.stringify(next) !== JSON.stringify(bot.runtime)) bot.sessionId = null
         bot.runtime = next
       }
       if (patch.isOrchestrator !== undefined) bot.isOrchestrator = Boolean(patch.isOrchestrator)
@@ -332,60 +430,46 @@ export class BotsStore {
     })
   }
 
-  async createTask(input) {
+  async createTask(input, { current } = {}) {
     return this.write((db) => {
-      const now = Date.now()
-      const n = nextSeq(db, 'task')
-      const createdBy = normalizeActor(input.createdBy)
-      const reviewer = input.reviewer !== undefined
-        ? normalizeActor(input.reviewer)
-        : (createdBy && createdBy.kind === 'human' ? createdBy : null)
-      const watchers = [...new Set([
-        ...(Array.isArray(input.watchers) ? input.watchers.map(String).filter(Boolean) : []),
-        ...(createdBy?.kind === 'human' ? [createdBy.id] : []),
-        ...(reviewer?.kind === 'human' ? [reviewer.id] : []),
-      ])]
-      const task = {
-        id: taskIdOf(n),
-        title: String(input.title || '').trim() || '未命名任务',
-        brief: String(input.brief || ''),
-        humanReview: input.humanReview === true,
-        alignment: Object.hasOwn(ALIGNMENTS, input.alignment) ? input.alignment : 'decision',
-        // A reference for navigation only. Never attach a bot persona to this session.
-        sourceSessionId: typeof input.sourceSessionId === 'string' ? input.sourceSessionId.trim().slice(0, 256) || null : null,
-        sourceRoomId: typeof input.sourceRoomId === 'string' ? input.sourceRoomId.trim().slice(0, 128) || null : null,
-        sourceMessageIds: Array.isArray(input.sourceMessageIds) ? input.sourceMessageIds.map(String).filter(Boolean).slice(0, 50) : [],
-        createdBy,
-        reviewer,
-        watchers,
-        worktree: normalizeWorktree(input.worktree),
-        status: TASK_STATUSES.includes(input.status) ? input.status : 'backlog',
-        assignee: normalizeAssignee(input.assignee),
-        agentRequired: input.agentRequired !== false,
-        priority: PRIORITIES.includes(input.priority) ? input.priority : 'normal',
-        // How the orchestrator learns about this task's round ending:
-        // null = follow the global default (silent on hand-off, visible on trouble).
-        notify: ['silent', 'visible'].includes(input.notify) ? input.notify : null,
-        additionalWorkspaceIds: extraIds(input.additionalWorkspaceIds ?? [], input.workspaceId),
-        labels: Array.isArray(input.labels) ? input.labels.map(String) : [],
-        workspaceId: input.workspaceId || null,
-        conversationId: typeof input.conversationId === 'string' ? input.conversationId.trim().slice(0, 256) || null : null,
-        taskRevision: Number.isInteger(input.taskRevision) && input.taskRevision >= 1 ? input.taskRevision : 1,
-        contextVersion: Number.isInteger(input.contextVersion) && input.contextVersion >= 1 ? input.contextVersion : 1,
-        supplements: Array.isArray(input.supplements) ? clone(input.supplements) : [],
-        artifactRefs: Array.isArray(input.artifactRefs) ? clone(input.artifactRefs) : [],
-        waitingUser: input.waitingUser && typeof input.waitingUser === 'object' ? clone(input.waitingUser) : null,
-        sessionId: input.sessionId || null,
-        activeRoundId: null,
-        acpRunId: null,
-        result: null,
-        comments: [],
-        createdAt: now,
-        updatedAt: now,
+      if (current && !current()) return null
+      if (input.afterTask) {
+        const ref = input.afterTask
+        const parent = db.tasks.find(t=>t.id===ref.id)
+        if (!parent || !input.conversationId || input.sourceRoomId || parent.sourceRoomId ||
+            parent.conversationId!==input.conversationId || parent.createdBy?.id!==input.createdBy?.id ||
+            !ref.roundId || parent.activeRoundId!==ref.roundId || parent.taskRevision!==ref.revision ||
+            parent.status!=='in_progress' || parent.workspaceId!==input.workspaceId)
+          throw new Error('前一项任务已变化或工作区不一致，未安排后续任务。')
+        const same = db.tasks.find(t=>t.afterTask?.roundId===ref.roundId && t.brief===input.brief && t.status==='todo')
+        if (same) return clone(same)
       }
-      db.tasks.push(task)
+      const task = appendTask(db,input)
       return clone(task)
-    })
+    }, {refreshTaskControls:Boolean(input.afterTask)})
+  }
+
+  // Insert all cards in one transaction before starting any worker. Slots
+  // refer only to earlier cards in this plan, never an arbitrary task ID.
+  async createTaskPlan({plan, conversationId, workspaceId, bot, current}) {
+    return this.write(db=>{
+      if (!current() || !conversationId || conversationId.startsWith('room:')) throw new Error('对话已变化。')
+      const batchId = randomUUID()
+      const tasks = []
+      for (const job of plan) {
+        const owner = db.bots.find(b=>b.id===job.assignee_bot_id && !b.archived)
+        if (!owner || owner.runtime?.kind==='acp') throw new Error('执行方已停用或不支持接续。')
+        const parent = tasks[job.after-1]
+        if (job.after && !parent) throw new Error('前置任务无效。')
+        tasks.push(appendTask(db,{
+          title:job.brief.split('\n共同要求：')[0].slice(0,56), brief:job.brief,
+          assignee:{kind:'bot',id:owner.id}, createdBy:{kind:'bot',id:bot.id,name:bot.name},
+          workspaceId, conversationId, sourceSessionId:conversationId, batchId, status:'todo',
+          afterTask:parent && {id:parent.id,revision:parent.taskRevision,roundId:null},
+        }))
+      }
+      return clone(tasks)
+    },{refreshTaskControls:true})
   }
 
   async updateTask(id, patch) {
@@ -399,6 +483,20 @@ export class BotsStore {
         task.additionalWorkspaceIds = extraIds(patch.additionalWorkspaceIds ?? task.additionalWorkspaceIds ?? [],
           patch.workspaceId === undefined ? task.workspaceId : patch.workspaceId)
       }
+      if (task.afterTask && (['title','brief','workspaceId','conversationId','taskRevision','sourceRoomId','worktree','additionalWorkspaceIds'].some(
+          key=>patch[key]!==undefined && patch[key]!==task[key]) ||
+          (patch.assignee!==undefined && patch.assignee?.id!==task.assignee?.id)))
+        throw new Error('正在等待前一项交回，请用补充要求调整，或取消后重新安排。')
+      const changedGoal = ['title','brief','workspaceId','taskRevision','conversationId'].some(key =>
+        patch[key] !== undefined && patch[key] !== task[key])
+      if (changedGoal || ['canceled','blocked'].includes(patch.status) || patch.activeRoundId === null)
+        settleFollowing(db, task, task.activeRoundId || task.deliveryRoundId)
+      if (task.goal && changedGoal) {
+        delete task.goal
+        delete task.goalReview
+      }
+      if (task.plan && ['title','brief','taskRevision','contextVersion','sessionId','workspaceId','activeRoundId'].some(key =>
+        patch[key] !== undefined && patch[key] !== task[key])) delete task.plan
       if (Object.hasOwn(ALIGNMENTS, patch.alignment)) task.alignment = patch.alignment
       for (const key of ['title', 'brief', 'workspaceId', 'sessionId', 'result', 'acpRunId', 'conversationId', 'waitingUser']) {
         if (patch[key] !== undefined) task[key] = patch[key]
@@ -417,6 +515,10 @@ export class BotsStore {
       }
       if (patch.status !== undefined) {
         if (!TASK_STATUSES.includes(patch.status)) throw new Error(`unknown status: ${patch.status}`)
+        if (task.afterTask && patch.status!=='todo') {
+          if (!['blocked','canceled'].includes(patch.status)) throw new Error('正在等待前一项交回。')
+          delete task.afterTask
+        }
         task.status = patch.status
       }
       if (patch.priority !== undefined) {
@@ -441,7 +543,7 @@ export class BotsStore {
       if (patch.activeRoundId !== undefined) task.activeRoundId = patch.activeRoundId
       task.updatedAt = Math.max(Date.now(), task.updatedAt + 1)
       return clone(task)
-    })
+    }, { refreshTaskControls:patch.priority !== undefined || patch.status === 'canceled' || patch.status === 'blocked' })
   }
 
   async addComment(id, author, text, actorInfo) {
@@ -467,14 +569,51 @@ export class BotsStore {
     })
   }
 
-  async addTaskSupplement(id, { text, actor } = {}) {
+  async askTaskQuestion(id, { question, options, roundId, revision, author }) {
+    return this.write(db => {
+      const task = db.tasks.find(t => t.id === id)
+      if (!task || !roundId || task.activeRoundId !== roundId || task.status !== 'in_progress' ||
+          (task.taskRevision || 1) !== revision) return null
+      const previous = task.waitingUser
+      if (previous?.roundId === roundId && previous.question === question &&
+          JSON.stringify(previous.options) === JSON.stringify(options)) return { duplicate:true }
+      const at = Math.max(Date.now(), task.updatedAt + 1)
+      task.waitingUser = { id:randomUUID(), question, options:[...options], roundId, taskRevision:revision, at }
+      task.comments.push({ id:'c' + nextSeq(db,'comment'), author:author || 'worker', at,
+        text:'【请求用户确认】' + question + (options.length ? '\n可选项：' + options.join(' / ') : '') })
+      task.updatedAt = at
+      return clone(task.waitingUser)
+    })
+  }
+
+  // The step list is a projection, not a user edit. Updating it must not
+  // invalidate an open approval, choice or editor's expectedUpdatedAt.
+  async recordTaskPlan(id, { roundId, sessionId, revision, contextVersion, seq, steps }) {
+    return this.write(db => {
+      const task = db.tasks.find(t => t.id === id)
+      const round = db.rounds.find(r => r.id === roundId)
+      if (!round || seq < round.startSeq || round.taskRevision !== revision ||
+          !task || task.status !== 'in_progress' || task.waitingUser || task.activeRoundId !== roundId ||
+          task.sessionId !== sessionId || task.taskRevision !== revision || task.contextVersion !== contextVersion ||
+          (task.plan && task.plan.seq >= seq)) return null
+      if (steps.length) task.plan = { roundId, seq, steps: clone(steps) }
+      else delete task.plan
+      return clone(task)
+    }, { refreshTaskControls:true })
+  }
+
+  async addTaskSupplement(id, { text, actor, expectedUpdatedAt } = {}) {
     const clean = String(text || '').trim()
     if (!clean) return null
     return this.write((db) => {
       const task = db.tasks.find((item) => item.id === id)
       if (!task) return null
+      if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== task.updatedAt) {
+        throw new Error('任务刚刚更新，请查看最新进度后再补充。')
+      }
       const now = Math.max(Date.now(), task.updatedAt + 1)
       const revision = task.taskRevision || 1
+      delete task.plan
       task.contextVersion = (task.contextVersion || 1) + 1
       if (!Array.isArray(task.supplements)) task.supplements = []
       const supplement = {
@@ -498,17 +637,22 @@ export class BotsStore {
       })
       task.updatedAt = now
       return { task: clone(task), supplement: clone(supplement), wasWaiting }
-    })
+    }, {refreshTaskControls:true})
   }
 
-  async reviseTask(id, { title, brief, note, clearSupplements = false, actor } = {}) {
+  async reviseTask(id, { title, brief, note, clearSupplements = false, actor, expectedUpdatedAt } = {}) {
     return this.write((db) => {
       const task = db.tasks.find((item) => item.id === id)
-      if (!task) return null
+      if (!task || (expectedUpdatedAt !== undefined && task.updatedAt !== expectedUpdatedAt)) return null
       const now = Math.max(Date.now(), task.updatedAt + 1)
+      if (task.afterTask) throw new Error('正在等待前一项交回，请用补充要求调整。')
       const previousRevision = task.taskRevision || 1
       const previousRoundId = task.activeRoundId || null
+      settleFollowing(db,task,previousRoundId || task.deliveryRoundId)
       task.taskRevision = previousRevision + 1
+      delete task.goal
+      delete task.goalReview
+      delete task.plan
       task.contextVersion = (task.contextVersion || 1) + 1
       if (typeof title === 'string' && title.trim()) task.title = title.trim()
       if (typeof brief === 'string' && brief.trim()) task.brief = brief.trim()
@@ -516,6 +660,8 @@ export class BotsStore {
       if (clearSupplements) task.supplements = []
       task.waitingUser = null
       task.result = null
+      task.deliverables = []
+      task.deliveryRoundId = null
       const normActor = actor ? normalizeActor(actor) : null
       const summary = String(note || brief || title || '更新任务目标').trim()
       task.comments.push({
@@ -532,12 +678,24 @@ export class BotsStore {
 
   // ---------------------------------------------------------------- rounds
 
-  async startRound({ taskId, botId, sessionId, runtimeType = 'dsh' }) {
+  async startRound({ taskId, botId, sessionId, startSeq, runtimeType = 'dsh', afterRoundId }) {
     return this.write((db) => {
       const task = db.tasks.find((item) => item.id === taskId)
       if (!task) return null
+      if (['canceled','done'].includes(task.status)) return null
+      if (afterRoundId || task.afterTask) {
+        const ref = task.afterTask
+        const parent = db.tasks.find(t=>t.id===ref?.id)
+        if (!afterRoundId || !ref || ref.roundId!==afterRoundId || task.status!=='todo' || task.assignee?.id!==botId ||
+            !parent || parent.deliveryRoundId!==afterRoundId || parent.taskRevision!==ref.revision ||
+            parent.conversationId!==task.conversationId || parent.workspaceId!==task.workspaceId ||
+            !['in_review','done'].includes(parent.status) || parent.goalReview?.decision==='manual')
+          return null
+        delete task.afterTask
+      }
       const round = {
         id: roundIdOf(nextSeq(db, 'round')),
+        ...(Number.isSafeInteger(startSeq) ? { startSeq } : {}),
         taskId,
         taskRevision: task.taskRevision || 1,
         runtimeType: runtimeType === 'acp' ? 'acp' : 'dsh',
@@ -549,7 +707,16 @@ export class BotsStore {
         note: '',
       }
       db.rounds.push(round)
+      if (task.batchId) for (const next of db.tasks) {
+        const ref = next.afterTask
+        if (next.batchId===task.batchId && ref?.id===task.id && ref.revision===task.taskRevision && !ref.roundId)
+          ref.roundId = round.id
+      }
+      delete task.goalReview
+      delete task.plan
       task.result = null
+      task.deliverables = []
+      task.deliveryRoundId = null
       task.waitingUser = null
       // The dispatcher holds a snapshot of the answer for this round.
       task.feedback = ''
@@ -561,7 +728,7 @@ export class BotsStore {
       task.status = 'in_progress'
       task.updatedAt = Math.max(Date.now(), task.updatedAt + 1)
       return clone(round)
-    })
+    }, {refreshTaskControls:Boolean(afterRoundId)})
   }
 
   // A dispatch requested while a round is running is remembered on the task and
@@ -586,30 +753,74 @@ export class BotsStore {
     })
   }
 
-  async finishRound(taskId, { status = 'completed', note = '', result = null, expectedRoundId, expectedRevision } = {}) {
+  // Reviews may take seconds. Commit the verdict and any follow-up against
+  // exactly the same task snapshot, including user feedback and other reports.
+  async finishRound(taskId, { status = 'completed', note = '', result = null, expectedRoundId, expectedRevision,
+      expectedUpdatedAt, goalReview, allowFollowup = false, pausedForQuestion = false, commentAuthor, deliverables = [] } = {}) {
     return this.write((db) => {
       const task = db.tasks.find((item) => item.id === taskId)
       if (!task) return null
       if (expectedRoundId && task.activeRoundId !== expectedRoundId) return null
       if (expectedRevision !== undefined && (task.taskRevision || 1) !== expectedRevision) return null
+      if (expectedUpdatedAt !== undefined && task.updatedAt !== expectedUpdatedAt) return null
       const round = db.rounds.find((item) => item.id === task.activeRoundId)
+      // If the user removed the last consumer during review, it cannot
+      // demand additional work from the producer.
+      const hasConsumer = task.batchId && round && db.tasks.some(next=>next.batchId===task.batchId &&
+        next.afterTask?.id===task.id && next.afterTask.roundId===round.id)
+      if (!task.goal && !hasConsumer && task.batchId) {
+        goalReview = null
+        delete task.goalReview
+      }
+      const canFollow = allowFollowup && status==='completed' && result && task.status==='in_progress' &&
+        !task.waitingUser && !task.pendingDispatch && !task.humanReview && !['stage','explore'].includes(task.alignment) &&
+        (!(task.goal || hasConsumer) || goalReview?.decision==='met')
+      if (goalReview) {
+        if (!round || task.waitingUser || task.status !== 'in_progress' || status !== 'completed') return null
+        task.goalReview = clone(goalReview)
+        if (goalReview.decision === 'more') {
+          const at = Math.max(Date.now(), task.updatedAt + 1)
+          task.updatedAt = at
+          task.comments.push({id:'c' + nextSeq(db,'comment'), author:task.createdBy.id, at,
+            text:'目标复核 · ' + goalReview.reason + '\n\n上次验证 · ' + goalReview.proof})
+          return { task:clone(task), continueGoal:true }
+        }
+      }
       if (round) {
         round.status = status
         round.endedAt = Date.now()
         round.note = note
         round.result = result
+        if (status === 'completed') round.deliverables = clone(deliverables)
         round.acpRunId = round.sessionId ? null : task.acpRunId || null
       }
       task.activeRoundId = null
+      delete task.plan
       if (status === 'completed') {
         task.status = 'in_review'
+        task.waitingUser = null
+        task.deliveryRoundId = round?.id || null
+        task.deliverables = clone(deliverables)
         if (result) task.result = result
+        if (result && commentAuthor) task.comments.push({
+          id: 'c' + nextSeq(db, 'comment'), author: commentAuthor, text: result, at: Date.now(),
+        })
       } else if (status === 'failed') {
         task.status = 'blocked'
       }
       task.updatedAt = Math.max(Date.now(), task.updatedAt + 1)
-      return { task: clone(task), round: round ? clone(round) : null }
-    })
+      // A normal turn ending with an unanswered question pauses the plan.
+      // Only the same plan and revision may bind to the answer's next round.
+      if (pausedForQuestion && status==='failed' && task.batchId && round && task.waitingUser?.roundId===round.id) {
+        for (const next of db.tasks) {
+          const ref = next.afterTask
+          if (next.batchId===task.batchId && ref?.id===task.id && ref.roundId===round.id &&
+              ref.revision===task.taskRevision) ref.roundId = null
+        }
+      }
+      const following = settleFollowing(db, task, round?.id, canFollow)
+      return { task: clone(task), round: round ? clone(round) : null, following }
+    }, {refreshTaskControls:true})
   }
 
   // A human decision only applies to the revision they actually saw.
@@ -861,6 +1072,8 @@ export function normalizeRuntime(value) {
   if (value.kind === 'realtime') {
     return {
       kind: 'realtime',
+      fastBudget: normalizeFastBudget(value.fastBudget ?? { mode:'auto' }),
+      slowExecution: value.slowExecution === 'subagent' ? 'subagent' : 'local',
       fastModel: normalizeModelSpec(value.fastModel, true),
       slowModel: normalizeModelSpec(value.slowModel, false),
       fastPrompt: typeof value.fastPrompt === 'string' ? value.fastPrompt.trim() : '',

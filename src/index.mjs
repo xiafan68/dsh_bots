@@ -84,12 +84,16 @@ export function apply(ctx, config = {}) {
     warn,
   })
   service.setRealtimeRuntime(realtime)
-  // rt-* sessions need both the host store and its data/persistence layer.
-  // Wait for those services instead of racing plugin startup and silently
-  // leaving every bound bot without a host session.
-  ctx.inject(['sessions', 'sessionData'], () => {
-    void realtime.restore().catch((error) => warn('dsh-bots: realtime restore failed', error))
-  })
+  // Wait for the host's persistence API and workspace registry before restore.
+  let restoring
+  for (const storage of ['sessionData', 'sessionPersistence']) {
+    ctx.inject(['sessions', storage, 'workspaceRegistry', 'agents'], () => {
+      restoring ??= realtime.restore().catch(error => {
+        restoring = null
+        warn('dsh-bots: realtime restore failed', error)
+      })
+    })
+  }
   const api = createApi({ ctx, store, service, memory, rooms, realtime, log })
   emitEvent = api.emit
 
@@ -141,6 +145,7 @@ export function apply(ctx, config = {}) {
   ctx.inject(['webServer'], mountBff)
 
   const mountTools = (scope) => {
+    realtime.mountThinkingGuard(scope)
     disposeTools = registerTools({ ctx: scope, store, service, log })
     scope.effect(() => disposeTools, 'dsh-bots: tools')
   }

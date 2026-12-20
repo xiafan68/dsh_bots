@@ -1,3 +1,4 @@
+import { readSteps, planSummary } from './task-plan.mjs'
 import { CHANNELS, EVENT_TYPES, createEventEnvelope } from './envelope.mjs'
 
 /**
@@ -13,6 +14,27 @@ import { CHANNELS, EVENT_TYPES, createEventEnvelope } from './envelope.mjs'
 export function createSlowEventBridge({ ctx, store, eventBus, contextManager, log = () => {} }) {
   const execSeqCounters = new Map() // executionId -> monotonic int
   const toolThrottleAt = new Map()  // executionId -> { at, tool }
+  // Only hold a reference to an outstanding, round-bound request. Never
+  // broadcast raw command arguments over the shared progress stream.
+  const approvals = new Map()
+  function approvalDetail({ conversationId, taskId, roundId, sessionId, callId }) {
+    if (!callId || !sessionId || !roundId || !conversationId) return null
+    const task = store.peek(db => db.tasks.find(t => t.id === taskId))
+    if (!task || task.sourceRoomId || task.conversationId !== conversationId ||
+        task.activeRoundId !== roundId || task.sessionId !== sessionId || task.status !== 'in_progress') return null
+    const entry = approvals.get(sessionId)?.get(callId)
+    if (!entry || entry.roundId !== roundId || entry.revision !== (task.taskRevision || 1)) return null
+    const { session, request, seq } = entry
+    const events = session.snapshotEvents?.() || []
+    for (let i = Math.min(seq, events.length) - 1; i >= 0; i--) {
+      const { type, data } = events[i]
+      if (type === 'turn/start') break
+      if (type !== 'tool/call' || data.callId !== callId || data.name !== request.toolName) continue
+      if (typeof data.arguments !== 'string' || data.arguments.length > 16384) return null
+      return { requestId: request.id, tool: request.toolName, args: data.arguments }
+    }
+    return null
+  }
   let offSessionEvent = () => {}
 
   function nextSeq(executionId) {
@@ -43,7 +65,7 @@ export function createSlowEventBridge({ ctx, store, eventBus, contextManager, lo
     }
   }
 
-  async function findActiveRealtimeTaskBySession(sessionId) {
+  function findActiveRealtimeTaskBySession(sessionId) {
     if (!sessionId || !store) return null
     const tasks = store.peek((db) => db.tasks || [])
     const hit = tasks.find((t) => t.sessionId === sessionId && t.activeRoundId && conversationIdOfTask(t))
@@ -55,12 +77,39 @@ export function createSlowEventBridge({ ctx, store, eventBus, contextManager, lo
     offSessionEvent = ctx.on('session/event', (session, event) => {
       if (!session?.id || !event?.type) return
       void (async () => {
-        const task = await findActiveRealtimeTaskBySession(String(session.id))
+        const requests = approvals.get(session.id)
+        if (event.type === 'turn/end') approvals.delete(session.id)
+        if (event.type === 'approval/decided' && requests) {
+          for (const [key, entry] of requests) if (entry.request.id === event.data?.id) requests.delete(key)
+          if (!requests.size) approvals.delete(session.id)
+        }
+        const task = findActiveRealtimeTaskBySession(String(session.id))
         if (!task) return
         const convId = conversationIdOfTask(task)
         if (!convId) return
         const execId = task.activeRoundId
         const rev = task.taskRevision || 1
+
+        if (event.type === 'approval/asked' || event.type === 'approval/decided') {
+          const pending = event.type === 'approval/asked'
+          if (pending && !task.sourceRoomId && event.data?.callId && event.data.id) {
+            const entries = requests || new Map()
+            entries.set(event.data.callId, { session, request: event.data, seq: event.seq, roundId: execId, revision: rev })
+            approvals.set(session.id, entries)
+          }
+          const allowed = event.data?.outcome === 'allowed-once'
+          const message = pending
+            ? '任务 ' + task.id + ' 正在申请使用 ' + (event.data?.toolName || '工具') + (task.sourceRoomId ? '，请在任务会话中批准或拒绝。' : '，请在输入框上方或任务会话中审批。')
+            : '任务 ' + task.id + (allowed ? ' 已获得本次操作授权。' : ' 未获本次操作授权。')
+          eventBus.publish(createEventEnvelope({
+            eventType: EVENT_TYPES.TASK_APPROVAL, channel: CHANNELS.EXECUTION,
+            conversationId: convId, taskId: task.id, taskRevision: rev, executionId: execId,
+            sequence: nextSeq(execId),
+            payload: { title: task.title, stage: pending ? 'approval_pending' : 'approval_decided',
+              requestId: event.data?.id, sessionId: session.id, message },
+          }))
+          return
+        }
 
         if (event.type === 'turn/start') {
           eventBus.publish(createEventEnvelope({
@@ -81,8 +130,26 @@ export function createSlowEventBridge({ ctx, store, eventBus, contextManager, lo
           return
         }
 
+        if (event.type === 'todo/write') {
+          const steps = readSteps(event.data?.todos)
+          if (!steps || !Number.isSafeInteger(event.seq)) return
+          const updated = await store.recordTaskPlan(task.id, {
+            sessionId:session.id, roundId:execId, revision:rev, contextVersion:task.contextVersion, seq:event.seq, steps,
+          })
+          if (!updated) return
+          eventBus.publish(createEventEnvelope({
+            eventType:EVENT_TYPES.TASK_PROGRESS, channel:CHANNELS.BACKGROUND,
+            conversationId:convId, taskId:task.id, taskRevision:rev, executionId:execId,
+            sequence:nextSeq(execId),
+            payload:{title:task.title, stage:'planning', status:'in_progress',
+              message:planSummary(updated) || '已清空执行计划'},
+          }))
+          return
+        }
+
         if (event.type === 'tool/call') {
           const toolName = String(event.data?.name || '').trim()
+          if (toolName === 'todo_write') return // wait for the committed event
           if (toolName === 'todo') {
             const stepTitle = extractActiveTodoStep(event.data?.arguments)
             eventBus.publish(createEventEnvelope({
@@ -183,22 +250,19 @@ export function createSlowEventBridge({ ctx, store, eventBus, contextManager, lo
     return true
   }
 
-  async function notifyTaskWaitingUser(task, { question, options = [], roundId = null } = {}) {
+  async function notifyTaskWaitingUser(task, { question, options = [], roundId = null, author } = {}) {
     const convId = conversationIdOfTask(task)
     if (!convId) return false
     const execId = roundId || task.activeRoundId || null
     const rev = task.taskRevision || 1
     const cleanQ = String(question || '').trim()
     const cleanOpts = Array.isArray(options) ? options.map(String).map((s) => s.trim()).filter(Boolean) : []
-    await store.updateTask(task.id, {
-      waitingUser: {
-        question: cleanQ,
-        options: cleanOpts,
-        roundId: execId,
-        taskRevision: rev,
-        at: Date.now(),
-      },
+    if (!cleanQ) throw new Error('需要提供一个具体问题。')
+    const waiting = await store.askTaskQuestion(task.id, {
+      question:cleanQ, options:cleanOpts, roundId:execId, revision:rev, author,
     })
+    if (!waiting) throw new Error('任务已结束或轮次变更，没有发送问题。')
+    if (waiting.duplicate) return true
     eventBus.publish(createEventEnvelope({
       eventType: EVENT_TYPES.TASK_WAITING_USER,
       channel: CHANNELS.EXECUTION,
@@ -209,7 +273,7 @@ export function createSlowEventBridge({ ctx, store, eventBus, contextManager, lo
       sequence: nextSeq(execId),
       payload: {
         title: task.title,
-        status: 'waiting_user',
+        status: 'waiting_user', questionId:waiting.id,
         question: cleanQ,
         options: cleanOpts,
       },
@@ -217,7 +281,7 @@ export function createSlowEventBridge({ ctx, store, eventBus, contextManager, lo
     return true
   }
 
-  async function notifyRoundFinished(task, round, { status, note = '', result = null } = {}) {
+  async function notifyRoundFinished(task, round, { status, note = '', result = null, following } = {}) {
     const convId = conversationIdOfTask(task)
     if (!convId) return false
     const execId = round?.id || null
@@ -243,7 +307,8 @@ export function createSlowEventBridge({ ctx, store, eventBus, contextManager, lo
         payload: {
           title: task.title,
           status: task.status,
-          summary: inlineText,
+          deliverables: round?.deliverables || [],
+          summary: inlineText, following,
           artifact_ref: artifactRef,
         },
       }))
@@ -263,7 +328,7 @@ export function createSlowEventBridge({ ctx, store, eventBus, contextManager, lo
       payload: {
         title: task.title,
         status: task.status,
-        error: rawBody || '后台轮次中断或受阻',
+        error: rawBody || '后台轮次中断或受阻', following,
       },
     }))
     return true
@@ -273,12 +338,14 @@ export function createSlowEventBridge({ ctx, store, eventBus, contextManager, lo
     try { offSessionEvent() } catch { /* ignore */ }
     execSeqCounters.clear()
     toolThrottleAt.clear()
+    approvals.clear()
   }
 
   mountHostListeners()
 
   return {
     conversationIdOfTask,
+    approvalDetail,
     notifyRoundStarted,
     notifyTaskIntermediate,
     notifyTaskWaitingUser,

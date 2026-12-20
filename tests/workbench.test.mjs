@@ -489,3 +489,44 @@ test('默认 preset 为 chat 时，Bot 会话自动使用 standard，已有 chat
   assert.deepEqual(selected,[{sessionId:draftId,preset:'standard'}])
   assert.deepEqual(order,['attach:standard'])
 })
+
+test('新建内置任务会话只设置一次默认权限，重开、恢复、派发均保留手动修改',async t=>{
+  const {store,service,bot,host,agents}=await setup(t)
+  const writes=[]
+  host.permissionPresets={async set(session,preset){writes.push([session.id,preset]);session.permission=preset}}
+  const task=await store.createTask({title:'导出',workspaceId:'work',assignee:bot.id,status:'todo',conversationId:'rt-chat'})
+  const first=await service.newTaskSession(task.id)
+  assert.deepEqual(writes,[[first.sessionId,'danger-full-access']])
+  const agent=agents.get(first.sessionId)
+  agent.session.permission='read-only'
+  await store.setTaskPermission('workspace-write')
+  assert.equal((await service.state()).taskPermission,'workspace-write')
+  service.detach(first.sessionId)
+  await service.attach(agent)
+  assert.equal((await service.openTaskSession(task.id)).ok,true)
+  assert.equal((await service.dispatchTask(task.id)).sessionId,first.sessionId)
+  assert.equal(agent.session.permission,'read-only')
+  assert.equal(writes.length,1)
+  const other=await store.createTask({title:'核实',workspaceId:'work',assignee:bot.id,status:'todo'})
+  host.permissionPresets={async setPreset({sessionId,preset}){writes.push([sessionId,preset])}}
+  const second=await service.newTaskSession(other.id)
+  assert.deepEqual(writes[1],[second.sessionId,'workspace-write'])
+  await store.setTaskPermission('inherit')
+  const third=await service.newTaskSession(other.id)
+  assert.notEqual(third.sessionId,second.sessionId)
+  assert.equal(writes.length,2)
+  await assert.rejects(store.setTaskPermission('other'),/不支持/)
+  assert.equal(await store.taskPermission(),'inherit')
+})
+
+test('权限预设设置失败时停止派发，不降级成免审批',async t=>{
+  const {store,service,bot,host,prompts}=await setup(t)
+  await store.setTaskPermission('workspace-write')
+  host.permissionPresets={async set(){throw new Error('拒绝变更权限')}}
+  host.approval={setPolicy(){assert.fail('不可覆盖审批策略')}}
+  const task=await store.createTask({title:'检查',workspaceId:'work',assignee:bot.id,status:'todo'})
+  const result=await service.dispatchTask(task.id).catch(error=>({ok:false,error:error.message}))
+  assert.equal(result.ok,false)
+  assert.match(result.error,/拒绝变更权限/)
+  assert.equal(prompts.length,0)
+})

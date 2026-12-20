@@ -85,6 +85,7 @@ export function formatRoomDeltaPrompt({ room, bot, messages, peerBots, workspace
 export function createRoomService({ store, service, memory, storageDir, emit = () => {}, log = () => {}, runTurn }) {
   const roomsDir = join(storageDir, 'rooms')
   const writeQueues = new Map()
+  const turns = new Map()
   const activeControllers = new Map() // key `${roomId}:${botId}` -> { abort, sessionId }
   const liveProgress = new Map() // key `${roomId}:${botId}` -> { roomId, botId, status, startedAt, stage, tool, detail, preview, sessionId, updatedAt }
   const acpWaiters = new Map() // sessionId -> { resolve, reject }
@@ -144,6 +145,9 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
         replyTo: input.replyTo ? String(input.replyTo) : null,
         backingSessionId: input.backingSessionId ? String(input.backingSessionId) : null,
         taskCard: input.taskCard || null,
+        ...(input.analysisOrigin ? { analysisOrigin: input.analysisOrigin } : {}),
+        ...(input.taskRef ? { taskRef: input.taskRef } : {}),
+        ...(input.analysisResult ? { analysisResult: input.analysisResult } : {}),
         hop: Number.isInteger(input.hop) ? input.hop : 0,
         at: Date.now(),
       }
@@ -216,12 +220,12 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     return true
   }
 
-  async function executeBotTurn({ room, bot, prompt, messages, hop, signal, onProgress }) {
+  async function executeBotTurn({ room, bot, prompt, messages, trigger, quoted, hop, signal, onProgress }) {
     if (typeof runTurn === 'function') {
-      return runTurn({ room, bot, prompt, messages, hop, signal, onProgress })
+      return runTurn({ room, bot, prompt, messages, trigger, quoted, hop, signal, onProgress })
     }
     if (typeof service.isRealtimeBot === 'function' && service.isRealtimeBot(bot) && typeof service.realtime === 'function' && service.realtime()) {
-      return service.realtime().runRoomTurn({ room, bot, prompt, messages, hop, signal, onProgress })
+      return service.realtime().runRoomTurn({ room, bot, prompt, messages, trigger, quoted, hop, signal, onProgress })
     }
     const { sessionId, acp } = await service.ensureRoomBotSession(room, bot)
     if (signal?.aborted) throw new Error('已取消发言')
@@ -261,9 +265,20 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     return { text: String(text || '').trim(), sessionId }
   }
 
-  async function invokeRoomBot(roomId, botId, hop) {
-    const key = `${roomId}:${botId}`
-    if (activeControllers.has(key)) return null
+  // Serialise a member's turns, not the whole room. A second mention
+  // while the first answer streams must still receive its own response.
+  function enqueue(roomId, botId, hop, trigger) {
+    const key = roomId + ':' + botId
+    const previous = turns.get(key) || Promise.resolve()
+    const next = previous.catch(() => {}).then(() => invokeRoomBot(roomId, botId, hop, trigger))
+    turns.set(key, next)
+    const cleanup = () => { if (turns.get(key) === next) turns.delete(key) }
+    next.then(cleanup, cleanup)
+    return next
+  }
+
+  async function invokeRoomBot(roomId, botId, hop, trigger) {
+    const key = roomId + ':' + botId
     const room = await store.getRoom(roomId)
     if (!room || !room.botIds.includes(botId)) return null
     const bot = await store.getBot(botId)
@@ -282,35 +297,41 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     try {
       const cursor = room.botCursors?.[botId] || { lastSyncedSeq: 0, sessionId: null }
       const all = await readAllMessages(roomId)
-      const delta = all.filter((m) => m.seq > (cursor.lastSyncedSeq || 0))
-      const messages = delta.length ? delta.slice(-40) : all.slice(-10)
+      const quoted = trigger.replyTo && all.find(m => m.id === trigger.replyTo)
+      const delta = all.filter(m => m.id === trigger.id || (m.seq > (cursor.lastSyncedSeq || 0) &&
+        (m.seq <= trigger.seq || (m.sender.kind === 'bot' && m.replyTo === trigger.id))))
+      const messages = delta.slice(-40)
+      if (!messages.some(m => m.id === trigger.id)) messages.unshift(trigger)
+      if (quoted && !messages.includes(quoted)) messages.unshift(quoted)
       const allBots = await store.listBots()
       const peerBots = allBots.filter((b) => !b.archived && b.id !== bot.id && room.botIds.includes(b.id))
       const workspaces = typeof service.listWorkspaces === 'function' ? await service.listWorkspaces().catch(() => []) : []
       const workspace = room.workspaceId ? workspaces.find((w) => w.id === room.workspaceId) : null
 
       const prompt = formatRoomDeltaPrompt({ room, bot, messages, peerBots, workspace })
-      const { text, sessionId } = await executeBotTurn({
+      const { text, sessionId, analysisOrigin, taskRef } = await executeBotTurn({
         room,
         bot,
         prompt,
-        messages,
+        messages, trigger, quoted,
         hop,
         signal: abort.signal,
         onProgress: (patch) => updateBotProgress(roomId, botId, patch),
       })
+      if (abort.signal.aborted) return null
       const finalText = text || '（已完成本轮处理，无文本回复）'
 
       const replyMsg = await appendMessage(roomId, {
         sender: { kind: 'bot', id: bot.id, name: bot.name, icon: bot.icon },
-        text: finalText,
+        text: finalText, replyTo: trigger.id, analysisOrigin, taskRef,
         backingSessionId: sessionId || cursor.sessionId || null,
         hop,
       })
 
       await setBotStatus(roomId, botId, 'idle', {
         sessionId: sessionId || cursor.sessionId || null,
-        lastSyncedSeq: replyMsg.seq,
+        // Do not skip human messages sent while this answer was pending.
+        lastSyncedSeq: replyMsg.seq === messages.at(-1)?.seq + 1 ? replyMsg.seq : trigger.seq,
       })
 
       // Bot-to-bot @relay with hop circuit breaker
@@ -318,7 +339,7 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
       if (nextTargets.length) {
         const limit = room.maxHops ?? 3
         if (hop < limit) {
-          void dispatchTargets(roomId, nextTargets, hop + 1)
+          void dispatchTargets(roomId, nextTargets, hop + 1, replyMsg)
         } else {
           await appendMessage(roomId, {
             sender: { kind: 'system', id: 'system', name: '系统' },
@@ -345,15 +366,15 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     }
   }
 
-  async function dispatchTargets(roomId, botIds, hop) {
+  async function dispatchTargets(roomId, botIds, hop, trigger) {
     const room = await store.getRoom(roomId)
     if (!room || !botIds.length) return []
     if (room.dispatchMode === 'parallel') {
-      return Promise.all(botIds.map((botId) => invokeRoomBot(roomId, botId, hop)))
+      return Promise.all(botIds.map((botId) => enqueue(roomId, botId, hop, trigger)))
     }
     const results = []
     for (const botId of botIds) {
-      results.push(await invokeRoomBot(roomId, botId, hop))
+      results.push(await enqueue(roomId, botId, hop, trigger))
     }
     return results
   }
@@ -366,6 +387,13 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     const allBots = await store.listBots()
     const roomBots = allBots.filter((b) => !b.archived && room.botIds.includes(b.id))
     const mentionedBotIds = extractMentionedBotIds(content, mentions, roomBots)
+    if (replyTo) {
+      const quoted = (await readAllMessages(roomId)).find(m => m.id === replyTo)
+      if (!quoted) throw new Error('该群里找不到要回复的消息。')
+      if (!mentionedBotIds.length && quoted.sender.kind === 'bot' && roomBots.some(b => b.id === quoted.sender.id)) {
+        mentionedBotIds.push(quoted.sender.id)
+      }
+    }
     const msg = await appendMessage(roomId, {
       sender,
       text: content,
@@ -380,7 +408,7 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     // Fire-and-forget dispatch so HTTP returns immediately; SSE delivers replies live.
     let dispatchPromise = Promise.resolve([])
     if (mentionedBotIds.length) {
-      dispatchPromise = dispatchTargets(roomId, mentionedBotIds, 1).catch((err) => {
+      dispatchPromise = dispatchTargets(roomId, mentionedBotIds, 1, msg).catch((err) => {
         log('room dispatch error', err)
         return []
       })
@@ -403,6 +431,7 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
 
   async function resetBot(roomId, botId) {
     await stopBot(roomId, botId)
+    service.realtime?.()?.resetRoomActor?.(roomId, botId)
     const room = await store.getRoom(roomId)
     if (!room) throw new Error('群聊不存在。')
     const oldSession = room.botCursors?.[botId]?.sessionId
@@ -414,20 +443,22 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     return { ok: true, rewindSeq }
   }
 
-  async function postProactiveBotMessage(roomId, { bot, text, backingSessionId = null, taskCard = null, hop = 1 } = {}) {
+  async function postProactiveBotMessage(roomId, { bot, text, backingSessionId = null, taskCard = null, replyTo = null, analysisResult, hop = 1 } = {}) {
     const cleanText = String(text || '').trim()
     if (!cleanText || !bot) return null
     const room = await store.getRoom(roomId)
-    if (!room) return null
+    if (!room || !room.botIds.includes(bot.id) || room.archived) return null
     const msg = await appendMessage(room.id, {
       sender: { kind: 'bot', id: bot.id, name: bot.name, icon: bot.icon },
       text: cleanText,
-      backingSessionId,
+      backingSessionId, replyTo, analysisResult,
       taskCard,
       hop,
     })
     await store.setRoomBotCursor(room.id, bot.id, { lastSyncedSeq: msg.seq }).catch(() => {})
 
+    // @ names in a task result or question are quoted data, not a handoff.
+    if (taskCard) return msg
     // Support proactive Bot-to-Bot @relay inside the Room with maxHops circuit breaker
     const allBots = await store.listBots()
     const peerBots = allBots.filter((b) => !b.archived && b.id !== bot.id && room.botIds.includes(b.id))
@@ -435,7 +466,7 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     if (nextTargets.length) {
       const limit = room.maxHops ?? 3
       if (hop < limit) {
-        void dispatchTargets(room.id, nextTargets, hop + 1)
+        void dispatchTargets(room.id, nextTargets, hop + 1, msg)
       }
     }
     return msg
@@ -446,11 +477,17 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     const room = await store.getRoom(task.sourceRoomId)
     if (!room) return null
     const summary = note || `任务 ${task.id}「${task.title}」状态更新为 ${task.status}`
+    // For a realtime dispatch the board card also serves as the bot's
+    // receipt. Keep other system notices attributed to the board.
+    const owner = task.createdBy
+    const dispatched = task.status === 'in_progress' && owner?.kind === 'bot' &&
+      room.botIds.includes(owner.id) && task.conversationId === 'room:' + room.id + ':' + owner.id
     return appendMessage(room.id, {
-      sender: { kind: 'system', id: 'system', name: '任务板' },
-      text: summary,
+      sender: dispatched ? owner : { kind: 'system', id: 'system', name: '任务板' },
+      text: task.resuming ? task.id + ' 已继续执行' : summary,
       taskCard: {
-        taskId: task.id,
+        ...(task.resuming && { resuming:true }),
+        taskId: task.id, revision: task.taskRevision || 1, round: task.activeRoundId,
         title: task.title,
         status: task.status,
         assignee: task.assignee,

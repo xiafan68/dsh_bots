@@ -34,6 +34,7 @@ export function createRealtimeEventBus({ storageDir = '', log = () => {} } = {})
         p1: [],
         p2: [], // coalesced by key `${task_id}:${execution_id}`
         draining: false,
+        pending: new Set(),
         seenIds: new Set(),
         seenOrder: [],
         execSeqWatermarks: new Map(), // executionId -> last sequence
@@ -202,13 +203,21 @@ export function createRealtimeEventBus({ storageDir = '', log = () => {} } = {})
     return () => globalListeners.delete(listener)
   }
 
+  function background(conversationId, run) {
+    const box = getMailbox(conversationId)
+    const work = Promise.resolve().then(run)
+      .catch(err => log('realtime background execution failed', err))
+      .finally(() => box.pending.delete(work))
+    box.pending.add(work)
+  }
+
   async function flush(conversationId) {
     const box = mailboxes.get(conversationId)
     if (!box) return
-    await box.writeChain
-    while (box.draining || box.p0.length || box.p1.length || box.p2.length) {
+    while (box.pending.size || box.draining || box.p0.length || box.p1.length || box.p2.length) {
       await new Promise((r) => setTimeout(r, 10))
     }
+    await box.writeChain
   }
 
   function dispose() {
@@ -222,6 +231,7 @@ export function createRealtimeEventBus({ storageDir = '', log = () => {} } = {})
     subscribe,
     onAny,
     replayEvents,
+    background,
     flush,
     dispose,
   }

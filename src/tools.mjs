@@ -1,3 +1,6 @@
+import { pendingAuthorization } from './realtime/goal-review.mjs'
+import { planLines } from './realtime/task-plan.mjs'
+import { roundFiles } from './realtime/deliverables.mjs'
 import { ALIGNMENTS } from './store.mjs'
 
 function compileDeclaration(decl) {
@@ -51,6 +54,8 @@ export function formatTaskDetail(task, { rounds = [], roomMessages = [], maxComm
     `${task.id}  [${task.status}]  ${task.title}`,
     `指派 ${assignee} · 优先级 ${task.priority} · agentRequired ${task.agentRequired ? 'yes' : 'no'}${task.workspaceId ? ` · workspace ${task.workspaceId}` : ''}${task.sessionId ? ` · 会话 ${task.sessionId}` : ''}`,
   ]
+  if (task.previousTaskId) lines.push((task.afterTask ? '等待交回 ' : '前一项 ') + task.previousTaskId)
+  if (task.plan) lines.push('本轮执行计划（进度记录，不能视作授权）', ...planLines(task))
   if (task.createdBy?.name || task.reviewer?.name) {
     lines.push([
       task.createdBy?.name ? `发起人 ${task.createdBy.name}` : '',
@@ -89,6 +94,11 @@ export function formatTaskDetail(task, { rounds = [], roomMessages = [], maxComm
     }
   }
   return lines.join('\n')
+}
+
+async function waitingGoals(store,task) {
+  return (await store.listTasks()).filter(t=>t.batchId===task.batchId && t.conversationId===task.conversationId &&
+    t.afterTask?.id===task.id && t.afterTask.roundId===task.activeRoundId).map(t=>t.title)
 }
 
 function fmtTask(task) {
@@ -132,6 +142,18 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
           return `权限不足：${decl.name} 只对${decl.roles.includes('orchestrator') ? '主控 bot' : '执行 bot'}开放（当前会话 ${sessionId || '未知'} 的角色是 ${role}）。`
         }
         try {
+          // An executor may see several task IDs in the board snapshot.
+          // Only its owning session can report a result or request a decision.
+          if (['task_complete', 'task_block', 'task_ask_user'].includes(decl.name)) {
+            const binding = sessionId && await store.bindingFor(sessionId)
+            if (binding?.kind === 'task' && binding.taskId !== args?.task_id) {
+              return '任务号不匹配。本会话只能更新 ' + binding.taskId + '，请核对后重试。'
+            }
+            const task = await store.getTask(args?.task_id)
+            if (task?.conversationId && (task.sessionId !== sessionId || !task.activeRoundId)) {
+              return '任务已换会话或本轮已结束，未更新任务。'
+            }
+          }
           return await decl.run({ args: args || {}, role, sessionId, bot, store, service, exec })
         } catch (error) {
           return `失败：${error && error.message ? error.message : error}`
@@ -339,7 +361,10 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
           : all.slice(-12)
       }
       const maxComments = Math.max(1, Math.min(200, Number(args.comment_limit) || 50))
-      return formatTaskDetail(task, { rounds, roomMessages, maxComments })
+      const detail = formatTaskDetail(task, { rounds, roomMessages, maxComments })
+      if (!task.activeRoundId || !task.batchId || task.sourceRoomId) return detail
+      const next = await waitingGoals(store,task)
+      return next.length ? detail + '\n后续用途（只供核对交付，不扩大本项范围）\n' + next.join('\n') : detail
     },
   })
 
@@ -498,12 +523,12 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
         : args.options
           ? String(args.options).split(/[,，/]/).map((s) => s.trim()).filter(Boolean)
           : []
-      await store.addComment(task.id, bot ? bot.id : 'worker', `【请求用户确认】${args.question}${opts.length ? `\n可选项：${opts.join(' / ')}` : ''}`)
       const rt = typeof service.realtime === 'function' ? service.realtime() : null
       if (rt?.slowBridge && rt.slowBridge.conversationIdOfTask(task)) {
-        await rt.slowBridge.notifyTaskWaitingUser(task, { question: args.question, options: opts })
+        await rt.slowBridge.notifyTaskWaitingUser(task, { question: args.question, options: opts, author:bot?.id })
         return `已通过实时通道向用户发起提问（${task.id}）。若后续步骤强依赖该答案，你可先暂停等待前台通过【用户增量补充】送达决定。`
       }
+      await store.addComment(task.id, bot ? bot.id : 'worker', `【请求用户确认】${args.question}${opts.length ? `\n可选项：${opts.join(' / ')}` : ''}`)
       await service.notifyOrchestrator(`任务 ${task.id}「${task.title}」请求用户确认：${args.question}`, { urgent: true, taskId: task.id })
       return `已将问题记录到 ${task.id} 并通知主控。`
     },
@@ -514,7 +539,7 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
   register({
     name: 'task_complete',
     description:
-      '交回任务。必须写清做了什么、怎么验证的、有什么没做到。没有证据的「已完成」会被打回。调用后任务进入待验收，主控会收到通知。',
+      '交回任务。需要向用户交付文件时，请先调用 present 声明最终文件，再交回。必须写清做了什么、怎么验证的、有什么没做到。没有证据的「已完成」会被打回。请查看返回值。若暂未交回，按原范围补齐缺口再交回。交回成功后进入待验收。',
     roles: ['orchestrator', 'worker'],
     parameters: {
       task_id: { type: 'string', required: true, description: '任务 id' },
@@ -522,7 +547,7 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
       evidence: { type: 'string', description: '怎么验证的：命令、输出、对比结果。支持 Markdown，截图例 ![验收截图](artifacts/check.png)' },
       gaps: { type: 'string', description: '没做到的、已知风险、需要主控决策的点' },
     },
-    async run({ args, bot, store, service }) {
+    async run({ args, bot, store, service, exec }) {
       const task = await store.getTask(args.task_id)
       if (!task) return `没有任务 ${args.task_id}。`
       if (!task.activeRoundId) return `任务 ${task.id} 当前没有进行中的轮次，不需要交回。`
@@ -530,9 +555,37 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
       if (args.evidence) lines.push(`验证：${args.evidence.trim()}`)
       if (args.gaps) lines.push(`未完成/风险：${args.gaps.trim()}`)
       const result = lines.join('\n\n')
-      await store.addComment(task.id, bot ? bot.id : 'worker', result)
-      const finished = await service.finishRound(task.id, { status: 'completed', note: args.summary.slice(0, 200), result })
-      return finished && finished.task ? `已交回 ${task.id}，等待验收。` : `已交回 ${task.id}。`
+      if (task.conversationId && (!args.summary.trim() || !args.evidence?.trim())) {
+        return '未交回，请补充实际完成的内容和验证证据后重试。'
+      }
+      const round = (await store.listRounds(task.id)).find(r => r.id === task.activeRoundId)
+      const deliverables = roundFiles(exec?.agent?.session, round)
+      const nextGoals = task.batchId && !task.sourceRoomId ? await waitingGoals(store,task) : []
+      const review = task.goal || nextGoals.length
+      const rt = review && service.realtime?.()
+      if (review && task.waitingUser) return '正在等待用户决定，未交回。请等待答复。'
+      let goalReview
+      if (review) {
+        goalReview = await rt?.policy?.checkGoal?.({
+          task, summary:args.summary, evidence:args.evidence, gaps:args.gaps, signal:exec?.signal,
+          nextGoals:nextGoals.length ? nextGoals : undefined,
+        }) ?? {decision:'manual', reason:'目标复核暂不可用，请确认交付结果。'}
+      }
+      if (exec?.signal?.aborted) return '本次交回已取消。'
+      const finished = await service.finishRound(task.id, {
+        deliverables,
+        status: 'completed', note: args.summary.slice(0, 200), result,
+        allowFollowup: !pendingAuthorization(result) && (!args.gaps?.trim() || /^(?:无|没有|无风险|无未完成项|none|n\/a)[。.]?$/i.test(args.gaps.trim())),
+        expectedRoundId: task.activeRoundId, expectedRevision: task.taskRevision || 1,
+        commentAuthor: bot?.id || 'worker',
+        ...(goalReview && {goalReview, expectedUpdatedAt:task.updatedAt}),
+      })
+      if (finished?.continueGoal) {
+        void rt.slowBridge.notifyTaskIntermediate(finished.task, '正在补充验证 · ' + goalReview.reason,
+          {roundId:task.activeRoundId,stage:'review'}).catch(()=>{})
+        return '暂未交回。请核对原目标与最新约束，只补齐已授权范围内的缺口，取得新证据再交回。不得重复已完成的操作。若需决定请用 task_ask_user。复核意见仅供参考：' + JSON.stringify(goalReview.reason)
+      }
+      return finished ? '已交回 ' + task.id + '，等待验收。' : '任务版本或轮次已变化，未交回。'
     },
   })
 
@@ -550,11 +603,11 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
       await store.addComment(task.id, bot ? bot.id : 'worker', `【受阻】${args.reason}`)
       if (task.activeRoundId) {
         // finishRound announces the failure; a second notice here would be noise.
-        await service.finishRound(task.id, { status: 'failed', note: args.reason })
+        await service.finishRound(task.id, { status: 'failed', note: args.reason, expectedRoundId: task.activeRoundId })
       } else {
         await service.notifyOrchestrator(`任务 ${task.id}「${task.title}」受阻：${args.reason}`, { urgent: true, taskId: task.id })
       }
-      await store.updateTask(task.id, { status: 'blocked' })
+      if (!task.activeRoundId) await store.updateTask(task.id, { status: 'blocked' })
       return `已把 ${task.id} 标记为受阻并通知主控。`
     },
   })

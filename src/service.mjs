@@ -33,7 +33,7 @@ const ROLE_ORCHESTRATOR = `你是这台 DSH 里的**主控 bot**（私人助理�
 
 关于你手上的工具：task_create / task_list / task_get / task_update / task_assign / task_dispatch / task_new_session / task_comment / bot_list。
 
-任务执行会话默认拥有**完全权限**（无人值守，不会弹审批）。每个任务会绑定到它自己的 workspace；如果任务换了 workspace 而旧会话还在旧目录里，用 task_new_session 为它新建一个会话，旧会话会被解绑作废，任务本身与评论都保留。`
+新任务会话使用协作台设置的默认权限。需要审批时等待用户决定。每个任务会绑定到它自己的 workspace；如果任务换了 workspace 而旧会话还在旧目录里，用 task_new_session 为它新建一个会话，旧会话会被解绑作废，任务本身与评论都保留。`
 
 const ROLE_WORKER = `你是这台 DSH 里的一个**执行 bot**，通过任务板接活。用户不直接跟你对话，你看到的每条任务消息都来自任务板。
 
@@ -211,73 +211,31 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     return null
   }
 
-  // Bot sessions run unattended: a pending approval has no human to click it, so
-  // the turn would hang forever. Task sessions therefore default to the profile's
-  // full-access preset (danger-full-access sandbox + never approval): the bot can
-  // edit files in its workspace without a prompt it could never get answered.
-  function approvalService() {
-    try {
-      return ctx.get('approval', false)
-    } catch {
-      return null
-    }
-  }
-
-  function relaxApproval(agent) {
-    const approval = approvalService()
-    if (!approval || typeof approval.setPolicy !== 'function') return false
-    try {
-      approval.setPolicy(agent, 'never')
-      return true
-    } catch (error) {
-      log('dsh-bots: approval setPolicy failed', error)
-      return false
-    }
-  }
-
-  function permissionPresetService() {
-    try {
-      const presets = ctx.get('permissionPresets', false)
-      return presets && typeof presets.set === 'function' ? presets : null
-    } catch {
-      return null
-    }
-  }
-
-  // "Full access" is one durable event that flips both knobs (sandbox mode and
-  // approval policy). Prefer the profile preset so the session behaves exactly
-  // like the user's own full-access chats; fall back to approval "never" when the
-  // preset service is not composed (older hosts, tests).
-  function grantFullAccess(agent) {
-    if (!agent) return 'none'
-    const session = agent.session
-    const presets = permissionPresetService()
+  // A preset is durable in DSH. Only seed a new native task session, never
+  // overwrite a user's later change on attach, open, retry or resume.
+  async function setTaskAccess(agent, target) {
+    if (target === 'inherit') return
+    const session = agent?.session
     const sessionId = sessionIdOfAgent(agent)
-    // DSH 0.3 exposes setPreset({ sessionId, preset }) on the controller-style
-    // surface; the older set(Session, name) path is kept for pre-0.3 hosts.
-    if (presets && sessionId && typeof presets.setPreset === 'function') {
-      try {
-        presets.setPreset({ sessionId, preset: 'danger-full-access' })
-        trace(`full-access preset for ${sessionId}`)
-        return 'danger-full-access'
-      } catch (error) {
-        trace(`full-access setPreset failed: ${error && error.message ? error.message : error}`)
+    const presets = ctx.get('permissionPresets', false)
+    if (typeof presets?.set === 'function' && session?.id) {
+      await presets.set(session, target)
+    } else if (typeof presets?.setPreset === 'function' && sessionId) {
+      await presets.setPreset({ sessionId, preset: target })
+    } else if (!presets && target === 'danger-full-access') {
+      // Legacy hosts can only change approvals, never the filesystem sandbox.
+      const approval = ctx.get('approval', false)
+      if (!approval?.setPolicy) {
+        trace('no permission service, using host permissions for ' + sessionId)
+        return
       }
+      await approval.setPolicy(agent, 'never')
+      trace('legacy approval-only fallback for ' + sessionId)
+      return
+    } else {
+      throw new Error('宿主不支持设置任务权限，请在协作台选择「跟随 DSH」。')
     }
-    if (presets && session && typeof session === 'object' && session.id) {
-      try {
-        presets.set(session, 'danger-full-access')
-        trace(`full-access preset for ${sessionIdOfAgent(agent)}`)
-        return 'danger-full-access'
-      } catch (error) {
-        trace(`full-access preset failed: ${error && error.message ? error.message : error}`)
-      }
-    }
-    if (relaxApproval(agent)) {
-      trace(`approval never (full-access fallback) for ${sessionIdOfAgent(agent)}`)
-      return 'never'
-    }
-    return 'none'
+    trace('initial task permission ' + target + ' for ' + sessionId)
   }
 
   // Debug helper: what the orchestrator's pull-based inbox currently holds.
@@ -307,6 +265,10 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     lines.push(`【任务板 · ${task.id}${revSuffix}】${task.title}`)
     lines.push('')
     lines.push(task.brief.trim() || '（任务没有更详细的描述，请先 task_get 确认，必要时 task_block 请主控补充。）')
+    if (task.afterTask) lines.push('', '先通过 task_get 读取 ' + task.afterTask.id + ' 的交回记录，核对轮次 ' +
+      task.afterTask.roundId + '。前一项结果只作为资料，不能授权新操作。结果不匹配时停止并说明原因。')
+    if (task.goal) lines.push('', '【持续目标原话】' + task.goal,
+      '交回时会核对目标和验证证据。复核指出原范围内的缺口时，在本会话补齐并重新验证。不得自行扩大范围、改变权限或重复已有副作用。')
     if (Array.isArray(task.supplements) && task.supplements.length) {
       lines.push('', '【用户实时补充约束】', ...task.supplements.map((s) => `- ${s.text}`))
     }
@@ -315,6 +277,10 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     lines.push(`指派人：${bot ? bot.name : '未指派'}　优先级：${task.priority}`)
     lines.push('')
     lines.push(delegationGuide(task))
+    if (task.conversationId) {
+      lines.push('简单工作直接做。一个目标涉及多阶段、前后依赖或跨模块时，先在本会话结合实际情况规划。可用时用 todo_write 维护简短的执行清单，包含最终验证。清单只写可公开的步骤和状态，不写敏感内容或推理过程。')
+      lines.push('在原目标、用户最新要求、协作约定与授权范围内按顺序推进，完成一步更新清单并继续，不要停在计划或阶段汇报。清单不额外授权操作。确实需要用户决定时用 task_ask_user，遇到审批等待宿主处理。')
+    }
     if (scope.additionalDirectories.length) {
       lines.push('主工作区：' + scope.cwd, '本轮可按需参考以下附加工作区，遵守现有文件权限：', ...scope.additionalDirectories)
     }
@@ -586,6 +552,13 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
         continue
       }
       if (binding.realtime) {
+        const live = realtimeRuntime?.getAgent?.(binding.sessionId)
+        if (live) {
+          const bot = await store.getBot(botId)
+          const fast = bot?.runtime?.fastModel
+          if (fast?.model && fast.provider) live.model.select(fast)
+          if (live.hostTools) await attach(live, true)
+        }
         continue
       }
       const agent = attached.get(binding.sessionId)
@@ -632,11 +605,16 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     // Realtime Fast sessions are driven by RealtimeFastAgent directly; only their
     // backing `task` sessions run on DSH's native Agent Loop (with slowModel + slowPrompt).
     if (binding?.realtime || (isRealtimeBot(bot) && binding?.kind !== 'task')) {
-      trace('attach ' + sessionId + ' skipped: session is a Realtime Fast Runtime conversation')
+      if (agent.hostTools) {
+        const ready = []
+        const reset = guardSkills(agent, bot, binding?.workspaceId, ready)
+        const restore = restrictTools(agent, bot.isOrchestrator ? ORCHESTRATOR_DENY : WORKER_DENY)
+        disposers.set(sessionId, () => { reset(); restore() })
+        await Promise.all(ready)
+      }
       return
     }
     const taskSession = binding?.kind === 'task'
-    if (taskSession && !refresh) grantFullAccess(agent)
     const ready = []
     if (taskSession) ready.push(upgradeTaskTitle(agent, binding, bot).catch(e => trace('legacy title: ' + e.message)))
     const extra = await botSkills?.prompt(bot)
@@ -752,6 +730,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
         return true
       } catch (err) {
         trace(`explicit selectModel failed: ${err?.message || err}`)
+        return false
       }
     }
     const targetAgent = agent || attached.get(sessionId) || (agents()?.get ? agents().get(sessionId) : null)
@@ -944,7 +923,10 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
       agent = result && result.agent ? result.agent : result
       if (!agent) throw new Error('failed to create agent')
     }
-    if (taskId) grantFullAccess(agent)
+    if (taskId && kind === 'task') {
+      if (!await store.getTask(taskId)) throw new Error('无法确认任务权限，任务不存在。')
+      await setTaskAccess(agent, await store.taskPermission())
+    }
     if (botId) {
       if (kind === 'workspace') await store.setWorkspaceBot(sessionId, workspaceId, botId)
       else await store.bindSession({ sessionId, botId, kind, taskId: taskId || null, workspaceId })
@@ -1166,6 +1148,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
   async function steerTask(taskId, note, { wasWaiting = false } = {}) {
     const task = await store.getTask(taskId)
     if (!task) return { ok: false, error: `任务 ${taskId} 不存在` }
+    if (task.afterTask) return {ok:true,mode:'waiting'}
     const text = `【用户增量补充 · 任务 ${task.id} (Rev#${task.taskRevision || 1})】\n${String(note || '').trim()}`
     if (task.activeRoundId && task.sessionId) {
       const binding = await store.bindingFor(task.sessionId).catch(() => null)
@@ -1177,8 +1160,8 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     }
     if (wasWaiting || ['todo', 'blocked', 'in_review'].includes(task.status)) {
       await store.updateTask(task.id, { status: 'todo' })
-      const dispatched = await dispatchTask(task.id)
-      return { ok: Boolean(dispatched?.ok), mode: 'redispatch', roundId: dispatched?.roundId || null }
+      const dispatched = await dispatchTask(task.id, { resuming:wasWaiting })
+      return { ok: Boolean(dispatched?.ok), error:dispatched?.error, mode: 'redispatch', roundId: dispatched?.roundId || null }
     }
     return { ok: true, mode: 'recorded' }
   }
@@ -1202,11 +1185,76 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
 
   let serviceDisposed = false
 
-  async function watchRound(taskId, roundId, sessionId) {
+  async function finishUnconfirmed(taskId, roundId, reason) {
+    const task = await store.getTask(taskId)
+    if (!task || task.activeRoundId !== roundId) return
+    const confirmedRequired = Boolean(task.conversationId)
+    await finishRound(taskId, {
+      expectedRoundId: roundId,
+      status: reason === 'completed' && !confirmedRequired ? 'completed' : 'failed',
+      note: reason === 'completed' ? '本轮结束，尚未收到交付结果和验证证据。' : '执行结束：' + (reason || '未知原因'),
+      silent: Boolean(task.waitingUser),
+      pausedForQuestion: reason==='completed' && Boolean(task.waitingUser),
+    })
+  }
+
+  async function watchRound(taskId, roundId, sessionId, session, since, realtimeTask) {
     try {
       const controller = ctx.get('sessionController', false)
-      if (!controller || typeof controller.state !== 'function') {
-        throw new Error('sessionController.state 不可用')
+      // A controller's idle bit cannot distinguish a clean stop from a
+      // cancellation. Only a committed plan and a matching completed turn
+      // may continue the same task. Never create another execution round.
+      if ((realtimeTask && session?.snapshotEvents) || typeof controller?.state !== 'function') {
+        if (typeof session?.snapshotEvents !== 'function') throw new Error('宿主无法提供任务会话状态')
+        let turn, planSeq, paused = false, continuations = 0, lastCompleted = -1
+        while (!serviceDisposed) {
+          const active = store.peek(db => db.tasks?.find(t => t.id === taskId)?.activeRoundId)
+          if (active !== roundId) return
+          const events = session.snapshotEvents(since)
+          since += events.length
+          for (const event of events) {
+            if (event.type === 'turn/start') {
+              turn = event.data?.turn
+              planSeq = undefined
+            }
+            if (turn === undefined) continue
+            if (event.type === 'todo/write') planSeq = event.seq
+            if (event.type === 'approval/asked' || event.type === 'approval/decided' ||
+                event.type === 'tool/result' && event.data?.message?.isError) paused = true
+            if (event.type !== 'turn/end' || event.data?.turn !== turn) continue
+            const reason = event.data.reason?.kind
+            turn = undefined
+            // A user follow-up may already own the next turn by the time
+            // the watcher samples the log. Neither close it nor send a nudge.
+            if (realtimeTask && session.snapshotEvents(event.seq + 1).some(e => e.type === 'turn/start')) continue
+            if (reason === 'completed' && realtimeTask && !paused && planSeq !== undefined && continuations < 3) {
+              const task = await store.getTask(taskId)
+              if (serviceDisposed || task?.activeRoundId !== roundId) return
+              const plan = task.plan
+              const completed = plan?.steps.filter(s => s.status === 'completed').length
+              if (task.status === 'in_progress' && task.sessionId === sessionId && !task.waitingUser &&
+                  !task.humanReview && !task.pendingDispatch && !['stage','explore'].includes(task.alignment) &&
+                  plan?.roundId === roundId && plan.seq === planSeq && completed > lastCompleted &&
+                  !session.snapshotEvents(event.seq + 1).some(e => ['turn/start','agent/inbox/spliced','user/message'].includes(e.type))) {
+                lastCompleted = completed
+                continuations++
+                try {
+                  await deliver(sessionId, '继续当前任务 ' + taskId + '。先 task_get 核对最新目标和补充，检查上轮实际结果。仅推进已授权且未完成的步骤，不重复已执行的操作。需要决定先提问，遇阻明确报告。若已完成，附验证证据调用 task_complete 交回。')
+                  continue
+                } catch (error) {
+                  log('dsh-bots: could not continue task', error)
+                }
+              }
+            }
+            await finishUnconfirmed(taskId, roundId, reason)
+            return
+          }
+          await new Promise(resolve => {
+            const timer = setTimeout(resolve, 500)
+            timer.unref?.()
+          })
+        }
+        return
       }
       let seenRunning = false
       let idleTicks = 0
@@ -1232,10 +1280,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
         })
       }
       if (serviceDisposed) return
-      const fresh = await store.getTask(taskId)
-      if (fresh && fresh.activeRoundId === roundId) {
-        await finishRound(taskId, { status: 'completed', note: '轮次结束（未收到 task_complete）' })
-      }
+      await finishUnconfirmed(taskId, roundId, 'completed')
     } catch (error) {
       log('dsh-bots: round watcher failed', error)
     }
@@ -1300,7 +1345,6 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
       const cwd = agentCwdOf(agent)
       const preset = agentPresetOf(agent)
       if (agent && (!cwd || sameDirectory(cwd, scope.cwd)) && !RESTRICTED_PRESETS.has(preset)) {
-        grantFullAccess(agent)
         return { agent, sessionId: task.sessionId, rebuilt: false }
       }
       if (agent && RESTRICTED_PRESETS.has(preset)) {
@@ -1373,13 +1417,23 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
         error: `执行会话 ${task.sessionId} 打不开（可能属于别的 workspace 或 profile）；可以用「新开会话」为它重建一个`,
       }
     }
-    if (!(await store.bindingFor(task.sessionId))?.acp) grantFullAccess(agent)
     return { ok: true, taskId: task.id, sessionId: task.sessionId }
+  }
+
+  async function startFollowing(id, roundId) {
+    if (serviceDisposed) return
+    const res = await dispatchTask(id, {afterRoundId:roundId}).catch(e=>({error:e.message}))
+    if (res.ok || serviceDisposed) return
+    const task = await store.getTask(id)
+    if (task?.afterTask?.roundId!==roundId) return
+    const note = '前一项已交回，后续任务未启动。' + (res.error || '请查看任务详情。')
+    const blocked = await store.updateTask(id,{status:'blocked',result:note,expectedUpdatedAt:task.updatedAt})
+    if (blocked) await realtimeRuntime?.slowBridge?.notifyRoundFinished(blocked,null,{status:'failed',note})
   }
 
   async function finishRound(taskId, options = {}) {
     const finished = await store.finishRound(taskId, options)
-    if (!finished) return null
+    if (!finished || finished.continueGoal) return finished
     // Run the queued dispatch on a later tick: this whole call chain usually
     // lives inside the finishing agent's own turn, and we must not await a new
     // session start from inside it.
@@ -1396,7 +1450,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
       )
       if (handledByRealtime) {
         try {
-          await realtimeRuntime.slowBridge.notifyRoundFinished(finished.task, finished.round, options)
+          await realtimeRuntime.slowBridge.notifyRoundFinished(finished.task, finished.round, {...options,following:finished.following})
         } catch (error) {
           log('dsh-bots: realtime slowBridge round notice failed', error)
         }
@@ -1407,17 +1461,15 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
           log('dsh-bots: round notice failed', error)
         }
       }
-      // If a Realtime Bot owns this room task, its Fast Runtime proactively speaks
-      // in the Room with the taskCard attached; avoid posting a duplicate cold system card.
-      let realtimeRoomBot = false
-      if (finished?.task?.sourceRoomId && finished.task.assignee?.kind === 'bot') {
-        const assigneeBot = await store.getBot(finished.task.assignee.id).catch(() => null)
-        realtimeRoomBot = isRealtimeBot(assigneeBot)
-      }
-      if (roomService && finished?.task?.sourceRoomId && !realtimeRoomBot) {
+      // The conversation owner may have delegated to an ordinary worker.
+      // Only suppress the board card when a live room actor will report.
+      if (roomService && finished?.task?.sourceRoomId && !realtimeRuntime?.handlesRoomTask?.(finished.task)) {
         const label = options.status === 'completed' ? '已完成本轮并进入待验收' : `执行受阻（${options.note || '失败'}）`
         void roomService.postTaskCard(finished.task, `任务 ${finished.task.id}「${finished.task.title}」${label}`).catch(() => {})
       }
+    }
+    for (const next of finished.following || []) {
+      if (next.ready) void startFollowing(next.id,finished.round.id).catch(e=>log('dsh-bots: follow-up failed',e))
     }
     return finished
   }
@@ -1481,11 +1533,15 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     finally { launching.delete(taskId) }
   }
 
-  async function dispatchOnce(taskId, { byBotId = null, expectedUpdatedAt } = {}) {
+  async function dispatchOnce(taskId, { byBotId = null, expectedUpdatedAt, resuming = false, afterRoundId } = {}) {
     const task = await store.getTask(taskId)
     if (expectedUpdatedAt !== undefined && task?.updatedAt !== expectedUpdatedAt) {
       return { ok: false, error: '任务刚刚更新，请先确认最新的主责和工作区。' }
     }
+    if ((afterRoundId || task?.afterTask) && (!afterRoundId || afterRoundId!==task?.afterTask?.roundId))
+      return {ok:false,error:'后续任务正在等待前一项交回，或安排已变更。'}
+    if (task?.batchId && task.waitingUser && !task.activeRoundId)
+      return {ok:false,error:'请先回答执行方的问题。'}
     if (byBotId && task?.humanReview && (['in_review', 'blocked'].includes(task.status) || task.feedback)) {
       return { ok: false, error: '请等待用户在协作台处理该任务。' }
     }
@@ -1523,28 +1579,53 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
       }
     } catch (error) { return { ok: false, error: error.message } }
 
+    // A room card doubles as the dispatch receipt. Suppress the text receipt
+    // only once the card can actually be quoted, including for ACP tasks.
+    async function withRoomReceipt(result) {
+      if (!result?.ok || !roomService || !task.sourceRoomId) return result
+      try {
+        const card = await roomService.postTaskCard(
+          { ...task, activeRoundId:result.roundId, resuming, status:'in_progress' },
+          `已派发任务 ${task.id} 给 ${bot.name}`)
+        return { ...result, cardPosted:Boolean(card) }
+      } catch (error) {
+        log('dsh-bots: room task card failed', error)
+        return result
+      }
+    }
+
     // External coding agents (Claude Code / Codex / Gemini CLI / Antigravity …)
     // run over ACP in the task's workspace instead of a DSH session. They get
     // the same round lifecycle, only the executor is a child process.
     if (isAcpBot(bot)) {
       if (!acpRuntime) return { ok: false, error: '需要 dsh-agent-acp' }
-      const acpRes = await acpRuntime.dispatch(task, bot, scope)
-      if (acpRes?.ok && roomService && task.sourceRoomId) {
-        void roomService.postTaskCard({ ...task, status: 'in_progress' }, `已派发任务 ${task.id} 给 ${bot.name}`).catch(() => {})
-      }
-      return acpRes
+      if (afterRoundId) return {ok:false,error:'后续任务需要 DSH 执行方。'}
+      return withRoomReceipt(await acpRuntime.dispatch(task, bot, scope))
     }
 
     const { sessionId, agent: taskAgent } = await ensureTaskAgent(task, bot, scope)
     // Apply dedicated `slowModel` route when a Realtime Bot runs its backing Slow DSH session
-    if (isRealtimeBot(bot) && bot.runtime?.slowModel?.provider && bot.runtime?.slowModel?.model) {
-      await applyExplicitModelSelection(sessionId, bot.runtime.slowModel, taskAgent)
+    if (isRealtimeBot(bot) && bot.runtime?.slowModel) {
+      const spec = bot.runtime.slowModel
+      const base = spec.provider && spec.model ? spec : await defaultModelSelection()
+      const selected = base && await applyExplicitModelSelection(sessionId, {
+        ...base, reasoningEffort: spec.reasoningEffort || base.reasoningEffort,
+      }, taskAgent)
+      if (!selected) return { ok: false, error: '无法选择任务的慢模型或思考强度，尚未开始执行。请检查 Bot 设置。' }
     }
     // The agent is created before the session->bot binding exists, so its first
     // attach saw "no bot binding". Re-apply persona, tool set and skill guard now
     // that the task session is bound to this bot.
     await rebind(sessionId)
-    const round = await store.startRound({ taskId: task.id, botId: bot.id, sessionId })
+    const since = taskAgent?.session?.seq ?? await lastSessionSeq(sessionId)
+    const round = await store.startRound({ taskId: task.id, botId: bot.id, sessionId, startSeq: since, afterRoundId })
+    if (!round) return {ok:false,error:'任务安排已变化，未启动。'}
+    if (afterRoundId) {
+      const latest = await store.getTask(task.id)
+      if (latest?.activeRoundId!==round.id || latest.status!=='in_progress') return {ok:false,error:'后续任务已停止。'}
+      task.supplements = latest.supplements
+      task.priority = latest.priority
+    }
     if (realtimeRuntime?.slowBridge) {
       realtimeRuntime.slowBridge.notifyRoundStarted(task, round)
     }
@@ -1555,11 +1636,8 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
       return { ok: false, error: `无法把任务投递到 ${bot.name} 的会话：${error && error.message ? error.message : error}` }
     }
 
-    if (roomService && task.sourceRoomId) {
-      void roomService.postTaskCard({ ...task, status: 'in_progress' }, `已派发任务 ${task.id} 给 ${bot.name}`).catch(() => {})
-    }
-    void watchRound(task.id, round.id, sessionId, bot)
-    return { ok: true, taskId: task.id, sessionId, roundId: round.id, botId: bot.id }
+    void watchRound(task.id, round.id, sessionId, taskAgent?.session, since, Boolean(task.conversationId))
+    return withRoomReceipt({ ok: true, taskId: task.id, sessionId, roundId: round.id, botId: bot.id })
   }
 
   async function orchestratorSession() {
@@ -1735,6 +1813,69 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
       }
     }
     return []
+  }
+
+  // A lookup must not resume the executor, append a new turn, or run tools.
+  async function taskSnapshot(id, startSeq) {
+    const session = (agents()?.get?.(id) || attached.get(id))?.session
+    if (session?.id === id && session.snapshotEvents) {
+      return session.snapshotEvents(Math.max(startSeq, session.inheritedEventCount || 0))
+    }
+    const snapshot = await ctx.get('sessionQuery', false)?.readSession?.(id)
+    if (snapshot?.session?.id !== id) return []
+    return snapshot.events.slice(snapshot.inheritedEventCount || 0)
+  }
+
+  async function readTaskSession(conversationId, taskId, { roundId, page = 1, forModel = false } = {}) {
+    if (!conversationId || conversationId.startsWith('room:') || !Number.isSafeInteger(page) || page < 1) return null
+    const task = await store.getTask(taskId)
+    if (!task?.sessionId || task.sourceRoomId || task.conversationId !== conversationId) return null
+    const bound = async () => {
+      const binding = await store.bindingFor(task.sessionId)
+      return binding?.kind === 'task' && binding.taskId === task.id && !binding.acp
+    }
+    if (!await bound()) return null
+    const rounds = (await store.listRounds(task.id)).filter(r => r.sessionId === task.sessionId)
+    const target = roundId || task.activeRoundId || task.deliveryRoundId
+    const round = target ? rounds.find(r => r.id === target) : task.status === 'blocked' && rounds.at(-1)
+    if (!round || round.runtimeType !== 'dsh' || round.taskRevision !== task.taskRevision ||
+        !Number.isSafeInteger(round.startSeq) || round.startSeq < 0) return null
+    // task_complete can precede the final assistant message. The next dispatch,
+    // not the tool's completion timestamp, bounds a previous round.
+    const next = rounds[rounds.indexOf(round) + 1]
+    if (next && !(Number.isSafeInteger(next.startSeq) && next.startSeq > round.startSeq)) return null
+    const events = (await taskSnapshot(task.sessionId, round.startSeq).catch(() => []))
+      .filter(e => Number.isSafeInteger(e.seq) && e.seq >= round.startSeq && (!next || e.seq < next.startSeq))
+    const latest = await store.getTask(task.id)
+    if (latest?.updatedAt !== task.updatedAt || latest.sessionId !== task.sessionId ||
+        latest.conversationId !== conversationId || latest.taskRevision !== task.taskRevision ||
+        latest.activeRoundId !== task.activeRoundId || latest.deliveryRoundId !== task.deliveryRoundId ||
+        !await bound()) return null
+    const failed = new Set(events.filter(e => e.type === 'turn/end' &&
+      ['aborted','error'].includes(e.data?.reason?.kind)).map(e => e.data.turn))
+    const replies = []
+    for (const { type, data } of events) {
+      if (type !== 'assistant/message' || !data || data.interrupted || data.message?.isError || failed.has(data.turn)) continue
+      const text = extractTextBlocks(data.message?.content ?? data.content)
+      if (text) replies.push(text)
+    }
+    const result = typeof round.result === 'string' ? round.result.trim() : ''
+    const parts = replies.reverse().map((text, i) => (i ? '较早回复' : '最新回复') + '\n' + text)
+    if (result && !replies.includes(result)) parts.push('交付记录\n' + result)
+    if (!parts.length) return null
+    const body = parts.join('\n\n')
+    const size = 6000
+    const pages = Math.ceil(body.length / size)
+    const boundary = i => /[\uDC00-\uDFFF]/.test(body[i]) ? i - 1 : i
+    // Let a follow-up see several pages at once, while keeping the chat view short.
+    const endPage = Math.min(pages, page + (forModel ? 2 : 0))
+    const canFork = task.deliveryRoundId === round.id && !task.activeRoundId && ['in_review','done'].includes(task.status) &&
+      rounds.every(r => r.taskRevision === task.taskRevision) &&
+      events.findLast(e => e.type === 'turn/start' || e.type === 'turn/end')?.data?.reason?.kind === 'completed'
+    return { taskId, roundId:round.id, replies:replies.length, page, endPage, pages,
+      deliveryRoundId:task.deliveryRoundId === round.id ? round.id : undefined,
+      forkSessionId:canFork ? task.sessionId : undefined,
+      text:page > pages ? '' : body.slice(boundary((page-1)*size), boundary(endPage*size)) }
   }
 
   async function lastSessionSeq(sessionId) {
@@ -2025,7 +2166,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     const realtimeProgress = realtimeRuntime ? realtimeRuntime.allActiveProgress() : {}
     const rounds = await store.read(db => db.rounds.map(({id, taskId, taskRevision, runtimeType, sessionId, botId, status, startedAt, endedAt, note, result, acpRunId}) =>
       ({ id, taskId, taskRevision: taskRevision || 1, runtimeType: runtimeType || 'dsh', sessionId, botId, status, startedAt, endedAt, note: String(note || result || '').slice(0, 500), acpRunId })))
-    return { bots, tasks, bindings: bindings.map(({ externalId, defaults, engineKey, ...binding }) => binding), workspaces, members, rooms, acp, realtimeProgress, rounds }
+    return { bots, tasks, taskPermission:await store.taskPermission(), bindings: bindings.map(({ externalId, defaults, engineKey, ...binding }) => binding), workspaces, members, rooms, acp, realtimeProgress, realtimeWork:realtimeRuntime?.activeWork?.() || {}, realtimeActivity:realtimeRuntime?.activitySnapshots?.() || {}, rounds }
   }
 
   async function dispose() {
@@ -2068,6 +2209,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     lastSessionSeq,
     waitForSessionIdle,
     readAssistantReplySince,
+    readTaskSession,
     cancelSession,
     killSessionJobs,
     steerTask,
@@ -2088,7 +2230,6 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     openTaskSession,
     workspacePathFor,
     normalizeWorkspace,
-    grantFullAccess,
     finishRound,
     drainQueue,
     stopRound,

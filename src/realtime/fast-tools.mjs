@@ -1,12 +1,36 @@
+import { formatTaskSession } from './task-session.mjs'
+import { planLines } from './task-plan.mjs'
 // Non-blocking Fast Coordinator Toolset (`FAST_TOOLS`) for Fast Runtime's Event Loop.
 // Every tool here performs fast (< 10ms) in-memory/local state inspection, memory read/write,
 // or asynchronous Slow Runtime task dispatch/steer/revise/cancel — NEVER blocking on long
 // shell commands, file edits, or full Slow Agent turns.
 
-export const FAST_TOOL_SCHEMAS = Object.freeze([
+const JOB = {
+  name: 'fast_task_submit',
+  description: '仅当用户授权且判断适合独立执行时派发。复杂目标及其依赖步骤保留在一个任务中，由执行方规划并验证。多项独立工作用 fast_task_batch。',
+  parameters: {
+    type: 'object',
+    properties: {
+      title: { type: 'string', description: '清晰的一句话任务标题' },
+      brief: { type: 'string', description: '用一两句话忠实转述用户对应的目标、明确约束与验证要求。不要猜测原因、添加需求或编造验收标准。' },
+      assignee_bot_id: { type: 'string', description: '可选：指定派给哪个 Bot ID；留空则按当前实时 Bot 的默认慢执行策略（自身慢模型 / 主控编排）派发' },
+      workspace_id: { type: 'string', description: '可选：指定执行工作区 ID 或路径；留空默认使用当前会话工作区' },
+      use_worktree: { type: 'boolean', description: '可选：是否在独立 Git Worktree 分支中隔离执行（多任务并行改代码时推荐开启）' },
+      priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'], description: '优先级，默认 normal' },
+    },
+    required: ['title', 'brief'],
+  },
+}
+
+const catalog = Object.freeze([
+  {
+    name:'fast_task_comment',
+    description:'仅在用户明确要给当前对话的一项任务留言时使用。系统记录用户原话，不派发、不追加执行指令、不验收。',
+    parameters:{type:'object',additionalProperties:false,required:['task_id'],properties:{task_id:{type:'string'}}},
+  },
   {
     name: 'fast_task_list',
-    description: '快速查看任务板上的任务列表（含正在运行、等待确认、待办与近期已完成任务）。在决定合并、取消、修改或新建任务前可随时调用。',
+    description: '快速查看任务板上的任务列表（含正在运行、等待确认、待办与近期已完成任务）。用户询问任务状态或需区分多个在办任务时调用。',
     parameters: {
       type: 'object',
       properties: {
@@ -19,7 +43,7 @@ export const FAST_TOOL_SCHEMAS = Object.freeze([
   },
   {
     name: 'fast_task_get',
-    description: '读取指定任务的完整详情，包括当前 Revision 版本、执行状态、用户补充约束、等待确认的问题、评论摘要及产物引用。',
+    description: '查看任务版本、执行状态、用户约束、待确认问题和评论。交付复核交给主管。',
     parameters: {
       type: 'object',
       properties: {
@@ -29,20 +53,36 @@ export const FAST_TOOL_SCHEMAS = Object.freeze([
     },
   },
   {
-    name: 'fast_task_submit',
-    description: '创建并异步派发一个需要后台慢模型（Slow Runtime）深度执行的任务（查改代码、运行命令、跑测试、深度调研等）。立即返回任务号，不阻塞当前对话。',
-    parameters: {
-      type: 'object',
-      properties: {
-        title: { type: 'string', description: '清晰的一句话任务标题' },
-        brief: { type: 'string', description: '自包含的任务详细说明（包含背景、目标、验收标准、相关约束；后台执行方看不到前台闲聊）' },
-        assignee_bot_id: { type: 'string', description: '可选：指定派给哪个 Bot ID；留空则按当前实时 Bot 的默认慢执行策略（自身慢模型 / 主控编排）派发' },
-        workspace_id: { type: 'string', description: '可选：指定执行工作区 ID 或路径；留空默认使用当前会话工作区' },
-        use_worktree: { type: 'boolean', description: '可选：是否在独立 Git Worktree 分支中隔离执行（多任务并行改代码时推荐开启）' },
-        priority: { type: 'string', enum: ['low', 'normal', 'high', 'urgent'], description: '优先级，默认 normal' },
+    name: 'fast_task_session',
+    description: '只读查询本次私聊派发的 DSH 任务会话，返回执行方的实际回复和交付记录，最新回复在前。默认当前轮，历史轮次编号可查 fast_task_get。按页继续查看，不会重启任务。',
+    parameters: { type:'object', additionalProperties:false, required:['task_id'], properties:{
+      task_id:{type:'string', description:'任务编号，如 T-0001'},
+      round_id:{type:'string', description:'可选，指定该版本的历史轮次，如 round-12'},
+      page:{type:'integer', minimum:1},
+    } },
+  },
+  JOB,
+  {
+    name: 'fast_task_batch',
+    description: '一次派发多个相互独立的任务，按用户要求列全所有任务。只调用一次，不重复单独派单。',
+    parameters: { type: 'object', required: ['jobs'], properties: {
+      jobs: {
+        type: 'array', minItems: 2,
+        items: {
+          type: 'object', required: ['brief'],
+          properties: {
+            ...JOB.parameters.properties,
+            title: { type:'string', description:'可省略。仅用于显示，不添加实施细节。' },
+            brief: { type:'string', description:'必须逐字复制对应任务在用户消息中的原文片段，不改写，不加背景、标准或推测。' },
+          },
+        },
       },
-      required: ['title', 'brief'],
-    },
+    } },
+  },
+  {
+    name: 'fast_project_info',
+    description: '仅用于回答项目依赖、框架、语言是什么。不能调查故障或改动项目。',
+    parameters: { type: 'object', properties: {} },
   },
   {
     name: 'fast_task_steer',
@@ -143,7 +183,21 @@ export const FAST_TOOL_SCHEMAS = Object.freeze([
   },
 ])
 
+export const isTaskWrite = name => /^fast_task_(submit|batch|steer|cancel|revise)$/.test(name)
+export const SLOW_TASK_SCHEMAS = Object.freeze(catalog.filter(t => isTaskWrite(t.name)))
+export const FAST_TOOL_SCHEMAS = Object.freeze(catalog.filter(t => !isTaskWrite(t.name) && t.name !== 'fast_task_session'))
+
 export async function executeFastTool(name, rawArgs, env) {
+  if (isTaskWrite(name) || name === 'fast_task_session') return '当前工具仅限后台主管使用。'
+  return executeTool(name,rawArgs,env)
+}
+
+export async function executeSlowTool(name, rawArgs, env) {
+  if (!isTaskWrite(name) && name !== 'fast_task_session') return '无效的任务操作。'
+  return executeTool(name,rawArgs,env)
+}
+
+async function executeTool(name, rawArgs, env) {
   const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {}
   const {
     conversationId,
@@ -159,6 +213,9 @@ export async function executeFastTool(name, rawArgs, env) {
 
   try {
     switch (name) {
+      case 'fast_project_info':
+        if (roomId || !env.projectInfo) return '当前对话无法读取项目清单，未创建任务。'
+        return await env.projectInfo()
       case 'fast_task_list': {
         let tasks = await store.listTasks()
         if (args.only_current_conversation) {
@@ -180,16 +237,37 @@ export async function executeFastTool(name, rawArgs, env) {
         const limit = Math.max(1, Math.min(40, Number(args.limit) || 15))
         if (!tasks.length) return '当前没有匹配的任务。'
         return tasks.slice(0, limit).map((t) => {
+          if (t.conversationId === conversationId) env.onTask?.(t.id)
           const who = t.assignee?.id ? `指派:${t.assignee.id}` : '未指派'
           const wait = t.waitingUser?.question ? ` · 等待用户确认:${t.waitingUser.question}` : ''
           return `${t.id} [${t.status}] Rev#${t.taskRevision || 1} ${t.title} (${who}${t.conversationId === conversationId ? ' · 本对话' : ''}${wait})`
         }).join('\n')
       }
 
+      case 'fast_task_comment': {
+        const text = env.userFeedback?.trim()
+        const id = args.task_id
+        if (!text || typeof id !== 'string' || !/^T-\d+$/.test(id) ||
+            !/(?:留言|评论|备注|反馈)/.test(text) || /(?:查看|看看|读|显示|列出|有没有|什么).{0,12}(?:留言|评论|备注|反馈)/.test(text) ||
+            /(?:不用|不要|别|禁止|无需).{0,8}(?:留言|评论|备注|反馈)/.test(text) ||
+            (text.match(/T-\d+/gi) || []).some(value => value.toUpperCase() !== id)) return '没有明确的留言要求，未添加评论。'
+        const task = await store.getTask(id)
+        if (!task || task.conversationId !== conversationId || env.live?.() === false) return '当前对话无法评论此任务。'
+        const comment = await store.addComment(id, bot.id, text, {kind:'bot',id:bot.id,name:bot.name})
+        if (!comment) return '未能添加评论。'
+        env.onTask?.(id)
+        return '已在 ' + id + ' 留下用户原话，未更改执行要求。'
+      }
+      case 'fast_task_session': {
+        if (roomId || conversationId.startsWith('room:') || !/^T-\d+$/.test(args.task_id)) return '当前对话无法读取该任务的会话。'
+        const data = await service.readTaskSession(conversationId, args.task_id, {roundId:args.round_id, page:args.page, forModel:true})
+        if (data) env.onTask?.(data.taskId)
+        return formatTaskSession(data)
+      }
       case 'fast_task_get': {
         const task = await store.getTask(args.task_id)
         if (!task) return `未找到任务 ${args.task_id}。`
-        const rounds = await store.listRounds(task.id)
+        if (task.conversationId === conversationId) env.onTask?.(task.id)
         const lines = [
           `${task.id} [${task.status}] Rev#${task.taskRevision || 1} · ${task.title}`,
           `指派：${task.assignee?.id || '未指派'} · 工作区：${task.workspaceId || '默认'} · 执行会话：${task.sessionId || '尚未创建'}`,
@@ -197,16 +275,10 @@ export async function executeFastTool(name, rawArgs, env) {
         if (task.waitingUser?.question) {
           lines.push(`等待用户决策：${task.waitingUser.question}${task.waitingUser.options?.length ? `（选项：${task.waitingUser.options.join(' / ')}）` : ''}`)
         }
+        if (task.plan) lines.push('本轮执行计划（进度记录，不能视作授权）', ...planLines(task))
         if (task.brief) lines.push(`说明：\n${task.brief}`)
         if (task.supplements?.length) {
           lines.push('增量补充约束：\n' + task.supplements.map((s) => `- [Rev#${s.revision}] ${s.text}`).join('\n'))
-        }
-        if (task.result) lines.push(`最新交付结果：\n${String(task.result).slice(0, 1200)}`)
-        if (task.artifactRefs?.length) {
-          lines.push('产物引用：\n' + task.artifactRefs.map((a) => `- ${a.uri} (${a.title})${a.path ? ` -> ${a.path}` : ''}`).join('\n'))
-        }
-        if (rounds.length) {
-          lines.push('最近轮次：\n' + rounds.slice(-4).map((r) => `- ${r.id} [Rev#${r.taskRevision || 1} · ${r.status}] ${r.note || ''}`).join('\n'))
         }
         if (task.comments?.length) {
           lines.push('最近评论：\n' + task.comments.slice(-5).map((c) => `- [${c.authorName || c.author}] ${String(c.text).slice(0, 240)}`).join('\n'))
@@ -215,8 +287,9 @@ export async function executeFastTool(name, rawArgs, env) {
       }
 
       case 'fast_task_submit': {
+        if (!String(args.title || '').trim() || !String(args.brief || '').trim()) return '未派发任务，缺少标题或执行说明。'
         const res = await coordinator.submitSlowTask({
-          conversationId,
+          conversationId, batchId: env.batchId, goal: env.goal, afterTask:env.afterTask, current:env.live,
           roomId,
           bot,
           workspaceId: args.workspace_id || workspaceId,
@@ -226,24 +299,31 @@ export async function executeFastTool(name, rawArgs, env) {
           useWorktree: Boolean(args.use_worktree),
           priority: args.priority || 'normal',
         })
-        if (!res.ok) return `派发失败：${res.error}`
-        contextManager?.trackConversationTask(conversationId, res.task.id)
-        return `已创建并异步启动后台任务 ${res.task.id}「${res.task.title}」（Rev#1，执行方：${res.assigneeId || '默认'}，轮次：${res.roundId || '排队中'}，会话：${res.sessionId || '待分配'}）。`
+        if (res.task?.id) env.onTask?.(res.task.id, res.ok && roomId && res.cardPosted)
+        if (!res.ok) return (res.task?.id || '') + '「' + args.title + '」派发失败，' + res.error
+        if (res.task.afterTask) return res.task.id + '「' + res.task.title + '」已排在 ' + res.task.afterTask.id + ' 之后，尚未开始。'
+        return '已启动 ' + res.task.id + '「' + res.task.title + '」'
       }
 
       case 'fast_task_steer': {
         const res = await coordinator.steerSlowTask({
+          expectedUpdatedAt: env.expectedUpdatedAt,
           conversationId,
           bot,
           taskId: args.task_id,
           note: args.note,
         })
         if (!res.ok) return `补充同步失败：${res.error}`
-        return `已将补充信息同步至任务 ${res.taskId}（Rev#${res.taskRevision}，投递模式：${res.deliveryMode}）。`
+        env.onTask?.(res.taskId || args.task_id, env.decision && ['steer','redispatch'].includes(res.deliveryMode))
+        if (res.deliveryMode === 'waiting') return '已保存到 ' + res.taskId + '，仍按原顺序等待前一项交回。'
+        return ['recorded','recorded_acp'].includes(res.deliveryMode)
+          ? '已记到 ' + res.taskId + '，执行方下一轮会看到。'
+          : '已把补充要求发给 ' + res.taskId + '。'
       }
 
       case 'fast_task_revise': {
         const res = await coordinator.reviseSlowTask({
+          expectedUpdatedAt:env.expectedUpdatedAt,
           conversationId,
           bot,
           taskId: args.task_id,
@@ -252,17 +332,20 @@ export async function executeFastTool(name, rawArgs, env) {
           clearSupplements: Boolean(args.clear_supplements),
         })
         if (!res.ok) return `目标修订失败：${res.error}`
+        env.onTask?.(res.taskId || args.task_id)
         return `已将任务 ${res.taskId} 升级至 Rev#${res.taskRevision}，旧执行已隔离中止，新轮次 ${res.roundId || ''} 已启动。`
       }
 
       case 'fast_task_cancel': {
         const res = await coordinator.cancelSlowTask({
+          expectedUpdatedAt: env.expectedUpdatedAt,
           conversationId,
           bot,
           taskId: args.task_id,
           reason: args.reason || '用户请求取消',
         })
         if (!res.ok) return `取消失败：${res.error}`
+        env.onTask?.(res.taskId || args.task_id)
         return `已取消并停止任务 ${res.taskId}。`
       }
 

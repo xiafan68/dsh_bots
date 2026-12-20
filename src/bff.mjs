@@ -1,5 +1,9 @@
+import { createVoiceRelay } from './realtime/voice-front.mjs'
+import { localSpeaker } from './speaker.mjs'
+import { speechConfig, requestSpeech, speechSettings, saveSpeechSettings, previewEndpoint, SpeechInputError } from './speech.mjs'
 import { readFile } from 'node:fs/promises'
-import { ALIGNMENTS, STATUSES, PRIORITY_LIST } from './store.mjs'
+import { once } from 'node:events'
+import { ALIGNMENTS, STATUSES, PRIORITY_LIST, TASK_PERMISSIONS } from './store.mjs'
 import { inspectRepo, worktreeStatus, mergeTaskWorktree, removeTaskWorktree } from './worktree.mjs'
 import { DEFAULT_FAST_PROMPT, DEFAULT_SLOW_PROMPT } from './realtime/prompts.mjs'
 
@@ -96,6 +100,9 @@ function actorOf(req) {
 
 export function createApi({ ctx, store, service, memory = null, rooms = null, realtime = null, log }) {
   const sseClients = new Set()
+  const voiceRelay=createVoiceRelay({dir:store.dir,credentials:()=>ctx?.get?.('credentials',false),
+    agentFor:id=>(realtime || service.realtime?.())?.getAgent?.(id)})
+  let speaker
   let sseSeq = 0
   let stateTimer = null
 
@@ -116,15 +123,20 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
     }
   }
 
-  function scheduleStateEvent() {
-    if (!sseClients.size || stateTimer) return
+  let refreshTaskControls = false
+  function scheduleStateEvent(info) {
+    if (!sseClients.size) return
+    // A member update can already have scheduled this batch before a priority change.
+    refreshTaskControls ||= Boolean(info?.refreshTaskControls)
+    if (stateTimer) return
     stateTimer = setTimeout(() => {
       stateTimer = null
-      emit('state', { at: Date.now() })
+      emit('state', { at: Date.now(), refreshTaskControls })
+      refreshTaskControls = false
     }, 80)
   }
 
-  const offStoreChange = typeof store.onChange === 'function' ? store.onChange(() => scheduleStateEvent()) : () => {}
+  const offStoreChange = typeof store.onChange === 'function' ? store.onChange(scheduleStateEvent) : () => {}
 
   const heartbeat = setInterval(() => {
     for (const client of [...sseClients]) {
@@ -160,6 +172,101 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
         return
       }
 
+      if (method === 'GET' && path === '/speech.mjs') {
+        const source = await readFile(new URL('../lib/speech.mjs', import.meta.url))
+        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff' })
+        return res.end(source)
+      }
+      if (method === 'GET' && path === '/speech/voices') {
+        const voices = await readFile(new URL('../lib/qwen-voices.json',import.meta.url))
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'private, max-age=3600' })
+        return res.end(voices)
+      }
+      if (method==='GET' && path==='/native-voice.mjs') {
+        const source=await readFile(new URL('../lib/native-voice.mjs',import.meta.url))
+        res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-cache'})
+        return res.end(source)
+      }
+      if (path==='/speech/call' || path==='/speech/frames' || path === '/speech/settings' || path === '/speech/preview' || path === '/speech/speaker') {
+        const peer = req.socket?.remoteAddress
+        if (!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(peer) || actor.source === 'gateway' ||
+            req.headers['x-forwarded-for'] || req.headers.forwarded)
+          return sendJson(res,403,{error:'请在 DSH 主机上打开语音设置。远程设备可以在通话前选择已配置的服务。'})
+        try {
+          if (path === '/speech/speaker') {
+            speaker ||= localSpeaker(store.dir)
+            if (method === 'GET') return sendJson(res,200,{available:speaker.available()})
+            if (method !== 'POST' || !/^application\/json\b/i.test(req.headers['content-type'] || ''))
+              return sendJson(res,400,{error:'请使用 JSON 请求。'})
+            try {
+              const data=await readBody(req,1300000)
+              if (typeof data.audioBase64 !== 'string') throw Error()
+              const result=await speaker.analyze(data.audioBase64,data.enrollment===true)
+              return sendJson(res,200,result)
+            } catch {
+              return sendJson(res,400,{error:'本机说话人比对失败，未发送录音。请检查模型或稍后重试。'})
+            }
+          }
+          const credentials = ctx?.get?.('credentials',false)
+          if (path === '/speech/settings' && method === 'GET') return sendJson(res,200,await speechSettings(store.dir,credentials))
+          if (method !== 'POST' || !/^application\/json\b/i.test(req.headers['content-type'] || ''))
+            return sendJson(res,400,{error:'请使用 JSON 请求。'})
+          const data = await readBody(req,32000)
+          if (path==='/speech/call') return await voiceRelay.open(data,res)
+          if (path==='/speech/frames') return sendJson(res,voiceRelay.input(data)?200:409,{})
+          if (path === '/speech/settings') {
+            await saveSpeechSettings(store.dir,data,credentials)
+            return sendJson(res,200,{ok:true})
+          }
+          const controller = new AbortController()
+          res.once('close',()=>controller.abort())
+          const endpoint = await previewEndpoint(store.dir,data)
+          const audio = await requestSpeech('tts',endpoint,{text:'你好，我在听。你想先聊哪件事？',voice:'',rate:data.rate},controller.signal,credentials)
+          res.writeHead(200,{'content-type':'audio/mpeg','cache-control':'no-store','x-content-type-options':'nosniff'})
+          return res.end(audio)
+        } catch (error) {
+          if (!res.destroyed) return sendJson(res,400,{error:error instanceof SpeechInputError ? error.message :
+            path === '/speech/preview' ? '试听失败，请检查模型、音色和密钥。' : '无法读写语音配置，请检查主机配置和凭据服务。'})
+          return
+        }
+      }
+      if (method === 'GET' && path === '/speech/catalog') {
+        const { asr, tts, localTts, invalid } = await speechConfig(store.dir)
+        return sendJson(res, 200, { asr: asr?.public, tts: tts?.public, localTts: localTts?.public, invalid })
+      }
+      if (method === 'POST' && (path === '/speech/asr' || path === '/speech/tts')) {
+        const kind = path.slice(-3)
+        const controller = new AbortController()
+        res.once('close', () => controller.abort())
+        try {
+          const [data,config] = await Promise.all([
+            readBody(req, kind === 'asr' ? 1300000 : 32000), speechConfig(store.dir),
+          ])
+          const service = kind === 'tts' && config.localTts?.public.id === data?.id ? config.localTts : config[kind]
+          if (!service || service.public.id !== data?.id) return sendJson(res, 409, { error: '语音服务已变更，请重新选择。' })
+          const credentials = service.plan || service.managed ? ctx?.get?.('credentials', false) : undefined
+          // Forward each bounded chunk as it arrives. Only advertise progressive
+          // MP3 when the body actually looks like MP3 (some local hosts return WAV).
+          const writeAudio = async chunk => {
+            controller.signal.throwIfAborted()
+            if (!res.headersSent) {
+              const mp3 = (chunk[0]===0xff && (chunk[1]&0xe6)===0xe2) ||
+                (chunk[0]===73 && chunk[1]===68 && chunk[2]===51)
+              res.writeHead(200, { 'content-type': 'audio/mpeg', 'cache-control': 'no-store, no-transform',
+                'x-content-type-options': 'nosniff', ...(mp3 && {'x-dsh-stream':'mp3'}) })
+            }
+            if (!res.write(chunk)) await once(res,'drain',{signal:controller.signal})
+          }
+          const result = await requestSpeech(kind, service, data, controller.signal, credentials, kind==='tts' ? writeAudio : undefined)
+          if (kind === 'asr') return sendJson(res, 200, result)
+          return res.end()
+        } catch (error) {
+          if (res.headersSent) return res.destroy()
+          if (!res.destroyed) return sendJson(res, 502, { error: error instanceof SpeechInputError ? error.message : '语音服务请求失败，请检查主机配置。' })
+          return
+        }
+      }
+
       // Static, packaged parser. The browser renders tokens as React elements.
       if (method === 'GET' && path === '/marked-18.4.2.mjs') {
         const source = await readFile(new URL('../lib/vendor/marked.esm.js', import.meta.url))
@@ -176,6 +283,12 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
         const pending = await store.pendingNotifications()
         const inbox = pending.filter((item) => item.target === 'orchestrator' && !item.urgent).length
         return sendJson(res, 200, { ...state, me: actor, alignments: ALIGNMENTS, inbox, build: BUILD, statuses: STATUSES, priorities: PRIORITY_LIST, trace: typeof service.debug === 'function' ? service.debug() : [] })
+      }
+
+      if (path === '/settings/task-permission' && method === 'POST') {
+        const { preset } = await readBody(req)
+        if (!TASK_PERMISSIONS.includes(preset)) return sendJson(res, 400, { error:'不支持的任务权限。' })
+        return sendJson(res, 200, { taskPermission:await store.setTaskPermission(preset) })
       }
 
       if (path === '/members' && method === 'GET') {
@@ -228,6 +341,44 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
             slowPrompt: DEFAULT_SLOW_PROMPT,
           },
         })
+      }
+
+      if (path === '/realtime/approval' && method === 'GET') {
+        const rt = realtime || service.realtime?.()
+        const detail = rt?.slowBridge?.approvalDetail(Object.fromEntries(url.searchParams))
+        return detail ? sendJson(res, 200, detail) : sendJson(res, 409, { error: '请在任务会话核对最新审批。' })
+      }
+
+      if (path === '/realtime/voice/prepare' && method === 'POST') {
+        const { conversationId, inspect } = await readBody(req)
+        const rt = realtime || service.realtime?.()
+        const agent = rt?.getAgent?.(conversationId)
+        agent?.prepareVoice?.()
+        const state={ ok:true, ready:!!agent, listenOnly:!!agent?.supportsVoiceListening, playbackControl:!!agent?.supportsPlaybackControl }
+        if (agent && inspect===true) {
+          const agents=ctx?.get?.('agents',false)
+          if (typeof agents?.get==='function') state.registered=agents.get(conversationId)===agent
+          state.tools=agent.hostTools?.schemas()?.length ?? 0
+        }
+        return sendJson(res, 200, state)
+      }
+
+      if (path === '/realtime/focus' && method === 'POST') {
+        const { conversationId, ...ref } = await readBody(req)
+        const rt = realtime || service.realtime?.()
+        if (!await rt?.focusWork?.(conversationId, ref, actor.id)) {
+          return sendJson(res, 409, { error: '工作状态已更新，请按最新消息指定对象。' })
+        }
+        return sendJson(res, 200, { ok:true })
+      }
+
+      if (path === '/realtime/analysis/stop' && method === 'POST') {
+        const { conversationId, id, revision } = await readBody(req)
+        const rt = realtime || service.realtime?.()
+        if (!rt?.stopAnalysis(conversationId, id, revision)) {
+          return sendJson(res, 409, { error: '这项工作已结束或条件已更新，请查看最新进度。' })
+        }
+        return sendJson(res, 200, { ok: true })
       }
 
       if (path === '/realtime/progress' && method === 'GET') {
@@ -493,17 +644,26 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
         if (!note) return sendJson(res, 400, { error: '补充内容不能为空' })
         const task = await store.getTask(steerMatch[1])
         if (!task) return sendJson(res, 404, { error: 'task not found' })
+        const answering = body.questionId !== undefined
+        if (answering && (!task.waitingUser?.id || task.waitingUser.id !== body.questionId ||
+            !task.waitingUser.options.includes(note))) {
+          return sendJson(res, 409, { error:'问题或选项已更新，请查看最新提问。' })
+        }
+        const queued = body.afterRoundId !== undefined
+        if (queued && (!task.afterTask || task.afterTask.roundId !== body.afterRoundId))
+          return sendJson(res,409,{error:'等待状态已变化，请确认最新进度后再补充。'})
+        const expectedUpdatedAt = answering || queued ? task.updatedAt : undefined
         const rt = realtime || (typeof service.realtime === 'function' ? service.realtime() : null)
         if (rt?.coordinator) {
           const resSteer = await rt.coordinator.steerSlowTask({
             conversationId: task.conversationId || task.sourceSessionId || '',
             bot: null,
             taskId: task.id,
-            note,
+            note, expectedUpdatedAt,
           })
           return sendJson(res, resSteer.ok ? 200 : 409, resSteer)
         }
-        await store.addTaskSupplement(task.id, { text: note, actor })
+        await store.addTaskSupplement(task.id, { text: note, actor, expectedUpdatedAt })
         const resSteer = await service.steerTask(task.id, note)
         return sendJson(res, resSteer.ok ? 200 : 409, resSteer)
       }
@@ -792,6 +952,8 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
   return {
     emit,
     dispose() {
+      voiceRelay.dispose()
+      speaker?.stop()
       offStoreChange()
       clearInterval(heartbeat)
       if (stateTimer) clearTimeout(stateTimer)

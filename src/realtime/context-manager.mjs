@@ -1,3 +1,5 @@
+import { planSummary } from './task-plan.mjs'
+import { byPriority, priorityLabel } from './task-priority.mjs'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -76,12 +78,15 @@ export function createContextManager({ store, storageDir = '', inlineLimit = 160
     return next
   }
 
-  function recordTurnMessage(conversationId, role, text) {
+  function recordTurnMessage(conversationId, role, text, route = null, at = Date.now()) {
     const clean = String(text || '').trim()
     if (!clean) return ensureConversation(conversationId)
     return updateConversation(conversationId, (draft) => {
-      draft.recentTurns.push({ role, text: clean.slice(0, 1200), at: Date.now() })
-      if (role === 'user') draft.interaction.lastUserInputAt = Date.now()
+      const source = role === 'assistant' ? Object.freeze({
+        kind: 'model', provider: route?.provider || 'realtime', model: route?.model || 'coordinator',
+      }) : null
+      draft.recentTurns.push({ role, text: clean.slice(0, 1200), at, ...(source ? { source } : {}) })
+      if (role === 'user') draft.interaction.lastUserInputAt = at
       return draft
     })
   }
@@ -111,16 +116,36 @@ export function createContextManager({ store, storageDir = '', inlineLimit = 160
     })
   }
 
-  async function formatActiveTasksSnapshot(conversationId) {
-    const tasks = await activeTasksForConversation(conversationId, { includeRecentDone: true })
+  async function formatActiveTasksSnapshot(conversationId, currentTasks) {
+    const tasks = currentTasks || await activeTasksForConversation(conversationId, { includeRecentDone: true })
     if (!tasks.length) return '（当前对话暂无关联任务）'
-    return tasks.slice(0, 8).map((t) => {
+    // A burst of completed tasks must not push an unanswered question out of Fast's context.
+    const rank = t => t.waitingUser ? 0 : t.status === 'in_progress' ? 1 :
+      ['done','canceled'].includes(t.status) ? 3 : 2
+    return tasks.slice().sort((a,b) => rank(a) - rank(b) || byPriority(a,b)).slice(0, 8).map((t) => {
       const bits = [
         `${t.id} [${t.status}] Rev#${t.taskRevision || 1}`,
         `标题：${t.title}`,
       ]
+      if (t.afterTask) bits.push('等待交回：' + t.afterTask.id + '，补充要求不提前启动')
+      if (t.goal) bits.push('持续目标：' + t.goal.slice(0,240))
+      if (t.goalReview) bits.push('上次复核：' + t.goalReview.reason)
+      const plan = planSummary(t)
+      if (plan) bits.push(plan)
+      if (t.batchId) {
+        const peers = tasks.filter(other => other.id !== t.id && other.batchId === t.batchId &&
+          other.conversationId === t.conversationId)
+        if (peers.length) bits.push('同一请求：' + peers.slice(0, 8).map(other => other.id).join('、'))
+      }
+      if (priorityLabel(t)) bits.push('优先级：' + priorityLabel(t))
       if (t.assignee?.id) bits.push(`执行方：${t.assignee.id}`)
-      if (t.waitingUser?.question) bits.push(`等待用户决策：${t.waitingUser.question}`)
+      if (t.deliverables?.length && t.conversationId === conversationId && !conversationId.startsWith('room:')) {
+        bits.push('交付文件：' + t.deliverables.slice(0, 8).map(f => f.path).join('、'))
+      }
+      if (t.waitingUser?.question) {
+        bits.push('等待用户决策：' + t.waitingUser.question)
+        if (t.waitingUser.options?.length) bits.push('可选方案：' + t.waitingUser.options.join(' / '))
+      }
       if (Array.isArray(t.supplements) && t.supplements.length) {
         bits.push(`已补充约束(${t.supplements.length})：${t.supplements.slice(-2).map((s) => s.text).join('；')}`)
       }
@@ -189,13 +214,14 @@ export function createContextManager({ store, storageDir = '', inlineLimit = 160
       return { inlineText: raw, artifactRef: null }
     }
     const ref = await putArtifact({ taskId, title, content: raw, ext: 'md', roundId, taskRevision })
-    const summary = raw.slice(0, Math.min(800, inlineLimit)) + `\n\n（完整内容已存入产物 ${ref.uri}${ref.path ? ` · ${ref.path}` : ''}）`
+    const summary = raw.slice(0, Math.min(800, inlineLimit)) + '\n\n（执行记录已截短，全文保存在任务中。）'
     return { inlineText: summary, artifactRef: ref }
   }
 
   return {
     ensureConversation,
     getConversationSnapshot,
+    forgetConversation: id => conversations.delete(id),
     updateConversation,
     recordTurnMessage,
     trackConversationTask,

@@ -144,6 +144,10 @@ test('Phase 1: 成员身份识别、任务分工字段与实时 SSE 推送', asy
     // SSE should have received debounced `state` event
     await waitFor(() => events.some((e) => e.event === 'state'))
 
+    // Do not lose a priority update behind a normal state event in the same batch.
+    await store.updateTask(task.id, { priority:'urgent' })
+    await waitFor(() => events.some(e => e.event === 'state' && e.data?.refreshTaskControls))
+
     // Custom emit works over SSE
     api.emit('room.message', { roomId: 'room-0001', message: { id: 'm1', text: 'hi' } })
     await waitFor(() => events.some((e) => e.event === 'room.message' && e.data?.roomId === 'room-0001'))
