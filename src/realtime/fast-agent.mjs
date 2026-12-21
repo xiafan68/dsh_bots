@@ -7,7 +7,7 @@ import { randomUUID } from 'node:crypto'
 import { CHANNELS, EVENT_TYPES, checkEventFence, createEventEnvelope } from './envelope.mjs'
 import { projectInfo } from './project-info.mjs'
 import { createFastScheduler, discussionOnly } from './fast-budget.mjs'
-import { createActivity, toolReceipt } from './activity.mjs'
+import { createActivity, toolFailure, toolReceipt } from './activity.mjs'
 
 function extractUserText(message) {
   if (!message) return ''
@@ -762,11 +762,12 @@ export function createRealtimeFastAgent({
           try {
             result=await activity.track('语音工具 · '+name,utterance,toolSignal,
               () => runStep(toolSignal,token=>agentRef.hostTools.execute({name,args},token)),output=>toolReceipt(name,output))
-            supervisor.tool(input,op,/^(?:未成功|未连接|BUSY|NO_SESSION|DISCONNECTED)/.test(toolReceipt(name,result)))
+            supervisor.tool(input,op,Boolean(toolFailure(name,result)))
           } catch (error) {
             if (op.controller.signal.aborted) return '主管已叫停操作，尚不能确认已产生的效果，请勿重试。'
-            if (!signal.aborted) supervisor.tool(input,op,true)
-            throw error
+            signal.throwIfAborted()
+            supervisor.tool(input,op,true)
+            return '工具调用失败，操作结果待核实。请勿重复写入。' + String(error?.message || error).slice(0,1000)
           }
           toolSignal.throwIfAborted()
           recentToolFacts.push({name,args,output:String(result).slice(0,1800)})

@@ -1,6 +1,6 @@
 import { appendFile, mkdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { CHANNELS, createEventEnvelope } from './envelope.mjs'
+import { CHANNELS, EVENT_TYPES, createEventEnvelope } from './envelope.mjs'
 
 function safeFileKey(id) {
   return String(id || 'unknown').replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 120)
@@ -60,6 +60,12 @@ export function createRealtimeEventBus({ storageDir = '', log = () => {} } = {})
   function persistEnvelope(box, envelope) {
     if (!eventsDir || envelope.channel === CHANNELS.BACKGROUND) return Promise.resolve()
     const record = { conv_seq: ++box.convSeq, ...envelope }
+    // Earlier receipts are already in previous ticks. Keep the live envelope
+    // intact for duplicate checks without growing the JSONL log quadratically.
+    const steps = envelope.payload?.stepRecords
+    if (envelope.event_type === EVENT_TYPES.FAST_CONTINUATION && steps?.length > 32) {
+      record.payload = {...envelope.payload,stepRecords:steps.slice(-32),omittedSteps:steps.length - 32}
+    }
     const next = box.writeChain.catch(() => {}).then(async () => {
       await mkdir(eventsDir, { recursive: true })
       const file = join(eventsDir, `${safeFileKey(box.conversationId)}.jsonl`)

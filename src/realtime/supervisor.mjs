@@ -48,15 +48,16 @@ export function createSupervisor({eventBus,policy,env,current,commit,stop,now=Da
     since = now()
     active = job
     controller = new AbortController()
-    const signal = input.signal ? AbortSignal.any([controller.signal,input.signal]) : controller.signal
+    const signal = AbortSignal.any([controller.signal,input.signal,job.resolve && op?.controller.signal].filter(Boolean))
     const run = () => runStep(signal, token => policy.runSupervisor({
       ...input,conversationId,signals,manage,signal:token,
       operation:op && {tool:op.tool,stage:op.stage,number:op.number},
     }),45000)
     try {
-      const decision = monitor ? await monitor.track('Slow · ' + (manage ? '判断任务' : '后台复核'),
+      const decision = monitor ? await monitor.track('Slow · ' + (job.resolve ? '复核现场进展' : manage ? '判断任务' : '后台复核'),
         input.triggerUserText || signals.at(-1).reason,signal,run,
-        d => d?.calls ? '已选择任务操作' : d?.response === 'feedback' ? '已反馈给 Fast' :
+        d => d?.calls ? '已选择任务操作' : job.resolve && d?.stopFast ? '暂停现场操作' :
+          job.resolve && d?.response === 'silent' ? '继续现场操作' : d?.response === 'feedback' ? '已反馈给 Fast' :
           d?.response === 'reply' ? '回复用户' : d?.response === 'silent' ? '无需回复' : '未获得有效决定') : await run()
       for (const item of signals) {
         if (!item.id) continue
@@ -78,21 +79,27 @@ export function createSupervisor({eventBus,policy,env,current,commit,stop,now=Da
         await commit(input,decision.calls)
         return
       }
+      // A paused chain consumes the decision itself (also works in rooms).
+      // Do not abort its controller or publish a second closing reply.
+      if (job.resolve && (decision.stopFast || decision.response === 'feedback')) {
+        return {...decision,message:decision.message?.trim().slice(0,1200)}
+      }
       if (decision.stopFast === true && op && stop(op)) {
         monitor?.event('Slow · 已请求停止现场操作',op.triggerUserText.slice(0,80))
       }
       const message = typeof decision.message === 'string' && decision.message.trim().slice(0,1200)
       if (message && decision.response === 'feedback') feedback = message
       if (message && decision.response === 'reply') notify(input,message)
+      return decision
     } catch {
       if (fresh(job) && !signal.aborted && manage) notify(input,'后台主管未能确认任务操作，请查看任务板核对状态。')
     } finally {
       active = controller = null
     }
   }
-  function enqueue(input, signal, op, manage = false) {
+  function enqueue(input, signal, op, manage = false, resolve) {
     op ??= null
-    if (!policy.runSupervisor || !current(input.epoch) || input.signal?.aborted) return
+    if (!policy.runSupervisor || !current(input.epoch) || input.signal?.aborted) return resolve?.()
     clearTimeout(timer)
     const signals = suggestion && suggestion.input.epoch === input.epoch && suggestion.op === op ? [suggestion.signal,signal] : [signal]
     suggestion = null
@@ -102,15 +109,19 @@ export function createSupervisor({eventBus,policy,env,current,commit,stop,now=Da
       remember(key)
     }
     const tail = backlog.at(-1)
-    if (!manage && tail && !tail.manage && tail.input.epoch === input.epoch && tail.op === op) {
+    if (!manage && tail && !tail.manage && !tail.resolve && !resolve && tail.input.epoch === input.epoch && tail.op === op) {
       tail.signals = tail.signals.concat(signals).slice(-16)
       tail.input = {...input}
-    } else backlog.push({input:{...input},signals,op,manage,generation})
+    } else backlog.push({input:{...input},signals,op,manage,generation,resolve})
     if (running) return
     running = true
     eventBus.background(conversationId,async () => {
       try {
-        while (backlog.length) await review(backlog.shift())
+        while (backlog.length) {
+          const job = backlog.shift()
+          const decision = await review(job)
+          job.resolve?.(decision)
+        }
       } finally { running = false }
     })
   }
@@ -153,6 +164,9 @@ export function createSupervisor({eventBus,policy,env,current,commit,stop,now=Da
   }
   return {
     attention,task,
+    checkpoint(input,op,signal) {
+      return new Promise(resolve=>enqueue(input,signal,op,false,resolve))
+    },
     activity() {
       const job = active || backlog[0]
       if (!job) return []
@@ -180,7 +194,8 @@ export function createSupervisor({eventBus,policy,env,current,commit,stop,now=Da
       }
       clearTimeout(timer)
       suggestion = null
-      if (Number.isInteger(nextEpoch) && !active?.manage && !active?.op && !backlog.some(j=>j.manage || j.op)) {
+      if (Number.isInteger(nextEpoch) && !active?.manage && !active?.op && !active?.resolve &&
+          !backlog.some(j=>j.manage || j.op || j.resolve)) {
         // Ordinary conversation may continue during a read-only review. Keep
         // task events alive, but drop stale remarks about an earlier utterance.
         if (active?.signals.some(s=>s.id)) active.input.epoch = nextEpoch
@@ -188,7 +203,7 @@ export function createSupervisor({eventBus,policy,env,current,commit,stop,now=Da
         return
       }
       generation++
-      backlog.length = 0
+      for (const job of backlog.splice(0)) job.resolve?.()
       controller?.abort()
       if (!Number.isInteger(nextEpoch)) {
         feedback = ''

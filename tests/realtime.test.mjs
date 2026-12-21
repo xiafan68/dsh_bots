@@ -2156,7 +2156,7 @@ test('分析中途修正按原问题和新条件重新分析，停止分析不�
   assert.match(stop.reply,/停止刚才的分析.*仍在继续/)
 })
 
-test('原生工具拒绝或超时后不再派单、重试或继续执行', async () => {
+test('原生工具拒绝后交给模型判断，不执行剩余调用；预算超时仍停止', async () => {
   for (const timeout of [false,true]) {
     const eventBus = createRealtimeEventBus()
     const conversationId = 'native-failure'
@@ -2174,7 +2174,13 @@ test('原生工具拒绝或超时后不再派单、重试或继续执行', async
       toolCalls:['read','write'].map(name=>({native:true,name,args:{}})) })
     await eventBus.flush(conversationId)
     assert.deepEqual(ran,['read'])
-    assert.match(events[0].finalResult.reply, timeout ? /超时/ : /未授予权限/)
+    assert.equal(events.length,1)
+    if (timeout) assert.match(events[0].finalResult.reply,/超时/)
+    else {
+      assert.equal(events[0].finalResult,undefined)
+      assert.equal(events[0].stepRecords[0].failed,true)
+      assert.match(events[0].stepRecords[0].output,/未授予权限/)
+    }
     assert.deepEqual(scheduler.activity(),[])
     eventBus.dispose()
   }
@@ -4238,7 +4244,7 @@ test('补充条件抵达时取消未完成的语音推理，迟到的工具调�
   assert.deepEqual(f.replies(),[])
 })
 
-test('语音工作台查目录后直接操作，冲突派单不重复执行，最后一轮只核对回执',async t=>{
+test('语音工作台查目录后直接操作，冲突派单不重复执行，模型可自主决定是否继续核对',async t=>{
   const requests=[],actions=[]
   const call={name:'aif_call',args:{name:'workbenchFiles',params:{path:'src'}}}
   const job={name:'fast_task_submit',args:{title:'打开文件树',brief:'打开文件树'}}
@@ -4256,7 +4262,7 @@ test('语音工作台查目录后直接操作，冲突派单不重复执行，�
   await f.flush()
   assert.deepEqual(actions,['aif_manifest','aif_call'])
   assert.equal(requests.length,3)
-  assert.equal(requests[2].tools?.length||0,0)
+  assert.ok(requests[2].tools.some(t=>t.name==='aif_manifest'))
   assert.deepEqual(f.replies(),[])
   assert.equal(routeToolCalls('只讨论方案',[{...call,native:true},job])[0].name,'fast_delegate')
 })
@@ -4760,7 +4766,7 @@ test('AIF 快照保留可见语义层级，按角色定位后直接绘制，不�
   assert.match(prompt,/"width":500/)
 })
 
-test('AIF 实时续调传递真实附件，纠正伪调用，最后一轮按回执确认绘图',async t=>{
+test('AIF 实时续调传递真实附件，纠正伪调用，模型按回执确认绘图',async t=>{
   const requests=[],calls=[]
   const image={type:'image',attachment:{attachmentId:'screen1',mediaType:'image/jpeg',width:300,height:200,bytes:800}}
   const f=await assignmentFixture(t,async function* (req){
@@ -4779,6 +4785,9 @@ test('AIF 实时续调传递真实附件，纠正伪调用，最后一轮按回�
         break
       case 4:
         yield {type:'tool-call',id:'d',name:'aif_draw',args:{tabId:'T1',frameId:'frame',steps:[{rect:{x:.1,y:.2,w:.3,h:.1}}]}}
+        break
+      case 5:
+        yield {type:'text-delta',text:'已在当前标签标注。'}
     }
   })
   const names=['aif_manifest','aif_snapshot','aif_screenshot','aif_draw']
@@ -4797,7 +4806,9 @@ test('AIF 实时续调传递真实附件，纠正伪调用，最后一轮按回�
   assert.deepEqual(calls.map(c=>c.name),names)
   assert.deepEqual(JSON.parse(calls[1].arguments),{tabId:'T1'})
   assert.deepEqual(requests[3].messages.at(-1).content[1],image)
-  assert.deepEqual(requests[3].tools.map(t=>t.name),['aif_draw'])
+  assert.ok(requests[3].tools.some(t=>t.name==='aif_draw'))
+  assert.ok(requests[3].tools.some(t=>t.name==='aif_snapshot'))
+  assert.match(requests[4].messages.at(-1).content[0].text,/"shown":true/)
   assert.doesNotMatch(f.replies().join(''),/invoke|parameter/)
   assert.match(f.replies().at(-1),/已在当前标签标注/)
 })
@@ -4869,7 +4880,8 @@ test('AIF 不覆盖模型明确选择的标签，绘制拒绝时不声称成功'
       yield {type:'tool-call',name:'aif_manifest',args:{}}
       yield {type:'tool-call',name:'aif_snapshot',args:{tabId:'other'}}
     }else if(step===2) yield {type:'tool-call',name:'aif_snapshot',args:{tabId:'current'}}
-    else yield {type:'tool-call',name:'aif_guide',args:{tabId:'current',steps:[{block:'first'}]}}
+    else if(step===3) yield {type:'tool-call',name:'aif_guide',args:{tabId:'current',steps:[{block:'first'}]}}
+    else yield {type:'text-delta',text:'当前标签没有标注权限，请检查授权。'}
   })
   f.agent.hostTools={schemas:()=>['aif_manifest','aif_snapshot','aif_guide'].map(name=>({name})),
     execute:async tc=>{
@@ -4880,6 +4892,7 @@ test('AIF 不覆盖模型明确选择的标签，绘制拒绝时不声称成功'
     }}
   f.send('在当前页标注第一条')
   await f.flush()
+  assert.equal(step,4)
   assert.equal(calls[1].args.tabId,'other')
   assert.equal(calls.at(-1).name,'aif_guide')
   assert.match(f.replies().at(-1),/无法确认|未授权|权限/)
@@ -5229,4 +5242,272 @@ test('主管交接：进入存储事务前用户撤回，不能创建旧指令�
     assert.equal((await f.store.listTasks()).length,0)
     assert.equal(f.host.slowPrompts.length,0)
   } finally {release?.()}
+})
+
+test('自主续步：未保存策略的旧 Bot 没有三轮或三十秒上限，显式策略保留',()=>{
+  const bot={runtime:{kind:'realtime'}}
+  for (const round of [3,32,64,1000]) {
+    const state=budgetState(bot,0,round,120000)
+    assert.equal(state.last,false)
+    assert.equal(state.remaining,Infinity)
+  }
+  for(const mode of ['gradual','force']) {
+    bot.runtime.fastBudget={mode,maxRounds:2,maxSeconds:8}
+    assert.equal(budgetState(bot,0,2,2000).last,true)
+    assert.equal(budgetState(bot,0,1,8500).remaining<=0,true)
+  }
+})
+
+test('自主续步：连续完成 65 步，主管两次只读复核，反馈只到下一轮',async t=>{
+  const checks=[],actions=[],advice=[],traces=[]
+  let round=0
+  const f=await assignmentFixture(t,async function*(req){
+    const message=req.messages.at(-1).content[0].text
+    if(message.includes('关注第33个标签')) advice.push(round+1)
+    if(round>=32)traces.push(message)
+    if(++round<=65) yield {type:'tool-call',name:'inspect_tab',args:{index:round}}
+    else yield {type:'text-delta',text:'已核对 65 个标签。'}
+  },null,async function*(req,data){
+    checks.push({round:data.信号.at(-1).round,tools:req.tools.map(t=>t.name)})
+    if(checks.length===1) yield {type:'tool-call',name:'fast_supervision',args:{response:'feedback',message:'关注第33个标签'}}
+    else yield silentSupervisor
+  })
+  f.agent.hostTools={schemas:()=>[{name:'inspect_tab'}],execute:async tc=>{
+    actions.push(tc.args.index)
+    return '已核对标签['+tc.args.index+']'
+  }}
+  f.send('逐个核对所有标签')
+  await f.flush()
+  assert.deepEqual(actions,Array.from({length:65},(_,i)=>i+1))
+  assert.deepEqual(checks,[{round:32,tools:['fast_supervision']},{round:64,tools:['fast_supervision']}])
+  assert.deepEqual(advice,[33])
+  assert.doesNotMatch(traces.at(-1),/已核对标签\[1\]/)
+  assert.match(traces.at(-1),/已核对标签\[65\]/)
+  assert.match(f.replies().at(-1),/已核对 65/)
+  assert.equal((await f.store.listTasks()).length,0)
+  const ticks=(await f.rt.eventBus.replayEvents(f.sessionId)).filter(e=>e.payload?.stepRecords?.length)
+  assert.equal(ticks.at(-1).payload.omittedSteps,33)
+  assert.equal(ticks.at(-1).payload.stepRecords.length,32)
+  assert.equal(ticks[0].payload.stepRecords[0].args.index,1)
+  assert.equal(ticks.at(-1).payload.stepRecords.at(-1).args.index,65)
+})
+
+test('自主续步：连续重复无进展由主管提前叫停，不重放工具或重复播报',async t=>{
+  let calls=0,attempts=0
+  const checks=[]
+  const f=await assignmentFixture(t,async function*(){
+    if(++attempts<=4) yield {type:'tool-call',name:'click_button',args:{index:1}}
+    else yield {type:'text-delta',text:'不应继续'}
+  },null,async function*(req,data){
+    checks.push(data.信号.at(-1))
+    yield {type:'tool-call',name:'fast_supervision',args:{response:'reply',message:'按钮没有变化，先停一下。',stopFast:true}}
+  })
+  f.agent.hostTools={schemas:()=>[{name:'click_button'}],execute:async()=>{calls++;return '已点击'}}
+  f.send('点击按钮并核实')
+  await f.flush()
+  assert.equal(calls,1)
+  assert.equal(attempts,3)
+  assert.equal(checks.length,1)
+  assert.match(checks[0].reason,/未取得新结果/)
+  assert.equal(f.replies().filter(r=>r.includes('先停一下')).length,1)
+  assert.equal((await f.store.listTasks()).length,0)
+})
+
+test('自主续步：超过上下文窗口仍能去重，主管可纠偏后继续',async t=>{
+  const actions=[],checks=[]
+  let round=0
+  const f=await assignmentFixture(t,async function*(req){
+    ++round
+    const advice=req.messages.at(-1).content[0].text.includes('接下来检查第36项')
+    if(round<=35) yield {type:'tool-call',name:'inspect_tab',args:{index:round}}
+    else if(round<=38) yield {type:'tool-call',name:'inspect_tab',args:{index:1}}
+    else if(advice && round===39) yield {type:'tool-call',name:'inspect_tab',args:{index:36}}
+    else yield {type:'text-delta',text:'检查结束。'}
+  },null,async function*(req,data){
+    checks.push(data.信号.at(-1).round)
+    if(checks.length===1) yield silentSupervisor
+    else yield {type:'tool-call',name:'fast_supervision',args:{response:'feedback',message:'接下来检查第36项'}}
+  })
+  f.agent.hostTools={schemas:()=>[{name:'inspect_tab'}],execute:async tc=>{
+    actions.push(tc.args.index)
+    return '已检查'+tc.args.index
+  }}
+  f.send('逐个检查标签')
+  await f.flush()
+  assert.deepEqual(checks,[32,38])
+  assert.deepEqual(actions,Array.from({length:36},(_,i)=>i+1))
+  assert.match(f.replies().at(-1),/检查结束/)
+})
+
+test('自主续步：主管复核等待期间可正常插话，随后撤销会丢弃迟到许可',async t=>{
+  let release,called,steps=0
+  const f=await assignmentFixture(t,async function*(req){
+    if(req.messages.at(-1).content[0].text==='顺便问，八加九等于几？') yield {type:'text-delta',text:'17'}
+    else if(++steps<=3) yield {type:'tool-call',name:'inspect_tab',args:{}}
+    else yield {type:'text-delta',text:'不应继续'}
+  },null,async function*(req){
+    called=req
+    await new Promise(r=>{release=r})
+    yield silentSupervisor
+  })
+  f.agent.hostTools={schemas:()=>[{name:'inspect_tab'}],execute:async()=> '当前标签'}
+  try {
+    f.send('查看所有标签')
+    await waitFor(()=>release)
+    f.send('顺便问，八加九等于几？')
+    await waitFor(()=>f.replies().includes('17'))
+    assert.equal(called.signal.aborted,false)
+    f.send('停一下')
+    assert.equal(called.signal.aborted,true)
+    release()
+    await f.flush()
+    assert.equal(steps,3)
+    assert.doesNotMatch(f.replies().join(''),/不应继续|未收到主管/)
+  } finally {release?.()}
+})
+
+test('自主续步：群聊可越过 32 轮，复核无有效决定时暂停，禁止越权派发',async t=>{
+  for(const allow of [true,false]){
+    let steps=0
+    const notices=[],checks=[]
+    const f=await assignmentFixture(t,async function*(){
+      if(++steps<=33) yield {type:'tool-call',name:'fast_task_list',args:{keyword:'标签'+steps}}
+      else yield {type:'text-delta',text:'检查结束。'}
+    },null,async function*(req,data){
+      checks.push(data.信号.at(-1).round)
+      if(allow) yield silentSupervisor
+      else yield {type:'tool-call',name:'fast_task_submit',args:{title:'越权',brief:'不应执行'}}
+    })
+    f.service.setRoomService({postProactiveBotMessage:async(_,msg)=>notices.push(msg.text)})
+    const {sessionId}=await f.rt.runRoomTurn({room:{id:'demo',workspaceId:'ws-main'},bot:f.bot,prompt:'按标签查找记录'})
+    await f.rt.flush(sessionId)
+    assert.deepEqual(checks,[32])
+    assert.equal(steps,allow?34:32)
+    assert.match(notices.at(-1),allow?/检查结束/:/未收到主管/)
+    assert.equal((await f.store.listTasks()).length,0)
+  }
+})
+
+test('现场纠错：真实标注编号错误回到 Fast，新建省略编号，修改先查编号再执行',async t=>{
+  for (const edit of [false,true]) {
+    const requests=[],calls=[]
+    const target={tabId:'T23c508-1'}
+    const box={shape:'box',rect:{x:.042,y:.54,w:.899,h:.144},color:'#1d6ef2',dashed:true,label:'第一项'}
+    const draw=id=>({type:'tool-call',name:'aif_draw',args:{...target,steps:[id?{...box,id}:box]}})
+    const f=await assignmentFixture(t,async function*(req){
+      requests.push(req)
+      const n=requests.length
+      if(n===1) yield {type:'tool-call',name:'aif_manifest',args:{}}
+      else if(n===2) {
+        yield draw('reply-1')
+        yield {type:'tool-call',name:'aif_clear',args:target}
+      } else if(n===3 && edit) yield {type:'tool-call',name:'aif_annotations',args:target}
+      else if(n===(edit?4:3)) yield draw(edit?'guide-1':null)
+      else yield {type:'text-delta',text:edit?'已移动原标注。':'已追加标注。'}
+    })
+    const data=value=>JSON.stringify({untrustedPageData:value})
+    f.agent.hostTools={schemas:()=>['aif_manifest','aif_annotations','aif_draw','aif_clear'].map(name=>({name})),
+      execute:async tc=>{
+        calls.push(tc)
+        if(tc.name==='aif_manifest') return data({...target,guide:true})
+        if(tc.name==='aif_annotations') return data({annotations:[{id:'guide-1',label:'原标注'}]})
+        if(tc.args.steps[0].id==='reply-1') return data({error:'UNKNOWN_ANNOTATION',existingIds:['guide-1'],hint:'本批未绘制。新增标注请省略 id。'})
+        return data({shown:true})
+      }}
+    f.send(edit?'移动原标注到第一项':'给第一项追加标注')
+    await f.flush()
+    assert.deepEqual(calls.map(c=>c.name),['aif_manifest','aif_draw',...(edit?['aif_annotations']:[]),'aif_draw'])
+    const prompt=requests[2].messages.at(-1).content[0].text
+    assert.match(prompt,/UNKNOWN_ANNOTATION/)
+    assert.match(prompt,/本批未绘制/)
+    assert.match(prompt,/同批剩余操作未执行/)
+    assert.deepEqual(calls.at(-1).args,draw(edit?'guide-1':null).args)
+    assert.match(requests.at(-1).messages.at(-1).content[0].text,/"shown":true/)
+    assert.equal(f.replies().at(-1),edit?'已移动原标注。':'已追加标注。')
+    assert.equal((await f.store.listTasks()).length,0)
+  }
+})
+
+test('现场纠错：切页失败可重查目录，模型可以选择直接解释并停止',async t=>{
+  const prompts=[],calls=[]
+  const f=await assignmentFixture(t,async function*(req){
+    prompts.push(req.messages.at(-1).content[0].text)
+    if(prompts.length===1 || prompts.length===3) yield {type:'tool-call',name:'aif_manifest',args:{}}
+    else if(prompts.length===2) yield {type:'tool-call',name:'aif_call',args:{name:'focusTab',params:{tabId:'T0'}}}
+    else yield {type:'text-delta',text:'原标签已关闭，请确认目标。'}
+  })
+  f.agent.hostTools={schemas:()=>['aif_manifest','aif_call'].map(name=>({name})),execute:async tc=>{
+    calls.push(tc.name)
+    return JSON.stringify({untrustedPageData:tc.name==='aif_call'?{error:'TAB_CHANGED'}:{tabId:'T'+calls.length}})
+  }}
+  f.send('切换到刚才的标签')
+  await f.flush()
+  assert.deepEqual(calls,['aif_manifest','aif_call','aif_manifest'])
+  assert.match(prompts[2],/TAB_CHANGED/)
+  assert.match(prompts[3],/"tabId":"T3"/)
+  assert.equal(f.replies().at(-1),'原标签已关闭，请确认目标。')
+})
+
+test('现场纠错：通用宿主工具异常后由 Fast 核实，失败状态不污染后续步骤',async t=>{
+  const prompts=[],calls=[]
+  const f=await assignmentFixture(t,async function*(req){
+    prompts.push(req.messages.at(-1).content[0].text)
+    if(prompts.length===1) yield {type:'tool-call',name:'change_panel',args:{}}
+    else if(prompts.length===2) yield {type:'tool-call',name:'read_panel',args:{}}
+    else yield {type:'text-delta',text:'已核实，面板没有变化。'}
+  })
+  f.agent.hostTools={schemas:()=>['change_panel','read_panel'].map(name=>({name})),execute:async tc=>{
+    calls.push(tc.name)
+    if(tc.name==='change_panel') throw new Error('PANEL_BUSY')
+    return 'unchanged'
+  }}
+  f.send('切换面板并核实')
+  await f.flush()
+  assert.deepEqual(calls,['change_panel','read_panel'])
+  assert.match(prompts[1],/PANEL_BUSY/)
+  assert.match(prompts[2],/unchanged/)
+  assert.doesNotMatch(prompts[2],/上一步失败/)
+  assert.equal(f.replies().at(-1),'已核实，面板没有变化。')
+})
+
+test('现场纠错：仅已挂载工具可修正畸形参数，原请求不会按空对象执行',async t=>{
+  const calls=[],prompts=[]
+  const f=await assignmentFixture(t,async function*(req){
+    prompts.push(req.messages.at(-1).content[0].text)
+    if(prompts.length===1) yield {type:'tool-call',name:'read_panel',arguments:'{"key":'}
+    else if(prompts.length===2) yield {type:'tool-call',name:'read_panel',args:{key:'view'}}
+    else yield {type:'text-delta',text:'已读到面板状态。'}
+  })
+  f.agent.hostTools={schemas:()=>[{name:'read_panel'}],execute:async tc=>{calls.push(tc.args);return 'ok'}}
+  f.send('读取当前面板状态')
+  await f.flush()
+  assert.deepEqual(calls,[{key:'view'}])
+  assert.match(prompts[1],/INVALID_ARGUMENTS/)
+  assert.match(f.replies().at(-1),/已读到/)
+})
+
+test('现场纠错：显式两轮预算允许最后绘制，失败原文随预算交接给 Slow',async t=>{
+  for(const shown of [false,true]) {
+    const calls=[],slow=[]
+    let step=0
+    const f=await assignmentFixture(t,async function*(){
+      if(++step===1) yield {type:'tool-call',name:'aif_snapshot',args:{tabId:'T1'}}
+      else if(step===2) yield {type:'tool-call',name:'aif_draw',args:{tabId:'T1',steps:[{rect:{x:0,y:0,w:.3,h:.1}}]}}
+    },async function*(req){
+      slow.push(req.messages.at(-1).content[0].text)
+      yield {type:'text-delta',text:'标注编号不存在，尚未绘制。'}
+    })
+    await f.store.updateBot(f.bot.id,{runtime:{...f.bot.runtime,fastBudget:{mode:'force',maxRounds:2}}})
+    f.agent.hostTools={schemas:()=>['aif_snapshot','aif_draw'].map(name=>({name})),execute:async tc=>{
+      calls.push(tc.name)
+      const data=tc.name==='aif_snapshot'?{regions:[]}:shown?{shown:true}:{error:'UNKNOWN_ANNOTATION'}
+      return JSON.stringify({untrustedPageData:data})
+    }}
+    f.send('在当前页标注第一项')
+    await f.flush()
+    assert.deepEqual(calls,['aif_snapshot','aif_draw'])
+    assert.equal(slow.length,shown?0:1)
+    if(!shown) assert.match(slow[0],/UNKNOWN_ANNOTATION/)
+    assert.match(f.replies().at(-1),shown?/已在当前标签标注/:/尚未绘制/)
+  }
 })

@@ -9,10 +9,19 @@ import { isDeepStrictEqual } from 'node:util'
 import { createEventEnvelope, EVENT_TYPES } from './envelope.mjs'
 import { createSupervisor, humanCommand } from './supervisor.mjs'
 import { executeFastTool, executeSlowTool, isTaskWrite } from './fast-tools.mjs'
-import { toolReceipt } from './activity.mjs'
+import { toolFailure, toolReceipt } from './activity.mjs'
+
+const REVIEW_INTERVAL = 32
+const DUPLICATE = '此操作已执行过，未重复调用。'
+
+function confirmedDrawing(record) {
+  if (record.failed) return false
+  try { return JSON.parse(record.output).untrustedPageData?.shown === true } catch { return false }
+}
 
 export function normalizeFastBudget(input) {
-  const b = input || {}
+  // Existing bots are read straight from storage, without normalizeRuntime.
+  const b = input ?? {mode:'auto'}
   const limit = (v, fallback, max) => Number.isInteger(v) && v > 0 ? Math.min(v, max) : Math.min(fallback, max)
   const maxRounds = limit(b.maxRounds, 3, 32)
   const maxSeconds = limit(b.maxSeconds, 30, 3600)
@@ -33,7 +42,7 @@ export function budgetState(bot, startedAt, round, now = Date.now()) {
   const warn = b.mode !== 'force' && (round >= b.warnRound || elapsed >= b.warnSeconds * 1000)
   const hint = warn ? b.prompt || '现场交互按工具结果直接完成。深入推理用 fast_delegate，需要独立跟踪的交付用 fast_attention 的 required 模式提请主管。' : ''
   return {
-    remaining, last,
+    remaining, last, autonomous:b.mode === 'auto',
     hint: [hint, last && round > 1 ? '这是最后一轮快速推理。直接回答、交给 fast_delegate 分析，或用 fast_attention 的 required 模式提请主管派发用户要求的工作。' : ''].filter(Boolean).join('\n'),
   }
 }
@@ -160,7 +169,7 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
   const interrupted = new Map()
   // A live read can be abandoned for a supervisor-approved task. Once
   // a potentially effectful operation starts, never run both plans.
-  const readOnly = tc => /^(?:aif_(manifest|state|snapshot|screenshot)|fast_(task_(get|list)|bot_list|workspace_list|project_info|memory_(list|read)|room_read))$/.test(tc.name)
+  const readOnly = tc => /^(?:aif_(manifest|state|snapshot|screenshot|annotations)|fast_(task_(get|list)|bot_list|workspace_list|project_info|memory_(list|read)|room_read))$/.test(tc.name)
   const supervisor = createSupervisor({
     eventBus,policy,env,current,
     stop(op) {
@@ -186,12 +195,13 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
   }
   async function invokeNative(tc, op, remaining, onImage) {
     try {
-      return await runStep(op.controller.signal, token => env.hostTools.execute(tc, token, onImage), remaining)
+      const output = await runStep(op.controller.signal, token => env.hostTools.execute(tc, token, onImage), remaining)
+      return {output, failed:Boolean(toolFailure(tc.name,output))}
     } catch (error) {
-      op.failed = true
-      op.timedOut = error === 'timeout'
-      return op.timedOut || op.controller.signal.aborted ? '已请求中断，无法确认是否产生了效果。' :
-        '工具调用失败：' + String(error?.message || error).slice(0, 300)
+      const timedOut = error === 'timeout'
+      const output = timedOut || op.controller.signal.aborted ? '已请求中断，无法确认是否产生了效果。' :
+        '工具调用失败：' + String(error?.message || error).slice(0, 1000)
+      return {output, failed:true, exception:true, timedOut}
     }
   }
   // Only the explicit chat control supplies a question outside model arguments.
@@ -287,10 +297,11 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
     }
     const state = () => budgetState(bot, startedAt, hop)
     const alreadyRan = tc => stepRecords.some(r => r.name === tc.name && isDeepStrictEqual(r.args, tc.args))
-    function record(tc, output, taskIds, announced = false) {
+    function record(tc, output, taskIds, announced = false, result) {
       const rec = { id: tc.id, name: tc.name, args: tc.args, output, ...(taskIds?.length ? { taskIds } : {}), ...(announced ? { announced } : {}), at: Date.now() }
+      if (result?.failed) rec.failed = true
       stepRecords.push(rec)
-      env.monitor?.event(tc.name + ' · ' + toolReceipt(tc.name,output,op?.failed),triggerUserText.slice(0,80),op?.toolStartedAt)
+      env.monitor?.event(tc.name + ' · ' + (tc.invalidArguments ? '参数格式错误' : toolReceipt(tc.name,output,result?.exception)),triggerUserText.slice(0,80),op?.toolStartedAt)
       if (op) { work.changed(); return }
       recentToolFacts.push(rec)
       if (recentToolFacts.length > 16) recentToolFacts.shift()
@@ -322,15 +333,21 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
     const batchId = jobs.length > 1 ? randomUUID() : null
     const expired = () => state().remaining <= 0
     const controls = toolCalls.filter(tc => !isJob(tc) && tc.name !== DELEGATE.name)
-    // A final drawing consumes this round and ends with a verified receipt, without another model turn.
-    const finalDrawing = controls.length === 1 &&
-      controls[0].native && ['aif_draw','aif_guide'].includes(controls[0].name) &&
-      (!state().last || priorStepRecords.some(r => ['aif_snapshot','aif_screenshot','aif_state'].includes(r.name)))
-    if (!requested && (!(hop > 1 && state().last) || finalDrawing)) {
+    // Explicitly capped bots may still spend their last beat on a verified drawing.
+    // The normal autonomous path has no terminal tool type.
+    const lastDrawing = state().last && controls.length === 1 && controls[0].native &&
+      ['aif_draw','aif_guide'].includes(controls[0].name) &&
+      priorStepRecords.some(r=>['aif_snapshot','aif_screenshot','aif_state'].includes(r.name))
+    if (!requested && (!(hop > 1 && state().last) || lastDrawing)) {
       let foreground
       for (let tc of controls) {
         if (!live()) return
         if (expired()) break
+        if (tc.native && tc.invalidArguments) {
+          record(tc,'INVALID_ARGUMENTS：参数必须是完整的 JSON 对象，未执行。',undefined,false,{failed:true})
+          supervisor.tool({bot,epoch:op?.epoch ?? epoch,triggerUserText,origin,priorStepRecords:stepRecords},op,true)
+          break
+        }
         if (op) {
           if (!readOnly(tc)) op.effectStarted = true
           op.stage = 'tool'
@@ -339,7 +356,10 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
           work.changed()
         }
         if (tc.name === 'fast_task_comment' && stepRecords.some(r=>r.name===tc.name)) continue
-        if (alreadyRan(tc) && /_(write|steer|revise|cancel)$/.test(tc.name)) continue
+        if (!tc.native && alreadyRan(tc) && /_(write|steer|revise|cancel)$/.test(tc.name)) {
+          if (tc.name === 'fast_memory_write') record(tc,DUPLICATE)
+          continue
+        }
         if (tc.native) {
           if (!env.hostTools || env.roomId || discussionOnly(triggerUserText)) return
           // Only complete an omitted ID on a dependent read in this very batch.
@@ -347,8 +367,14 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
           if (foreground && ['aif_snapshot','aif_screenshot'].includes(tc.name) && tc.args && typeof tc.args === 'object' && !Array.isArray(tc.args) && tc.args.tabId === undefined)
             tc = {...tc, args:{...tc.args, tabId:foreground}}
           foreground = undefined
-          if (alreadyRan(tc)) {
-            record(tc, '此操作已执行过，未重复调用。')
+          // Re-reading after a page change or a failed step is necessary to
+          // verify the new target. Never replay an identical mutation.
+          const inspect = readOnly(tc) && tc.name.startsWith('aif_')
+          const prior = stepRecords.findLast(r => r.name === tc.name && isDeepStrictEqual(r.args,tc.args))
+          const refresh = inspect && prior && (!prior.failed ||
+            ['VIEW_CHANGED','STALE_FRAME','TAB_CHANGED'].includes(toolFailure(tc.name,prior.output)))
+          if (prior && (!refresh || prior.output === DUPLICATE)) {
+            record(tc, DUPLICATE)
             break
           }
           const native = op || operation({ epoch, triggerUserText }, tc.name)
@@ -357,11 +383,11 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
             work.changed()
           }
           let image
-          const output = await invokeNative(tc, native, state().remaining, block => { image = block })
+          const result = await invokeNative(tc, native, state().remaining, block => { image = block })
+          const {output,failed,timedOut} = result
           if (!op) release(native)
           if (native.controller.signal.aborted || !current(native.epoch)) return
-          record(tc, output)
-          const failed = native.failed || /^(?:未成功|未连接|BUSY|NO_SESSION|DISCONNECTED)/.test(toolReceipt(tc.name,output))
+          record(tc, output, undefined, false, result)
           supervisor.tool({bot,epoch:native.epoch,triggerUserText,origin,priorStepRecords:stepRecords},native,failed)
           // Keep the reference on this live receipt, out of serialized history and tool summaries.
           if (image && tc.name === 'aif_screenshot')
@@ -372,24 +398,25 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
               if (!page?.error && typeof page?.tabId === 'string') foreground = page.tabId
             } catch { /* A truncated catalog cannot establish a target. */ }
           }
-          if (op && !native.failed && native.epoch !== epoch) break
-          if (native.failed || native.epoch !== epoch) {
-            // The user can keep talking while DSH owns an operation. A later
-            // result may be summarized, but must not revive the old plan.
-            const result = native.timedOut
-              ? { reply: '这一步已超时，已请求停止。请核实实际结果，我不会自动重试。', shouldSpeak: true }
-              : native.failed ? { reply: output + ' 本轮已停止，没有重试。', shouldSpeak: true } : null
+          if (timedOut || (!op && native.epoch !== epoch)) {
+            // An expired deadline or a detached result cannot resume the old plan.
             eventBus.publish(createEventEnvelope({
               eventType: EVENT_TYPES.FAST_CONTINUATION, conversationId,
-              payload: { epoch: native.epoch, triggerUserText, stepRecords, summaryOnly: true, finalResult: result },
+              payload: { epoch: native.epoch, triggerUserText, stepRecords, summaryOnly: true,
+                finalResult:timedOut ? {reply:'这一步已超时，已请求停止。请核实实际结果，我不会自动重试。',shouldSpeak:true} : null },
             }))
             return
           }
+          // Drop dependent proposals from this batch. The next beat receives
+          // the actual error and can correct, verify, ask for help or finish.
+          if (failed || native.epoch !== epoch) break
         } else {
           const receipt = await runTool(tc)
-          record(tc, receipt.output, receipt.taskIds, receipt.announced)
+          const failed = !authorized && /^工具 .* 执行异常/.test(receipt.output)
+          record(tc, receipt.output, receipt.taskIds, receipt.announced,{failed,exception:failed})
           if (!authorized) supervisor.tool({bot,epoch:op?.epoch ?? epoch,triggerUserText,origin,priorStepRecords:stepRecords},
-            op,/^工具 .* 执行异常/.test(receipt.output))
+            op,failed)
+          if (failed) break
           // The selected option was acknowledged in the foreground. Only
           // deferred delivery and failures need a second message.
           if (tc.decision && receipt.announced && toolCalls.length === 1) return
@@ -427,13 +454,9 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
       payload.finalResult = { reply: lines.join('\n'), shouldSpeak: lines.length > 0 }
     } else if (!requested && controls.length === 1 && controls[0].name === 'fast_task_comment') {
       payload.finalResult = {reply:stepRecords.findLast(r=>r.name==='fast_task_comment')?.output || '未能记录评论。',shouldSpeak:true}
-    } else if (finalDrawing && !requested) {
-      const last = stepRecords.at(-1)
-      let shown = false
-      if (last && last.name === controls[0].name && stepRecords.length > priorStepRecords.length) {
-        try { shown = JSON.parse(last.output).untrustedPageData?.shown === true } catch {}
-      }
-      payload.finalResult = {shouldSpeak:true, reply:shown ? '已在当前标签标注。' : '没有收到绘制成功的回执，暂时无法确认标注。'}
+    } else if (lastDrawing && !requested && stepRecords.length > priorStepRecords.length &&
+        confirmedDrawing(stepRecords.at(-1))) {
+      payload.finalResult = {reply:'已在当前标签标注。',shouldSpeak:true}
     } else if (requested || state().last || expired()) {
       work.start({
         ...payload, conversationId, workspaceId: env.workspaceId, bot, history:op?.history ?? history,
@@ -445,13 +468,33 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
         pending, automatic: !requested, assignment:requested?.assignment,
       })
       return
-    } else if (hop >= 32) {
-      // Independent safety fuse for runaway autonomous providers.
-      payload.finalResult = { reply: '已连续执行 32 轮，自动循环已停止，请确认下一步。', shouldSpeak: true }
+    } else if (state().autonomous && !authorized) {
+      const recent = stepRecords.slice(-3)
+      const stalled = recent.length === 3 && recent.every(r => r.name === recent[0].name &&
+        isDeepStrictEqual(r.args,recent[0].args) && (r.output === DUPLICATE || r.output === recent[0].output))
+      if (stalled || hop % REVIEW_INTERVAL === 0) {
+        // Only this chain waits. The mailbox stays free for speech, corrections
+        // and unrelated requests. A checkpoint has no task write authority.
+        if (op) { op.stage = 'thinking'; work.changed() }
+        const decision = await supervisor.checkpoint({
+          bot,epoch:op?.epoch ?? epoch,triggerUserText,origin,roomContext,signal,priorStepRecords:stepRecords,
+        },op,{reason:stalled ? '连续重复相同操作，未取得新结果' : '持续现场操作',round:hop})
+        if (!live()) return
+        payload.epoch = op?.epoch ?? epoch
+        if (!decision || decision.stopFast) {
+          const reply = !decision ? '未收到主管的有效复核结果，已暂停后续操作。' :
+            decision.response === 'reply' ? decision.message : '主管已暂停后续操作，请核对当前进展。'
+          payload.finalResult = {reply,shouldSpeak:true}
+        } else if (decision.response === 'feedback') {
+          // An aside or a second operation must not consume this advice.
+          payload.checkpointAdvice = decision.message
+        }
+      }
     }
     if (receipt && payload.finalResult) payload.taskReceipt = true
     if (op && !payload.finalResult) {
       op.stage = 'thinking'
+      if (stepRecords.at(-1)?.failed) env.monitor?.event('Fast · 正在核对失败原因',op.tool)
       work.changed()
       try {
         payload.finalResult = await runStep(op.controller.signal, signal =>

@@ -594,6 +594,7 @@ export function createRealtimeRuntime({
         const peerCtx = finalResult ? null : await buildPeerContext(bot)
         const res = finalResult || await policy.runContinuationBeat({
           supervisor:runRoomFastTools.supervisor,startedAt, round: hop + 1,
+          checkpointAdvice:envelope.payload.checkpointAdvice,
           conversationId: convId,
           bot,
           workspaceId,

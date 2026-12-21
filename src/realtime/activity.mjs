@@ -2,16 +2,35 @@ import { randomUUID } from 'node:crypto'
 
 // Only expose stage labels and user requests. Never send model scratch text,
 // tool arguments, page contents or raw tool results to the activity feed.
+// Keep decisions independent of the localized activity labels.
+export function toolFailure(name, output) {
+  if (!name.startsWith('aif_') || typeof output !== 'string') return ''
+  const status = output.match(/^(NOT_CONNECTED|BUSY|NO_SESSION|DISCONNECTED|DESKTOP_REQUIRED)\b/)
+  if (status) return status[1]
+  try {
+    const data = JSON.parse(output)?.untrustedPageData
+    if (data?.error || data?.ok === false) {
+      const code = data.error || data.code
+      return typeof code === 'string' && /^[A-Z_]{1,48}$/.test(code) ? code : 'ERROR'
+    }
+    if (data?.shown === false) return 'NOT_SHOWN'
+  } catch { /* Unstructured host text stays available to the model. */ }
+  return ''
+}
+
 export function toolReceipt(name, output, failed = false) {
   if (failed) return '调用失败'
   if (typeof output !== 'string') return '收到回执'
   if (output.startsWith('此操作已执行过')) return '跳过重复调用'
   if (!name.startsWith('aif_')) return '收到回执'
-  if (/^NOT_CONNECTED\b/.test(output)) return '未连接，请检查 AIF 授权'
-  if (/^(BUSY|NO_SESSION|DISCONNECTED)$/.test(output)) return output
+  const error = toolFailure(name,output)
+  if (error === 'NOT_CONNECTED') return '未连接，请检查 AIF 授权'
+  if (error === 'UNKNOWN_ANNOTATION') return '标注编号不存在 · UNKNOWN_ANNOTATION'
+  if (error) return '未成功 · ' + error
   try {
     const data = JSON.parse(output)?.untrustedPageData
-    if (data?.error) return '未成功 · ' + (/^[A-Z_]{1,48}$/.test(data.error) ? data.error : '请检查页面')
+    if (data?.shown === true) return '标注已显示'
+    if (data?.cleared === true) return '标注已清除'
     if (data?.status === 'requested') return '已请求，显示未确认'
     if (data?.status === 'tab_active') return '标签已激活'
     if (name === 'aif_manifest') {

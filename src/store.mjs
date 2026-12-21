@@ -1072,7 +1072,7 @@ export function normalizeRuntime(value) {
   if (value.kind === 'realtime') {
     return {
       kind: 'realtime',
-      fastBudget: normalizeFastBudget(value.fastBudget ?? { mode:'auto' }),
+      fastBudget: normalizeFastBudget(value.fastBudget),
       slowExecution: value.slowExecution === 'subagent' ? 'subagent' : 'local',
       fastModel: normalizeModelSpec(value.fastModel, true),
       slowModel: normalizeModelSpec(value.slowModel, false),
