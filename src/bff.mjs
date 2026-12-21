@@ -1,3 +1,4 @@
+import { adaptiveFields } from './realtime/adaptive-config.mjs'
 import { createVoiceRelay } from './realtime/voice-front.mjs'
 import { localSpeaker } from './speaker.mjs'
 import { speechConfig, requestSpeech, speechSettings, saveSpeechSettings, previewEndpoint, SpeechInputError } from './speech.mjs'
@@ -9,7 +10,7 @@ import { DEFAULT_FAST_PROMPT, DEFAULT_SLOW_PROMPT } from './realtime/prompts.mjs
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v61-realtime-dual-runtime'
+export const BUILD = 'v62-realtime-adaptive'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)
@@ -336,11 +337,19 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
         return sendJson(res, 200, {
           ok: true,
           ...catalog,
+          adaptiveFields,
           defaultPrompts: {
             fastPrompt: DEFAULT_FAST_PROMPT,
             slowPrompt: DEFAULT_SLOW_PROMPT,
           },
         })
+      }
+
+      if (path === '/realtime/tool-detail' && method === 'GET') {
+        const rt = realtime || service.realtime?.()
+        const id = url.searchParams.get('conversationId')
+        const detail = id && !id.startsWith('room:') && rt?.getAgent?.(id)?.toolTrace?.detail(url.searchParams.get('id'))
+        return detail ? sendJson(res, 200, detail) : sendJson(res, 404, {error:'调用记录已过期或不属于本次对话。'})
       }
 
       if (path === '/realtime/approval' && method === 'GET') {

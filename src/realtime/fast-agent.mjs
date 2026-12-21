@@ -1,6 +1,6 @@
 import { runStep } from './work-manager.mjs'
 import { ATTENTION, userCommands } from './supervisor.mjs'
-import { acceptDelivery, formatTaskSession, taskSessionRequest } from './task-session.mjs'
+import { formatTaskSession, personalTaskRequest, reviewFromChat, taskRefs, taskSessionRequest } from './task-session.mjs'
 import { lastDelivery, lastDeliveryId, previewFiles, previewRequest } from './deliverables.mjs'
 import { createRequire } from 'node:module'
 import { randomUUID } from 'node:crypto'
@@ -8,6 +8,8 @@ import { CHANNELS, EVENT_TYPES, checkEventFence, createEventEnvelope } from './e
 import { projectInfo } from './project-info.mjs'
 import { createFastScheduler, discussionOnly } from './fast-budget.mjs'
 import { createActivity, toolFailure, toolReceipt } from './activity.mjs'
+import { traceCall } from './tool-trace.mjs'
+import { createAdaptiveLoop } from './adaptive-loop.mjs'
 
 function extractUserText(message) {
   if (!message) return ''
@@ -93,6 +95,7 @@ export function createRealtimeFastAgent({
   botId,
   workspaceId,
   initialModelSelection = null,
+  adaptive = null,
   eventBus,
   contextManager,
   policy,
@@ -415,7 +418,7 @@ export function createRealtimeFastAgent({
    * proactive visible text / notice, so silent background tool hops NEVER create
    * empty turns in the user's chat UI!).
    */
-  async function runWithLazyUiTurn({ beatKind = 'user', voiceRequest, voiceKind = 'reply', alwaysOpen = false, taskIds = [], prepareLeadingSurface, runBeat }) {
+  async function runWithLazyUiTurn({ beatKind = 'user', voiceRequest, voiceKind = 'reply', alwaysOpen = false, taskIds = [], refs, prepareLeadingSurface, runBeat }) {
     let turn = null
     const step = 1
     let attemptId = null
@@ -537,7 +540,12 @@ export function createRealtimeFastAgent({
         })
         // Store UI-only associations outside the model-visible message.
         const linked = [...new Set([...taskIds, ...(beatRes?.taskIds || [])])].filter(id => /^T-\d+$/.test(id))
-        if (!interrupted && linked.length) payload.dshBotsTaskIds = linked
+        if (!interrupted && linked.length) {
+          payload.dshBotsTaskIds = linked
+          const cards = { ...refs, ...beatRes?.taskRefs }
+          const pinned = linked.filter(id => cards[id]?.sessionId === sessionId)
+          if (pinned.length) payload.dshBotsTaskRefs = Object.fromEntries(pinned.map(id => [id, cards[id]]))
+        }
         if (!interrupted && linked.length === 1 && beatRes?.deliveryRoundId)
           payload.dshBotsDeliveryRoundId = beatRes.deliveryRoundId
         if (!interrupted && voiceKind !== 'reply') payload.dshBotsVoice = voiceKind
@@ -628,6 +636,19 @@ export function createRealtimeFastAgent({
   })
 
   const supervisor = executeAndScheduleFastTools.supervisor
+  let lastPersonalRequest
+
+  // Private single-model chats share the host inbox, streaming UI and task
+  // notices. Their inference loop never enters the dual-model beat scheduler.
+  const single = adaptive && createAdaptiveLoop({
+    adaptive, policy, session, sessionId, workspaceId, toolEnv, activity, getPeerContext,
+    contextManager, extractUserText, claimAllPendingUserMessages, runWithLazyUiTurn,
+    currentModel: () => model.current(), hostTools: () => agentRef.hostTools,
+    projectInfo: () => projectInfo(ctx,agentRef), log,
+    abortTurn: () => activeTurnAbort?.abort({kind:'user'}),
+    hasInput: () => !disposed && (inbox.nextTurn.length || inbox.nextStep.length),
+    background: run => eventBus.background(sessionId,run),
+  })
 
   async function fileDelivery(task, { again = false, signal, summary } = {}) {
     if (task.conversationId!==sessionId || !task.deliveryRoundId || task.status==='canceled') return null
@@ -642,7 +663,8 @@ export function createRealtimeFastAgent({
     if (files.length && !again) lines.push('可在下方预览 ' + files.length + ' 个文件。')
     const missing = task.deliverables.length - files.length
     if (missing > 0) lines.push('有 ' + missing + ' 个文件未能展示，请在任务会话中核对原文件。')
-    return { files, deliveryRoundId:task.deliveryRoundId, taskIds: [task.id], reply: lines.join('\n'), toolCalls: [], routeInfo: { provider: 'runtime', model: 'delivery' } }
+    return { files, deliveryRoundId:task.deliveryRoundId, taskIds: [task.id], taskRefs:taskRefs([task],sessionId),
+      reply: lines.join('\n'), toolCalls: [], routeInfo: { provider: 'runtime', model: 'delivery' } }
   }
 
   function presentFiles(turn, files) {
@@ -761,7 +783,9 @@ export function createRealtimeFastAgent({
           let result
           try {
             result=await activity.track('语音工具 · '+name,utterance,toolSignal,
-              () => runStep(toolSignal,token=>agentRef.hostTools.execute({name,args},token)),output=>toolReceipt(name,output))
+              () => traceCall(activity.trace,'语音',{name,args},toolSignal,
+                () => runStep(toolSignal,token=>agentRef.hostTools.execute({name,args},token)),output=>toolFailure(name,output)),
+              output=>toolReceipt(name,output))
             supervisor.tool(input,op,Boolean(toolFailure(name,result)))
           } catch (error) {
             if (op.controller.signal.aborted) return '主管已叫停操作，尚不能确认已产生的效果，请勿重试。'
@@ -803,7 +827,11 @@ export function createRealtimeFastAgent({
   }
 
   // Subscribe this Conversation's Continuous Event Loop
-  const unsubscribeBus = eventBus.subscribe(sessionId, async (envelope) => {
+  const unsubscribeBus = eventBus.subscribe(sessionId, envelope => {
+    if (!single || envelope.channel === CHANNELS.BACKGROUND) return consume(envelope)
+    single.enqueue(() => consume(envelope))
+  })
+  async function consume(envelope) {
     if (disposed) return
     const bot = await getBot()
     if (!bot) return
@@ -824,6 +852,7 @@ export function createRealtimeFastAgent({
 
     // ==================== 1. P0 Interactive: User Message ====================
     if (envelope.event_type === EVENT_TYPES.USER_MESSAGE) {
+      if (single) return single.user(bot)
       // Drain all currently pending inbox messages into one cohesive Beat-1 turn
       // One drain can claim several rapid messages. A later wakeup must
       // never replay a claimed (or cancelled) message from its envelope.
@@ -832,7 +861,7 @@ export function createRealtimeFastAgent({
       }
       const startedAt = Date.now()
       const currentEpoch = userEpoch
-      let combinedUserText = '', modelText, playback, listeningOnly, typedUser
+      let combinedUserText = '', modelText, playback, listeningOnly, typedUser, personalRequest
 
       const outcome = await runWithLazyUiTurn({
         beatKind: 'user',
@@ -857,23 +886,35 @@ export function createRealtimeFastAgent({
           }
           modelText = texts.join('\n\n') || String(envelope.payload?.text || '').trim()
           combinedUserText = commands.join('\n\n') || modelText
+          if (typedUser) {
+            const retry = /^(?:请|再)?(?:让\s*slow\s*)?(?:给我|帮我)?(?:创建|添加|建)(?:一下|吧|这条待办)[。！!]*$/i.test(combinedUserText)
+            personalRequest = retry && lastPersonalRequest || personalTaskRequest(combinedUserText,list[0].id)
+          }
+          lastPersonalRequest = personalRequest
           explainingOptions = /区别|优缺点|各自|解释.*选项|哪个更/.test(combinedUserText) &&
             !/新任务|另开|派单|帮我实现|开始执行/.test(combinedUserText)
           listeningOnly = playback && (holdsFloor(playback,combinedUserText) || listenerCue(combinedUserText))
           contextManager.recordTurnMessage(sessionId, 'user', modelText)
         },
         runBeat: async ({ signal, onTextDelta, getTurn }) => {
+          if (personalRequest) {
+            const reply = '我请主管核对这条本人待办。'
+            onTextDelta(reply)
+            return {reply,toolCalls:[{name:ATTENTION.name,args:{interaction:'requesting',attention:'required'}}],
+              routeInfo:{provider:'runtime',model:'personal-task-request'}}
+          }
           const request = typedUser && taskSessionRequest(combinedUserText)
           if (request) {
+            if (['card','reviews','accept'].includes(request.action)) {
+              const result = await reviewFromChat(toolEnv.store, session, request, signal)
+              if (!signal.aborted) onTextDelta(result.reply)
+              return {...result, toolCalls:[], routeInfo:{provider:'runtime',model:'task-review'}}
+            }
             const recent = lastDelivery(session, true)
             const id = request.taskId || recent?.id
             let reply, deliveryRoundId, toolCalls = [], taskIds = []
             if (!id) reply = '请告诉我任务编号，例如 T-0024。'
-            else if (request.action === 'accept') {
-              reply = await acceptDelivery(toolEnv.store, sessionId, id, {
-                signal, explicit:!!request.taskId, deliveryRoundId:recent?.roundId,
-              })
-            } else if (request.action === 'ask') {
+            else if (request.action === 'ask') {
               reply = '我查一下 ' + id + ' 的执行记录。'
               toolCalls = userCommands([{id:randomUUID(), name:'fast_task_session', args:{task_id:id}, question:request.question}])
             } else {
@@ -987,6 +1028,7 @@ export function createRealtimeFastAgent({
           bot,
           toolCalls,
           epoch: currentEpoch,
+          personalRequest,
           startedAt,
           hop: 1,
           origin: { turn: outcome.turn, ...(playback && {voice:true}) },
@@ -1004,6 +1046,19 @@ export function createRealtimeFastAgent({
 
     // ==================== 2. P1 Fast Continuation Tick ====================
     if (envelope.event_type === EVENT_TYPES.FAST_CONTINUATION) {
+      if (envelope.payload?.feedbackWake) {
+        const advice = supervisor.takeIdleFeedback()
+        if (!advice) return
+        await runWithLazyUiTurn({
+          beatKind:'continuation',
+          runBeat:({signal,onTextDelta}) => activity.track('Fast · 核对主管反馈','检查最新对话与任务状态',signal,
+            () => runStep(signal,token => policy.runFeedbackBeat({conversationId:sessionId,bot,workspaceId,
+              sessionModelSelection:model.current(),advice,signal:token,onTextDelta:delta=>{
+                if (!token.aborted) onTextDelta(delta)
+              }}),45000)),
+        })
+        return
+      }
       const { epoch, startedAt, finalResult, hop = 1, triggerUserText = '', beat1Reply = '', stepRecords = [] } = envelope.payload || {}
       // A detached operation survives an aside only while its owner is live.
       const operationId = envelope.payload?.operationId
@@ -1022,6 +1077,7 @@ export function createRealtimeFastAgent({
       const outcome = await runWithLazyUiTurn({
         beatKind: 'continuation', voiceRequest:envelope.payload?.origin?.voiceRequest, voiceKind:ref ? 'analysis' : 'reply',
         taskIds: stepRecords.flatMap(record => record.taskIds || []),
+        refs: Object.assign({}, ...stepRecords.map(record => record.taskRefs)),
         alwaysOpen: false, // Only open a UI turn if this background tick actually speaks to the user!
         prepareLeadingSurface: () => {
           if (noticeLogged) return
@@ -1048,6 +1104,9 @@ export function createRealtimeFastAgent({
             continueFast({ ...envelope.payload, bot, signal, onTextDelta }))
         },
       })
+
+      if (envelope.payload.supervisedOperation && !outcome?.interrupted)
+        executeAndScheduleFastTools.rememberReply(envelope.payload.supervisedOperation,outcome?.beatRes?.reply)
 
       // Consume facts if we settled without preemption
       if (!ref && epoch === userEpoch && !outcome?.beatRes?.toolCalls?.length) {
@@ -1085,10 +1144,12 @@ export function createRealtimeFastAgent({
         const item = tasks.find(t => t.id === event.task_id && t.batchId === batchId && t.conversationId === sessionId)
         if (!item || !checkEventFence(event, item).ok) continue
         const notice = policy.taskNotice(bot, event, item, tasks)
-        if (notice) notices.push({ ...notice, id: item.id })
+        if (notice) notices.push({ ...notice, id: item.id, item })
       }
       if (notices.length) await showNotice({
         ...notices[0],
+        taskRefs: taskRefs(notices.map(n => n.item), sessionId),
+        deliveryRoundId: notices.length === 1 ? notices[0].item.deliveryRoundId : undefined,
         summary: notices.map(n => n.id).join('、') + ' 的交付记录',
         reply: notices.map(n => n.reply).join('\n\n'),
         detail: notices.map(n => n.summary + '\n' + n.detail).join('\n\n'),
@@ -1105,7 +1166,7 @@ export function createRealtimeFastAgent({
       return
     }
 
-    supervisor.task({bot,epoch:userEpoch,triggerUserText:''},envelope,task)
+    if (!single) supervisor.task({bot,epoch:userEpoch,triggerUserText:''},envelope,task)
     if (typeof onProgressFrame === 'function') {
       onProgressFrame({
         conversationId: sessionId,
@@ -1165,13 +1226,19 @@ export function createRealtimeFastAgent({
       return
     }
 
-    if (notice.voiceKind === 'delivery' && task && task.deliveryRoundId === envelope.execution_id)
+    if (notice.voiceKind === 'delivery' && task && task.deliveryRoundId === envelope.execution_id) {
       notice.deliveryRoundId = task.deliveryRoundId
+      notice.taskRefs = taskRefs([task],sessionId)
+    }
     await showNotice(notice, task ? [task.id] : [])
-  })
+  }
 
   const agent = {
     id: sessionId,
+    ...(single && {adaptive:true}),
+    // Fast assembles its own model request and does not consume the native
+    // agent/pre-step messages used to deliver deferred tool schemas.
+    toolLoading: 'eager',
     options: initialModelSelection ? { ...initialModelSelection } : {},
     session,
     model,
@@ -1198,6 +1265,14 @@ export function createRealtimeFastAgent({
           }
       inbox.append(target === 'next-step' ? 'next-step' : 'next-turn', normalized)
       if (!wakeup) return
+      if (single) {
+        userEpoch++
+        const text = extractUserText(normalized)
+        single.interrupt(text)
+        eventBus.publish(createEventEnvelope({eventType: EVENT_TYPES.USER_MESSAGE,
+          conversationId:sessionId,payload:{text,rawMessage:normalized,target,epoch:userEpoch}}))
+        return
+      }
 
       // Advance userEpoch so any queued P1 background continuation ticks yield to this P0 user message!
       const playback = playbackContext(normalized)
@@ -1281,6 +1356,7 @@ export function createRealtimeFastAgent({
     prepareVoice,
     workSnapshot: executeAndScheduleFastTools.work.snapshot,
     activitySnapshot: activity.snapshot,
+    toolTrace: activity.trace,
     focusWork: executeAndScheduleFastTools.work.focusWork,
     stopAnalysis: executeAndScheduleFastTools.work.stop,
 
@@ -1299,6 +1375,7 @@ export function createRealtimeFastAgent({
       if (disposed) return
       voiceFront?.close()
       disposed = true
+      activity.trace.clear()
       spokenTurns.clear()
       voiceDirectory = null
       unsubscribeBus()

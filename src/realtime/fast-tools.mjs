@@ -1,4 +1,4 @@
-import { formatTaskSession } from './task-session.mjs'
+import { canLinkTask, formatTaskSession } from './task-session.mjs'
 import { planLines } from './task-plan.mjs'
 // Non-blocking Fast Coordinator Toolset (`FAST_TOOLS`) for Fast Runtime's Event Loop.
 // Every tool here performs fast (< 10ms) in-memory/local state inspection, memory read/write,
@@ -7,7 +7,7 @@ import { planLines } from './task-plan.mjs'
 
 const JOB = {
   name: 'fast_task_submit',
-  description: '仅当用户授权且判断适合独立执行时派发。复杂目标及其依赖步骤保留在一个任务中，由执行方规划并验证。多项独立工作用 fast_task_batch。',
+  description: '仅当用户授权且判断适合 Bot 独立执行时派发。不得派给 Bot 代建或代做用户本人的待办。复杂目标及其依赖步骤保留在一个任务中，由执行方规划并验证。多项独立工作用 fast_task_batch。',
   parameters: {
     type: 'object',
     properties: {
@@ -43,7 +43,7 @@ const catalog = Object.freeze([
   },
   {
     name: 'fast_task_get',
-    description: '查看任务版本、执行状态、用户约束、待确认问题和评论。交付复核交给主管。',
+    description: '查看任务版本、执行状态和评论，在私聊附上可操作的任务卡片。用户想验收时可用它展示交付，由用户点击或输入确认完成和任务编号。',
     parameters: {
       type: 'object',
       properties: {
@@ -183,7 +183,13 @@ const catalog = Object.freeze([
   },
 ])
 
-export const isTaskWrite = name => /^fast_task_(submit|batch|steer|cancel|revise)$/.test(name)
+export const TASK_SESSION = catalog.find(t=>t.name==='fast_task_session')
+export const PERSONAL_TASK = {
+  name:'fast_task_personal',
+  description:'在当前工作区创建一条由用户本人负责的待办。标题写用户要做的事，时间和原始要求由系统保存。不执行、不派给 Bot。',
+  parameters:{type:'object',additionalProperties:false,required:['title'],properties:{title:{type:'string',minLength:1,maxLength:100}}},
+}
+export const isTaskWrite = name => /^fast_task_(personal|submit|batch|steer|cancel|revise)$/.test(name)
 export const SLOW_TASK_SCHEMAS = Object.freeze(catalog.filter(t => isTaskWrite(t.name)))
 export const FAST_TOOL_SCHEMAS = Object.freeze(catalog.filter(t => !isTaskWrite(t.name) && t.name !== 'fast_task_session'))
 
@@ -237,7 +243,7 @@ async function executeTool(name, rawArgs, env) {
         const limit = Math.max(1, Math.min(40, Number(args.limit) || 15))
         if (!tasks.length) return '当前没有匹配的任务。'
         return tasks.slice(0, limit).map((t) => {
-          if (t.conversationId === conversationId) env.onTask?.(t.id)
+          if (t.conversationId === conversationId || canLinkTask(t,conversationId)) env.onTask?.(t.id, false, t)
           const who = t.assignee?.id ? `指派:${t.assignee.id}` : '未指派'
           const wait = t.waitingUser?.question ? ` · 等待用户确认:${t.waitingUser.question}` : ''
           return `${t.id} [${t.status}] Rev#${t.taskRevision || 1} ${t.title} (${who}${t.conversationId === conversationId ? ' · 本对话' : ''}${wait})`
@@ -267,7 +273,7 @@ async function executeTool(name, rawArgs, env) {
       case 'fast_task_get': {
         const task = await store.getTask(args.task_id)
         if (!task) return `未找到任务 ${args.task_id}。`
-        if (task.conversationId === conversationId) env.onTask?.(task.id)
+        if (task.conversationId === conversationId || canLinkTask(task,conversationId)) env.onTask?.(task.id, false, task)
         const lines = [
           `${task.id} [${task.status}] Rev#${task.taskRevision || 1} · ${task.title}`,
           `指派：${task.assignee?.id || '未指派'} · 工作区：${task.workspaceId || '默认'} · 执行会话：${task.sessionId || '尚未创建'}`,
@@ -284,6 +290,19 @@ async function executeTool(name, rawArgs, env) {
           lines.push('最近评论：\n' + task.comments.slice(-5).map((c) => `- [${c.authorName || c.author}] ${String(c.text).slice(0, 240)}`).join('\n'))
         }
         return lines.join('\n')
+      }
+
+      case 'fast_task_personal': {
+        const request = env.personalRequest
+        if (!request?.text || !workspaceId || !conversationId || roomId || conversationId.startsWith('room:') ||
+            typeof args.title !== 'string' || !args.title.trim()) return '缺少本人待办的明确要求，未创建。'
+        const receipt = await store.createPersonalTask({request,title:args.title.trim().slice(0,100),
+          workspaceId,sourceSessionId:conversationId},env.live)
+        if (!receipt) return '要求已变更，未创建本人待办。'
+        const {task,created} = receipt
+        env.onTask?.(task.id,false,task)
+        return (created ? '已添加本人待办 ' : '已有本人待办，未重复创建 ') + task.id + '「' + task.title + '」' +
+          (request.week ? '，计划在 ' + request.week + ' 处理' : '') + '。'
       }
 
       case 'fast_task_submit': {
@@ -356,7 +375,7 @@ async function executeTool(name, rawArgs, env) {
           const kind = b.runtime?.kind === 'acp'
             ? `外部ACP(${b.runtime.label || b.runtime.agentId || 'cli'})`
             : b.runtime?.kind === 'realtime'
-              ? '实时双模Bot'
+              ? (b.runtime.adaptive?.enabled ? '实时自适应Bot' : '实时双模Bot')
               : 'DSH原生Bot'
           return `- ${b.id}「${b.name}」 [${kind}]${b.isOrchestrator ? ' [主控]' : ''}${b.id === bot?.id ? ' [你自己]' : ''}${b.botSkills?.length ? ` · 专属技能:${b.botSkills.join('/')}` : ''}`
         }).join('\n')

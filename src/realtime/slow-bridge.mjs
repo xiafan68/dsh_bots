@@ -1,5 +1,6 @@
 import { readSteps, planSummary } from './task-plan.mjs'
 import { CHANNELS, EVENT_TYPES, createEventEnvelope } from './envelope.mjs'
+import { toolContent } from './tool-trace.mjs'
 
 /**
  * Zero-invasive Slow -> Fast Event Bridge (Proposal §3.3 & §4.2):
@@ -11,12 +12,39 @@ import { CHANNELS, EVENT_TYPES, createEventEnvelope } from './envelope.mjs'
  *   `task.waiting_user`, `task.completed`, and `task.failed` envelopes with externalized
  *   `ArtifactStore` references for oversized outputs.
  */
-export function createSlowEventBridge({ ctx, store, eventBus, contextManager, log = () => {} }) {
+export function createSlowEventBridge({ ctx, store, eventBus, contextManager, traceFor, log = () => {} }) {
   const execSeqCounters = new Map() // executionId -> monotonic int
   const toolThrottleAt = new Map()  // executionId -> { at, tool }
   // Only hold a reference to an outstanding, round-bound request. Never
   // broadcast raw command arguments over the shared progress stream.
   const approvals = new Map()
+  // Correlate by session and callId before progress throttling. task_complete
+  // can close the round before the host appends the actual tool/result.
+  const pendingCalls = new WeakMap()
+  function observeTool(session, event, task) {
+    if (!traceFor) return
+    const {type, data = {}} = event
+    const pending = pendingCalls.get(session)
+    if (type === 'turn/end' || type === 'turn/start') {
+      if (pending) for (const finish of pending.values()) finish('本轮结束，未收到工具结果。','stopped')
+      pendingCalls.delete(session)
+    } else if (type === 'tool/call' && task?.conversationId && !task.sourceRoomId) {
+      const trace = traceFor(task.conversationId)
+      if (!trace) return
+      const calls = pending || new Map()
+      const id = data.callId || event.seq
+      if (calls.has(id)) return
+      if (calls.size >= 40) calls.delete(calls.keys().next().value)
+      calls.set(id, trace.start('Slow', {name:data.name,args:data.arguments}, task.id))
+      pendingCalls.set(session,calls)
+    } else if (type === 'tool/result') {
+      const id = data.message?.source?.callId || data.callId
+      const finish = pending?.get(id)
+      if (!finish) return
+      pending.delete(id)
+      finish(toolContent(data.message), data.message?.isError ? 'error' : 'success')
+    }
+  }
   function approvalDetail({ conversationId, taskId, roundId, sessionId, callId }) {
     if (!callId || !sessionId || !roundId || !conversationId) return null
     const task = store.peek(db => db.tasks.find(t => t.id === taskId))
@@ -84,6 +112,7 @@ export function createSlowEventBridge({ ctx, store, eventBus, contextManager, lo
           if (!requests.size) approvals.delete(session.id)
         }
         const task = findActiveRealtimeTaskBySession(String(session.id))
+        observeTool(session,event,task)
         if (!task) return
         const convId = conversationIdOfTask(task)
         if (!convId) return

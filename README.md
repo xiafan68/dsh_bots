@@ -119,6 +119,12 @@ Fast 可持续处理现场工作、查看任务状态和记录用户留言。需
 
 [千问识别](https://platform.qianwenai.com/docs/token-plan/best-practices/speech-recognition)按停顿或时长分段上传 WAV。[千问合成](https://platform.qianwenai.com/docs/token-plan/best-practices/speech-synthesis)会发送待朗读文字，服务端通过 HTTPS 获取返回的 MP3。具体扣减请查看[套餐用量](https://platform.qianwenai.com/home/analytics/token-plan/individual)。
 
+### 选择私聊运行模式
+
+编辑 Bot，在「执行方式 → 实时对话 → 私聊运行模式」中选择默认的 Fast + Slow 或[单模型自适应推理](docs/realtime-adaptive.md)。单模型模式可独立设置主模型、连续交互强度、插话等待上限和深度复核阈值。保存后新建私聊或工作区对话即可试用，已有会话在下次启动 DSH 时加载保存的模式。
+
+以下快慢模型的分工适用于默认双模型模式。单模型私聊仍可派发独立后台任务。
+
 ### 分别设置快慢模型
 
 编辑实时 Bot，在「快模型」和「慢模型」下分别选择供应商、模型和思考强度。切换模型会重置该侧强度。快模型默认跟随会话，慢模型默认跟随 DSH，临时分析与该 Bot 执行的正式任务使用同一个慢模型配置。只指定慢模型强度也会作用于正式任务。模型目录没有列出的档位请先在供应商配置中确认。

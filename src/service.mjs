@@ -555,7 +555,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
         const live = realtimeRuntime?.getAgent?.(binding.sessionId)
         if (live) {
           const bot = await store.getBot(botId)
-          const fast = bot?.runtime?.fastModel
+          const fast = live.adaptive ? bot?.runtime?.adaptive : bot?.runtime?.fastModel
           if (fast?.model && fast.provider) live.model.select(fast)
           if (live.hostTools) await attach(live, true)
         }
@@ -838,9 +838,10 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     return typeof headerPreset === 'string' && headerPreset ? headerPreset : null
   }
 
-  async function resolveBotPreset() {
+  async function resolveBotPreset(recorded) {
     const presets = agentPresetService()
     if (!presets) return undefined
+    if (recorded && !RESTRICTED_PRESETS.has(recorded)) return recorded
     const current = typeof presets.defaultId === 'string' ? presets.defaultId : undefined
     if (current && !RESTRICTED_PRESETS.has(current)) return current
     if (typeof presets.list === 'function') {
@@ -2241,6 +2242,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     listWorkspaces,
     ORCHESTRATOR_TOOLS,
     WORKER_TOOLS,
+    resolveBotPreset,
     createUserMessage: userMessage,
     skillGuardFor: guardSkills,
     skillCatalog,

@@ -41,9 +41,9 @@ export function createRealtimeRuntime({
   const contextManager = createContextManager({ store, storageDir })
   const thinking = createThinkingAdapter({ ctx, log })
   const policy = createInteractionPolicy({ listConversationProgress, thinking, ctx, store, contextManager, memory, log, llmStream })
-  const slowBridge = createSlowEventBridge({ ctx, store, eventBus, contextManager, log })
-
   const liveSessions = new Map() // sessionId -> { agent, session, data, detachSession, detachAgent, botId, workspaceId }
+  const slowBridge = createSlowEventBridge({ ctx, store, eventBus, contextManager, log,
+    traceFor: id => getAgent(id)?.toolTrace })
   const roomActors = new Map()   // convId `room:${roomId}:${botId}` -> { unsubscribe, getEpoch, bumpEpoch, recentToolFacts }
   const progressByConv = new Map() // conversationId -> Map<taskId, progressFrame>
 
@@ -367,7 +367,10 @@ export function createRealtimeRuntime({
       return liveSessions.get(sessionId)
     }
 
-    const initialModel = (bot?.runtime?.kind === 'realtime' && bot.runtime.fastModel?.provider && bot.runtime.fastModel?.model)
+    const adaptive = ['private','workspace'].includes(kind) && bot.runtime?.adaptive?.enabled ? bot.runtime.adaptive : null
+    const initialModel = adaptive
+      ? (adaptive.provider && adaptive.model ? {provider:adaptive.provider,model:adaptive.model} : null)
+      : (bot?.runtime?.kind === 'realtime' && bot.runtime.fastModel?.provider && bot.runtime.fastModel?.model)
       ? {
           provider: bot.runtime.fastModel.provider,
           model: bot.runtime.fastModel.model,
@@ -389,6 +392,7 @@ export function createRealtimeRuntime({
         botId: bot.id,
         workspaceId,
         initialModelSelection: initialModel,
+        adaptive,
         eventBus,
         contextManager,
         policy,

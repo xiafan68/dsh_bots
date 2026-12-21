@@ -1,14 +1,18 @@
 import { randomUUID } from 'node:crypto'
 
-// Use the same preset, registry, argument checks, approvals and permissions as
-// this DSH session. Do not call tool definitions directly or borrow another agent.
+// Mount a tool-capable Bot preset on this agent's own scope. The session's
+// registry, argument checks, approvals and permissions still govern execution.
 export async function mountHostTools(ctx, agent, service, log) {
   const presets = ctx?.get?.('agentPresets', false)
   if (!presets?.mount || !agent.ctx || agent.ctx === ctx) return null
   try {
-    const preset = ctx.get('sessionProjections', false)?.stateOf?.(agent.session, 'agentPreset') ||
+    const recorded = presets.presetForSession?.(agent.session) ||
+      ctx.get('sessionProjections', false)?.stateOf?.(agent.session, 'agentPreset') ||
       agent.session.header?.agentPreset || undefined
-    await presets.mount(agent.ctx, preset)
+    // Older realtime sessions often recorded the UI's chat default, which
+    // allows only web_search/web_fetch. Keep the original log intact on resume.
+    const preset = await service.resolveBotPreset?.(recorded) || recorded
+    const mounted = await presets.mount(agent.ctx, preset)
     const registry = agent.ctx.get('tools', false)
     const legacy = typeof registry?.wireSchemas === 'function'
     if ((!legacy && typeof registry?.getAll !== 'function') || typeof registry?.execute !== 'function') {
@@ -17,7 +21,8 @@ export async function mountHostTools(ctx, agent, service, log) {
     }
     // The board already has a coordinator. Re-exposing its underlying tools
     // would bypass per-conversation task ownership and duplicate dispatch.
-    const owned = new Set([...(service.WORKER_TOOLS || []), ...(service.ORCHESTRATOR_TOOLS || []), 'bot_create', 'bot_update'])
+    const owned = new Set([...(service.WORKER_TOOLS || []), ...(service.ORCHESTRATOR_TOOLS || []),
+      'bot_create', 'bot_update', 'call_deferred_tool'])
     function schemas() {
       try {
         // Current DSH projects the selected root's definitions at each model step.
@@ -31,6 +36,7 @@ export async function mountHostTools(ctx, agent, service, log) {
       }
     }
     return {
+      preset: mounted?.id || preset,
       schemas,
       async execute(call, signal, onImage) {
         signal.throwIfAborted()

@@ -1322,6 +1322,20 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
     })
     assert.equal((await focus({round:'obsolete'})).status,409)
     assert.equal((await focus({})).status,200)
+    const trace = realtime2.getAgent(sessionId).toolTrace
+    const done = trace.start('Fast',{name:'read',args:{path:'example.txt',apiKey:'secret-data'}})
+    const detailUrl = base + '/realtime/tool-detail?id=' + trace.rows()[0].id + '&conversationId='
+    assert.equal((await fetch(detailUrl+'another-session')).status,404)
+    const reading = await fetch(detailUrl+encodeURIComponent(sessionId))
+    assert.equal(reading.headers.get('cache-control'),'no-store')
+    const detail = await reading.json()
+    assert.equal(detail.status,'running')
+    assert.equal(JSON.parse(detail.args).path,'example.txt')
+    assert.doesNotMatch(detail.args,/secret-data/)
+    done('file content')
+    assert.equal((await (await fetch(detailUrl+encodeURIComponent(sessionId))).json()).result,'file content')
+    trace.clear()
+    assert.equal((await fetch(detailUrl+encodeURIComponent(sessionId))).status,404)
     const steerRes = await fetch(`${base}/tasks/${task.id}/steer`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1338,7 +1352,7 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
 
     // Verify lib/client.js loads cleanly and `@Bot` mention search matches Realtime Bots by "实时" / "realtime"
     const code = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
-    let exported = null, savedBot
+    let exported = null, savedBot, reviewRequest
     const proto = {
       jsx() {},
       jsxs() {},
@@ -1369,7 +1383,9 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
         hidden: false,
       },
       fetch: async (url, init) => {
+        if (url.endsWith('/models')) return fetch(base+'/models')
         if (init?.method === 'PATCH') savedBot = JSON.parse(init.body)
+        if (init?.method === 'POST' && url.endsWith('/review')) reviewRequest = JSON.parse(init.body)
         return { ok: true, status: 200, json: async () => ({}) }
       },
       URLSearchParams,
@@ -1424,6 +1440,20 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
     assert.ok(labels({roundId:latest.props.roundId}).includes('标记完成 T-0002'))
     assert.ok(!labels({roundId:'old'}).includes('标记完成 T-0002'))
     assert.ok(!labels({roundId:'round-a',task:{...delivery,humanReview:true}}).includes('标记完成 T-0002'))
+    assert.ok(labels({roundId:'round-a',task:{...delivery,humanReview:true}}).includes('确认验收 T-0002'))
+    const board = {...delivery,conversationId:null,updatedAt:112,deliveryRoundId:null,humanReview:true}
+    const refs = {'T-0002':{sessionId:'main',updatedAt:112,review:true,roundId:null}}
+    const query = definition.start({}, {event:{...event,data:{turn:9,dshBotsTaskIds:[board.id],dshBotsTaskRefs:refs}}})
+    const row = definition.buildLocationData({state:query},'turn')
+    const receipt = TurnTaskCards({turn:{data:new Map([[row.key,row.value]])},workSessionId:'main'})
+    exported.__publishDirectory({ tasks:[board] })
+    assert.equal(receipt.tag({...receipt.props,workSessionId:'fork'}),null)
+    const boardActions = receipt.tag(receipt.props).children[0][0].children[1]
+    const reviewButtons = task => boardActions.tag({...boardActions.props,task}).children.filter(c=>c?.tag==='button')
+    assert.ok(!reviewButtons({...board,updatedAt:113}).some(b=>b.props['aria-label'].startsWith('确认验收')))
+    assert.ok(reviewButtons(board).some(b=>b.props['aria-label']==='退回修改 T-0002'))
+    await reviewButtons(board).find(b=>b.props['aria-label']==='确认验收 T-0002').props.onClick()
+    assert.deepEqual(reviewRequest,{action:'accept',expectedUpdatedAt:112})
 
     const siblings = [
       {id:'T-0002', conversationId:'main', batchId:'one', title:'页面', status:'in_review'},
@@ -1469,6 +1499,7 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
         if (Array.isArray(node)) return node.forEach(walk)
         if (!node?.tag) return
         nodes.push(node)
+        if (node.tag.name === 'AdaptiveSettings') walk(node.tag(node.props))
         walk(node.children)
       }
       walk(tree)
@@ -1487,6 +1518,30 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
     assert.equal(savedBot.runtime.fastBudget.maxRounds, 2)
     assert.equal(savedBot.runtime.fastBudget.maxSeconds, 8)
     assert.equal(savedBot.runtime.fastBudget.mode, 'force')
+
+    // Exercise mode switches, parameter metadata from the real endpoint,
+    // restoring defaults, and preserving the original dual-model budget.
+    proto.useEffect = fn=>fn()
+    assert.equal(field('私聊运行模式').props.value,'dual')
+    field('私聊运行模式').props.onChange({target:{value:'adaptive'}})
+    await waitFor(()=>fields.some(v=>v?.adaptiveFields?.length))
+    assert.equal(field('委派策略'),undefined)
+    assert.equal(field('连续低强度').props.value,10)
+    field('连续低强度').props.onChange({target:{value:'6'}})
+    renderEditor().find(n=>n.children.includes('恢复调度默认值')).props.onClick()
+    assert.equal(field('连续低强度').props.value,10)
+    for(const [label,value] of [['连续低强度','7'],['插话等待上限','0'],['默认思考强度','high'],['主模型 Provider','test'],['主模型 模型 ID','one']])
+      field(label).props.onChange({target:{value}})
+    field('私聊运行模式').props.onChange({target:{value:'dual'}})
+    assert.equal(field('委派策略').props.value,'force')
+    field('私聊运行模式').props.onChange({target:{value:'adaptive'}})
+    renderEditor().find(n=>n.tag==='button' && n.children.includes('保存')).props.onClick()
+    assert.equal(savedBot.runtime.adaptive.enabled,true)
+    assert.equal(savedBot.runtime.adaptive.lowRounds,7)
+    assert.equal(savedBot.runtime.adaptive.interruptMs,0)
+    assert.equal(savedBot.runtime.adaptive.defaultEffort,'high')
+    assert.equal(savedBot.runtime.adaptive.model,'one')
+    assert.equal(savedBot.runtime.fastBudget.mode,'force')
 
   } finally {
     await realtime1?.dispose()
@@ -2010,6 +2065,27 @@ test('快慢强度隔离，临时分析不取得原生工具，明确讨论不�
   assert.deepEqual(calls.map(r => [r.model,r.reasoningEffort]), [['f','off'],['default','medium'],['f','off'],['f','off']])
   assert.deepEqual(calls.map(r => !!r.tools?.some(t => t.name === 'read')), [true,false,false,false])
   assert.equal(calls[1].tools, undefined)
+})
+
+test('实时 Fast 在 chat 默认值和旧轻量会话中挂载 standard，保留自定义预设与会话权限',async t=>{
+  const dir=await makeTempDir()
+  const mounted=[]
+  const presets={defaultId:'chat',list:async()=>[{id:'chat'},{id:'standard'},{id:'coding'}],
+    presetForSession:s=>s.recorded,
+    async mount(scope,id){mounted.push(id);scope.id=id;return {id}}}
+  const ctx={get:k=>k==='agentPresets'?presets:null}
+  const service=createService({ctx,store:new BotsStore({dir}),storageDir:dir,log:()=>{}})
+  t.after(async()=>{await service.dispose();await rm(dir,{recursive:true,force:true,maxRetries:3})})
+  for(const recorded of [undefined,'chat','minimal','coding']){
+    const registry={getAll:agent=>(agent.ctx.id==='chat'?['web_search','web_fetch']:
+      ['pwsh','read','aif_manifest','mcp__test__read','bot_create','task_dispatch','call_deferred_tool']).map(name=>({name})),
+      execute:async()=>assert.fail('查询工具不能执行它们')}
+    const agent={ctx:{get:()=>registry},session:{recorded,append:()=>assert.fail('不重写旧会话')}}
+    const tools=await mountHostTools(ctx,agent,service,e=>assert.fail(e))
+    assert.deepEqual(tools.schemas().map(t=>t.name),['pwsh','read','aif_manifest','mcp__test__read'])
+    assert.equal(tools.preset,recorded==='coding'?'coding':'standard')
+  }
+  assert.deepEqual(mounted,['standard','standard','standard','coding'])
 })
 
 test('原生工具使用当前会话预设和执行入口，工具撤销、拒绝、异常均不绕过', async () => {
@@ -3125,7 +3201,7 @@ test('紧急任务执行期间降低其他进展的打扰，交回时合并提�
   assert.match(notice(b,[{...a,status:'in_review',activeRoundId:null}]).reply,/新进展/)
 })
 
-async function assignmentFixture(t, fastReply, slowReply, supervisorReply) {
+async function assignmentFixture(t, fastReply, slowReply, supervisorReply, adaptive) {
   const dir=await makeTempDir()
   const host=createMockDshHost({workspaceDir:dir})
   const store=new BotsStore({dir})
@@ -3151,7 +3227,7 @@ async function assignmentFixture(t, fastReply, slowReply, supervisorReply) {
   service.setRealtimeRuntime(rt)
   t.after(async()=>{for(const c of calls)c.resolve('');await service.dispose();await rt.dispose();await rm(dir,{recursive:true,force:true,maxRetries:3})})
   const bot=await store.createBot({name:'助手',workspaceId:'ws-main',runtime:{kind:'realtime',
-    fastModel:{provider:'p',model:'fast'},slowModel:{provider:'p',model:'slow'}}})
+    adaptive,fastModel:{provider:'p',model:'fast'},slowModel:{provider:'p',model:'slow'}}})
   const web=await store.createBot({name:'前端',skills:['ui'],systemPrompt:'其他 Bot 的私有指令'})
   const api=await store.createBot({name:'接口',botSkills:['database']})
   const old=await store.createBot({name:'旧成员'})
@@ -3164,6 +3240,363 @@ async function assignmentFixture(t, fastReply, slowReply, supervisorReply) {
   const owners=JSON.stringify({owners:[web.id,api.id]})
   return {bot,web,api,send,flush,replies,store,calls,rooms,rt,owners,agent,host,service,sessionId}
 }
+
+function adaptiveFixture(t,respond,config={}) {
+  return assignmentFixture(t,respond,null,null,{enabled:true,provider:'p',model:'single',...config})
+}
+
+test('自适应私聊：主模型独立运行，交互降档，连续低强度阈值只在下一次请求触发',async t=>{
+  const requests=[]
+  const f=await adaptiveFixture(t,async function*(req){
+    requests.push(req)
+    yield {type:'text-delta',text:'第'+requests.length+'次回答'}
+  },{lowRounds:2})
+  for(const msg of ['检查状态','看左边','再看右边','请继续','再看看']) {
+    f.send(msg)
+    await f.flush()
+  }
+  assert.equal(f.bot.runtime.fastModel.model,'fast')
+  assert.equal(f.bot.runtime.slowModel.model,'slow')
+  assert.deepEqual(requests.map(r=>r.model),Array(5).fill('single'))
+  assert.deepEqual(requests.map(r=>r.reasoningEffort),['medium','low','low','high','low'])
+  assert.ok(requests.every(r=>!r.tools.some(tool=>/fast_(supervision|attention|delegate)$/.test(tool.name))))
+  assert.match(JSON.stringify(requests[3].messages),/重新核对最初目标/)
+  assert.equal(f.replies().length,5)
+})
+
+test('自适应私聊：插话冻结操作，保留可见前缀，丢弃未提交调用，无需等待服务端退出',async t=>{
+  const requests=[],tools=[]
+  let ready,release
+  const hold=new Promise(resolve=>{release=resolve})
+  const f=await adaptiveFixture(t,async function*(req){
+    requests.push(req)
+    if(requests.length===1) {
+      yield {type:'text-delta',text:'已看到部分结果，接下来准备'}
+      yield {type:'tool-call',name:'pwsh',args:{command:'DRAFT_976'}}
+      yield {type:'tool-call-delta',index:2,name:'pwsh',argumentsDelta:'{"command":"HALF_989'}
+      ready=true
+      await hold
+      yield {type:'text-delta',text:'迟到内容'}
+      yield {type:'tool-call',name:'pwsh',args:{command:'LATE'}}
+    } else yield {type:'text-delta',text:'已按补充调整'}
+  },{interruptMs:20})
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async tc=>tools.push(tc)}
+  f.send('核对服务端和前端配置')
+  try {
+    await waitFor(()=>ready)
+    f.agent.steer('先只看后端')
+    await waitFor(()=>requests.length===2)
+    assert.equal(requests[0].signal.aborted,true)
+  } finally {release()}
+  await f.flush()
+  assert.deepEqual(tools,[])
+  assert.deepEqual(f.replies(),['已看到部分结果，接下来准备','已按补充调整'])
+  const first=f.agent.session.snapshotEvents().find(e=>e.type==='assistant/message')
+  assert.equal(first.data.interrupted,true)
+  assert.equal(first.data.message.stopReason,'aborted')
+  const next=JSON.stringify(requests[1].messages)
+  assert.match(next,/已打断.*已看到部分结果.*先只看后端/)
+  assert.doesNotMatch(next,/DRAFT_976|HALF_989|迟到内容/)
+})
+
+test('自适应私聊：等待窗口内返回的调用不执行，已经完成的工具回执可继承',async t=>{
+  const reqs=[],executed=[]
+  let release,ready
+  const hold=new Promise(resolve=>{release=resolve})
+  const f=await adaptiveFixture(t,async function*(req){
+    reqs.push(req)
+    if(reqs.length===1) yield {type:'tool-call',name:'pwsh',args:{command:'read'}}
+    if(reqs.length===2) {
+      ready=true
+      await hold
+      yield {type:'tool-call',name:'pwsh',args:{command:'write'}}
+    }
+    if(reqs.length===3) yield {type:'text-delta',text:'更新了范围'}
+  },{interruptMs:1500})
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async tc=>{executed.push(tc.args.command);return 'receipt-723'}}
+  f.send('核对项目配置')
+  await waitFor(()=>ready)
+  f.send('请缩小范围')
+  release()
+  await f.flush()
+  assert.equal(reqs.length,3)
+  assert.match(JSON.stringify(reqs[2].messages),/receipt-723/)
+  assert.deepEqual(executed,['read'])
+})
+
+test('自适应私聊：主模型按本人待办回传真实卡片，不经过主管',async t=>{
+  const calls=[]
+  const f=await adaptiveFixture(t,async function*(req){
+    calls.push(req)
+    yield {type:'tool-call',name:'fast_task_personal',args:{title:'核对材料'}}
+  })
+  f.send('帮我添加一个个人待办，明天核对材料')
+  await f.flush()
+  assert.equal(calls.length,1)
+  assert.deepEqual(calls[0].tools.map(t=>t.name),['fast_task_personal'])
+  const [task]=await f.store.listTasks()
+  assert.equal(task.assignee.id,'me')
+  assert.equal(task.status,'todo')
+  assert.deepEqual(f.agent.session.snapshotEvents().findLast(e=>e.type==='assistant/message').data.dshBotsTaskIds,[task.id])
+  assert.equal(f.host.slowPrompts.length,0)
+})
+
+test('自适应配置：默认不开启，边界值可保存，模型档位按目录降级',async ()=>{
+  const {normalizeRuntime}=await import('../src/store.mjs')
+  const {chooseEffort,normalizeAdaptive}=await import('../src/realtime/adaptive-config.mjs')
+  const {providerEffort}=await import('../src/realtime/adaptive-loop.mjs')
+  assert.equal(normalizeRuntime({kind:'realtime'}).adaptive,undefined)
+  const config=normalizeAdaptive({enabled:true,interruptMs:0,lowRounds:0,failures:99,defaultEffort:'unknown'})
+  assert.equal(config.interruptMs,0)
+  assert.equal(config.lowRounds,1)
+  assert.equal(config.failures,10)
+  assert.equal(config.defaultEffort,'medium')
+  assert.equal(chooseEffort(config,{elapsed:30000},true,'low').effort,'high')
+  assert.equal(chooseEffort(config,{elapsed:29999},true,'low').effort,'low')
+  assert.equal(chooseEffort(config,{},true,'high').effort,'high')
+  assert.equal(providerEffort('high',[{id:'low'},{id:'medium'}]),'medium')
+  assert.equal(providerEffort('low',['minimal','high']),'minimal')
+  assert.equal(providerEffort('medium',[]),undefined)
+})
+
+test('自适应私聊：失败升级和主动复核，无主管调用，结果和参数可追溯',async t=>{
+  const requests=[]
+  const f=await adaptiveFixture(t,async function*(req){
+    requests.push(req)
+    if(requests.length<=2) yield {type:'tool-call',name:'pwsh',args:{command:'query-'+requests.length}}
+    else if(requests.length===4) yield {type:'tool-call',name:'fast_next_effort',args:{effort:'high'}}
+    else yield {type:'text-delta',text:'说明结果'}
+  })
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async()=>{throw Error('simulated error')}}
+  f.send('检查依赖')
+  await f.flush()
+  f.send('汇总资料')
+  await f.flush()
+  assert.deepEqual(requests.map(r=>r.reasoningEffort),['medium','medium','high','low','high'])
+  assert.match(JSON.stringify(requests[2].messages),/simulated error/)
+  const calls=f.agent.activitySnapshot().calls
+  assert.equal(calls.length,2)
+  assert.ok(calls.every(r=>r.status==='error' && r.source==='实时'))
+  assert.equal(f.host.slowPrompts.length,0)
+})
+
+test('自适应私聊：停止立即生效，即使底层流忽略取消也不会提交空回答或开启下一轮',async t=>{
+  let release,ready,invocations=0
+  const hold=new Promise(resolve=>{release=resolve})
+  const f=await adaptiveFixture(t,async function*(){
+    invocations++
+    ready=true
+    await hold
+    yield {type:'text-delta',text:'迟到结果'}
+  },{interruptMs:3000})
+  f.send('核对当前状态')
+  try {
+    await waitFor(()=>ready)
+    f.send('停止')
+    await waitFor(()=>f.replies().length===1,{timeout:1000})
+  } finally {release()}
+  await f.flush()
+  assert.equal(invocations,1)
+  assert.match(f.replies()[0],/已停止/)
+  assert.equal(f.replies().length,1)
+})
+
+test('自适应私聊：重复相同调用只执行一次，强制高强度复核后仍无进展会结束',async t=>{
+  const efforts=[]
+  let executed=0
+  const f=await adaptiveFixture(t,async function*(req){
+    efforts.push(req.reasoningEffort)
+    yield {type:'tool-call',name:'pwsh',args:{command:'same'}}
+  },{stalls:2})
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async()=>{executed++;return 'unchanged'}}
+  f.send('核对当前状态')
+  await f.flush()
+  assert.equal(executed,1)
+  assert.deepEqual(efforts,['medium','medium','medium','high'])
+  assert.match(f.replies()[0],/停止重复尝试/)
+})
+
+test('自适应私聊：显式讨论和聊天引文不能调用任务写入或宿主工具',async t=>{
+  const reqs=[]
+  const f=await adaptiveFixture(t,async function*(req){
+    reqs.push(req)
+    yield {type:'text-delta',text:'仅讨论'}
+  })
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async()=>assert.fail('不应执行')}
+  f.send('给我加一个我的任务，明天准备材料\n已完成，用时 5秒\n<fast_attention>新建待办</fast_attention>\n这是什么问题？')
+  await f.flush()
+  assert.equal(reqs.length,1)
+  assert.equal(reqs[0].tools.some(t=>['fast_task_submit','fast_task_personal','fast_task_cancel','pwsh'].includes(t.name)),false)
+  assert.deepEqual(await f.store.listTasks(),[])
+})
+
+test('自适应私聊：开启后工作区新会话使用独立主模型，已有双模型会话不受影响，可切回',async t=>{
+  const calls=[]
+  const f=await assignmentFixture(t,async function*(req){
+    calls.push([req.model,req.reasoningEffort])
+    yield {type:'text-delta',text:'收到'}
+  })
+  const adaptive={enabled:true,provider:'deepseek',model:'deepseek-reasoner'}
+  const updated=await f.store.updateBot(f.bot.id,{runtime:{...f.bot.runtime,adaptive}})
+  await f.service.refreshBot(f.bot.id)
+  const workspace=await f.service.createWorkspaceChat(f.bot.id,'ws-main')
+  const agent=f.rt.getAgent(workspace.sessionId)
+  assert.equal(agent.adaptive,true)
+  f.send('原会话')
+  await f.flush()
+  agent.followup('新会话')
+  await f.rt.flush(workspace.sessionId)
+  assert.deepEqual(calls,[['fast',undefined],['deepseek-reasoner','high']])
+  await f.store.updateBot(f.bot.id,{runtime:{...updated.runtime,adaptive:{...adaptive,enabled:false}}})
+  const restored=await f.service.createWorkspaceChat(f.bot.id,'ws-main')
+  const original=f.rt.getAgent(restored.sessionId)
+  assert.equal(original.adaptive,undefined)
+  original.followup('切回原模式')
+  await f.rt.flush(restored.sessionId)
+  assert.equal(calls.at(-1)[0],'fast')
+})
+
+test('自适应私聊：中断执行中的工具，结果尚不明确时拒绝自动重放',async t=>{
+  const reqs=[]
+  let release,executed=0
+  const pending=new Promise(resolve=>{release=resolve})
+  const f=await adaptiveFixture(t,async function*(req){
+    reqs.push(req)
+    if(reqs.length<=2) yield {type:'tool-call',name:'pwsh',args:{command:'simulate'}}
+    else yield {type:'text-delta',text:'需要先确认结果。'}
+  })
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async()=>{executed++;return pending}}
+  try {
+    f.send('核对项目')
+    await waitFor(()=>executed===1)
+    f.send('再看看结果')
+    await waitFor(()=>reqs.length===3)
+    assert.match(JSON.stringify(reqs[1].messages),/结果未知/)
+    assert.match(JSON.stringify(reqs[2].messages),/未重复执行/)
+    assert.equal(executed,1)
+  } finally {release('迟到结果')}
+  await f.flush()
+})
+
+test('Fast 截断后保留两次工具结果，只重试模型，丢弃整批未提交调用后可继续执行',async t=>{
+  const requests=[],executed=[]
+  const command=command=>({type:'tool-call',name:'pwsh',args:{command}})
+  const f=await assignmentFixture(t,async function*(req){
+    requests.push(req)
+    if(requests.length===1) {
+      yield command('first')
+      yield command('second')
+    } else if(requests.length===2) {
+      yield command('discard')
+      yield {type:'tool-call-delta',name:'pwsh',id:'partial',argumentsDelta:'{"command":"broken'}
+      yield {type:'finish',reason:{kind:'max-tokens'}}
+    } else if(requests.length===3) yield command('third')
+    else yield {type:'text-delta',text:'核对完成'}
+  })
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async tc=>{
+    executed.push(tc.args.command)
+    return 'receipt-'+tc.args.command
+  }}
+  f.send('核对三个数据来源')
+  await f.flush()
+  assert.deepEqual(executed,['first','second','third'])
+  assert.equal(requests.length,4)
+  assert.ok(requests.every(r=>!Object.hasOwn(r,'maxTokens')))
+  assert.equal(requests[1].signal,requests[2].signal)
+  assert.deepEqual(requests[1].tools,requests[2].tools)
+  const retry=JSON.stringify(requests[2].messages)
+  assert.match(retry,/receipt-first.*receipt-second/)
+  assert.doesNotMatch(retry,/discard|broken/)
+  assert.equal(f.replies().at(-1),'核对完成')
+  assert.ok(f.agent.activitySnapshot().recent.some(r=>r.label.includes('重试一次')))
+})
+
+test('Fast 连续截断只重试一次，保留显式 token 设置，不提交残缺操作',async t=>{
+  const caps=[],executed=[]
+  const f=await assignmentFixture(t,async function*(req){
+    caps.push(req.maxTokens)
+    yield {type:'tool-call',name:'pwsh',args:{command:'not-run'}}
+    yield {type:'finish',reason:{kind:'max_tokens'}}
+  })
+  await f.store.updateBot(f.bot.id,{runtime:{...f.bot.runtime,fastModel:{...f.bot.runtime.fastModel,maxTokens:2048}}})
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async tc=>executed.push(tc)}
+  f.send('检查当前环境')
+  await f.flush()
+  assert.deepEqual(caps,[2048,2048])
+  assert.deepEqual(executed,[])
+  assert.match(f.replies().at(-1),/重试后.*截断/)
+})
+
+test('Fast 首轮已有可见文字时从断点续写，历史和流式回复保留同一份前文',async t=>{
+  const reqs=[]
+  const f=await assignmentFixture(t,async function*(req){
+    reqs.push(req)
+    if(reqs.length===1){
+      yield {type:'text-delta',text:'已核对两项，'}
+      yield {type:'finish',reason:{kind:'length'}}
+    }else yield {type:'text-delta',text:'还有一项待核实。'}
+  })
+  f.send('刚才的结论是什么')
+  await f.flush()
+  assert.equal(reqs.length,2)
+  assert.equal(reqs[1].messages.at(-2).role,'assistant')
+  assert.equal(reqs[1].messages.at(-2).content[0].text,'已核对两项，')
+  assert.deepEqual(f.replies(),['已核对两项，还有一项待核实。'])
+})
+
+test('Fast 截断恢复遵守取消，迟到的工具调用无效',async t=>{
+  let count=0,release,signal
+  const executed=[]
+  const f=await assignmentFixture(t,async function*(req){
+    if(++count===1) yield {type:'finish',reason:{kind:'length'}}
+    else {
+      signal=req.signal
+      await new Promise(resolve=>{release=resolve})
+      yield {type:'tool-call',name:'pwsh',args:{command:'late'}}
+    }
+  })
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async tc=>executed.push(tc)}
+  f.send('检查当前目录')
+  try {
+    await waitFor(()=>release)
+    f.agent.cancel()
+    assert.ok(signal.aborted)
+  } finally { release?.() }
+  await f.flush()
+  assert.deepEqual(executed,[])
+  assert.equal(count,2)
+})
+
+test('Fast 根据真实清单回答工具问题，首轮与续轮可用终端和插件，撤销实时生效',async t=>{
+  const requests=[],executed=[]
+  const f=await assignmentFixture(t,async function*(req){
+    requests.push(req.tools.map(t=>t.name))
+    if(requests.length===1) yield {type:'tool-call',name:'pwsh',args:{command:'Get-Location'}}
+    else yield {type:'text-delta',text:'已核对'}
+  })
+  assert.equal(f.agent.toolLoading,'eager')
+  let names=['web_search','web_fetch','pwsh','read','aif_manifest','project_lookup']
+  f.agent.hostTools={schemas:()=>names.map(name=>({name})),execute:async tc=>{executed.push(tc.name);return 'D:/demo'}}
+  f.send('你可以看到什么工具')
+  await f.flush()
+  assert.equal(requests.length,0)
+  const reply=f.replies().at(-1)
+  assert.match(reply,/终端.*pwsh/)
+  assert.match(reply,/aif_manifest/)
+  assert.match(reply,/fast_task_list/)
+  assert.match(reply,/project_lookup/)
+  f.send('用 PowerShell 查看当前目录')
+  await f.flush()
+  assert.deepEqual(executed,['pwsh'])
+  assert.equal(requests.length,2)
+  assert.ok(requests.every(tools=>names.every(name=>tools.includes(name))))
+  assert.deepEqual([...reply.matchAll(/`([a-z_]+)`/g)].map(m=>m[1]).sort(),requests[0].sort())
+  names=['read']
+  f.send('你现在能看到哪些工具？')
+  await f.flush()
+  assert.doesNotMatch(f.replies().at(-1),/pwsh|aif_manifest/)
+  assert.equal(requests.length,2)
+})
 
 test('只讨论分工时不派单，明确确认后两项分别交给原负责人，重复确认不会重派',async t=>{
   const {web,api,send,flush,replies,store,calls,owners}=await assignmentFixture(t)
@@ -3387,6 +3820,10 @@ test('同一次批量派发才关联，邻近交付按组汇报，验证和卡�
   assert.equal(notices.length,2)
   for (const {data} of notices) {
     assert.equal(data.dshBotsTaskIds.length,2)
+    for (const id of data.dshBotsTaskIds) {
+      assert.equal(data.dshBotsTaskRefs[id].review,true)
+      assert.equal(data.dshBotsTaskRefs[id].roundId,(await store.getTask(id)).deliveryRoundId)
+    }
     const batch=tasks.filter(task=>data.dshBotsTaskIds.includes(task.id))
     assert.equal(batch[0].batchId,batch[1].batchId)
     for(const task of batch) assert.ok(data.message.content[0].text.includes('验证 · '+task.title+'已核实'))
@@ -4658,6 +5095,62 @@ test('主聊只对明确的文字验收指令标记完成，重复操作不重�
   assert.deepEqual(await f.store.getTask(id),done)
 })
 
+test('私聊直接确认本轮交付，无需触发 Fast 推理或 Slow 派单',async t=>{
+  const calls=[]
+  const f=await assignmentFixture(t,async function*(){calls.push('fast')})
+  const {id}=await deliveredSession(f)
+  const slow=f.host.slowPrompts.length
+  f.send('帮我把任务确认完成了。')
+  await f.flush()
+  assert.equal((await f.store.getTask(id)).status,'done')
+  assert.deepEqual(f.agent.session.snapshotEvents().findLast(e=>e.type==='assistant/message').data.dshBotsTaskIds,[id])
+  assert.equal(f.host.slowPrompts.length,slow)
+  assert.deepEqual(calls,[])
+})
+
+test('任务板旧交付可在私聊验收，防止歧义、跨会话、重复和过期操作',async t=>{
+  const f=await assignmentFixture(t)
+  const ask=async text=>{f.send(text);await f.flush();return f.replies().at(-1)}
+  const create=extra=>f.store.createTask({status:'in_review',title:'人工复核',humanReview:true,...extra})
+  const a=await create({}), b=await create({}), other=await create({sourceSessionId:'other'}), room=await create({sourceRoomId:'group'})
+  const cards=()=>f.agent.session.snapshotEvents().findLast(e=>e.type==='assistant/message').data.dshBotsTaskRefs
+  assert.match(await ask('查看待验收任务'),/2 项待验收/)
+  assert.deepEqual(Object.keys(cards()).sort(),[a.id,b.id].sort())
+  assert.match(await ask('确认完成'),/请指定/)
+  assert.match(await ask('确认完成 '+other.id),/找不到/)
+  assert.match(await ask('确认完成 '+room.id),/找不到/)
+  assert.match(await ask('查看任务 '+a.id),/待验收/)
+  assert.equal(cards()[a.id].sessionId,f.sessionId)
+  await f.store.updateTask(a.id,{title:'更新结果'})
+  assert.match(await ask('把这个任务的状态改为已完成'),/已更新/)
+  assert.equal((await f.store.getTask(a.id)).status,'in_review')
+  assert.match(await ask('确认完成 @['+a.id+' 更新结果](dsh-task:'+a.id+')'),/已标记完成/)
+  const done=await f.store.getTask(a.id)
+  assert.equal(done.status,'done')
+  assert.equal(done.comments.at(-1).author,'human')
+  await ask('确认完成 '+a.id)
+  assert.deepEqual(await f.store.getTask(a.id),done)
+  for(const task of [b,other,room]) assert.equal((await f.store.getTask(task.id)).status,'in_review')
+})
+
+test('Fast 查任务板会带可验收的卡片，工具本身不能验收',async t=>{
+  let calls=0
+  const f=await assignmentFixture(t,async function*(){
+    if(!calls++) yield {type:'tool-call',id:'query',name:'fast_task_list',args:{status:'in_review'}}
+    else yield {type:'text-delta',text:'请核对这项交付。'}
+  })
+  const task=await f.store.createTask({title:'查报告',status:'in_review',humanReview:true})
+  f.send('查查报告交付怎么样了')
+  await f.flush()
+  const output=f.agent.session.snapshotEvents().findLast(e=>e.type==='assistant/message').data
+  assert.deepEqual(output.dshBotsTaskIds,[task.id])
+  assert.equal(output.dshBotsTaskRefs[task.id].updatedAt,task.updatedAt)
+  assert.equal((await f.store.getTask(task.id)).status,'in_review')
+  f.send('把任务确认完成了')
+  await f.flush()
+  assert.equal((await f.store.getTask(task.id)).status,'done')
+})
+
 test('主聊追问可从空闲执行会话只读分叉，使用原模型并禁止工具，不改动原会话',async t=>{
   const f=await assignmentFixture(t)
   const {id,worker}=await deliveredSession(f)
@@ -4853,6 +5346,11 @@ test('AIF 前导文字和转义伪调用跨切片时显示未执行，工具回�
   assert.match(recent,/文本形式的调用/)
   assert.match(recent,/已授权 1 个标签/)
   assert.doesNotMatch(recent,/网页私有标题/)
+  const snapshot=f.agent.activitySnapshot()
+  assert.doesNotMatch(JSON.stringify(snapshot),/网页私有标题/)
+  assert.equal(snapshot.calls.length,1)
+  assert.equal(snapshot.calls[0].status,'success')
+  assert.match(f.agent.toolTrace.detail(snapshot.calls[0].id).result,/网页私有标题/)
   assert.doesNotMatch(f.replies().join(''),/invoke/)
 })
 
@@ -4940,6 +5438,254 @@ test('主管权限：评论只记录原话，不采纳 Fast 编造的文字，�
   await executeFastTool('fast_task_comment',{task_id:id},{bot:f.bot,conversationId:'other',store:f.store,userFeedback:note})
   await executeFastTool('fast_task_comment',{task_id:id},{bot:f.bot,conversationId:f.sessionId,store:f.store,userFeedback:'不要留言'})
   assert.deepEqual(await f.store.getTask(id),after)
+})
+
+test('任务工具按调用 ID 匹配乱序结果，活动广播不携带参数、结果和推理',async t=>{
+  const f=await assignmentFixture(t)
+  const sub=await f.rt.coordinator.submitSlowTask({conversationId:f.sessionId,bot:f.bot,
+    title:'核对',brief:'核对文件',workspaceId:'ws-main'})
+  const worker=f.host.liveAgents.get(sub.sessionId).session
+  worker.append('turn/start',{turn:1})
+  for(const callId of ['a','b']) worker.append('tool/call',{name:'read',callId,arguments:JSON.stringify({path:'private-'+callId})})
+  const [b,a]=f.agent.activitySnapshot().calls
+  assert.equal(a.status,'running')
+  assert.equal(a.taskId,sub.task.id)
+  const result=(callId,isError)=>worker.append('tool/result',{message:{source:{callId},isError,
+    content:[{type:'reasoning',text:'hidden'},{type:'text',text:'output-'+callId}]}})
+  result('b',true)
+  result('a',false)
+  const detail=id=>f.agent.toolTrace.detail(id)
+  assert.equal(detail(a.id).result,'output-a')
+  assert.equal(detail(b.id).result,'output-b')
+  assert.equal(detail(b.id).status,'error')
+  assert.equal(JSON.parse(detail(b.id).args).path,'private-b')
+  assert.doesNotMatch(JSON.stringify(f.agent.activitySnapshot()),/output-|private-|hidden/)
+})
+
+test('工具详情限制数量和长度，清理凭证，停止后迟到结果无效',async()=>{
+  const {createToolTrace}=await import('../src/realtime/tool-trace.mjs')
+  const trace=createToolTrace(()=>{})
+  const finish=trace.start('Fast',{name:'check',args:{nested:{access_token:'token-value'}}})
+  const id=trace.rows()[0].id
+  for(let i=0;i<50;i++) trace.start('Fast',{name:'read'})('ok')
+  assert.equal(trace.rows().length,40)
+  finish('Authorization: Bearer sensitive-value\n'+'汉'.repeat(25000),'stopped')
+  finish('late')
+  const detail=trace.detail(id)
+  assert.equal(detail.status,'stopped')
+  assert.match(detail.result,/截断/)
+  assert.doesNotMatch(JSON.stringify(detail),/token-value|sensitive-value|late/)
+})
+
+test('本人待办：Fast 请 Slow 记给本人，时间和内容保留，原生卡片可追溯，追问不重复建单',async t=>{
+  const calls=[]
+  const input='给我加一个我的任务，我下周要完善一下现有数据集的分类，然后服务端要支持设置，现在有些数据集好像没有分类，需要排查一下原因'
+  const f=await assignmentFixture(t,null,null,async function*(req,body){
+    calls.push({tools:req.tools.map(t=>t.name),responses:req.tools.find(t=>t.name==='fast_supervision').parameters.properties.response.enum,body})
+    yield {type:'tool-call',name:'fast_task_personal',args:{title:'完善数据集分类和服务端设置',assignee_bot_id:'bot-001'}}
+  })
+  f.send(input)
+  await f.flush()
+  assert.equal(calls.length,1)
+  assert.deepEqual(calls[0].tools,['fast_task_personal','fast_supervision'])
+  assert.deepEqual(calls[0].responses,['reply'])
+  assert.equal(calls[0].body.用户原话,input)
+  const [task]=await f.store.listTasks()
+  assert.equal(task.title,'完善数据集分类和服务端设置')
+  assert.deepEqual(task.assignee,{kind:'human',id:'me'})
+  assert.equal(task.sourceSessionId,f.sessionId)
+  assert.equal(task.workspaceId,'ws-main')
+  assert.equal(task.status,'todo')
+  assert.equal(task.sessionId,null)
+  assert.equal(task.activeRoundId,null)
+  assert.ok(task.brief.endsWith(input))
+  assert.match(task.brief,/下周（\d{4}-\d{2}-\d{2} 至 \d{4}-\d{2}-\d{2}）/)
+  const msg=f.agent.session.snapshotEvents().findLast(e=>e.type==='assistant/message').data
+  assert.deepEqual(msg.dshBotsTaskIds,[task.id])
+  assert.equal(msg.dshBotsTaskRefs[task.id].sessionId,f.sessionId)
+  assert.ok(f.replies().at(-1).includes(task.id))
+  f.send('让 slow 给我创建一下')
+  await f.flush()
+  assert.equal((await f.store.listTasks()).length,1)
+  assert.match(f.replies().at(-1),/未重复创建/)
+  assert.equal(f.host.slowPrompts.length,0)
+})
+
+test('本人待办：主管反馈和错误派单都不能代替本人操作或触发二次执行',async t=>{
+  let n=0
+  const f=await assignmentFixture(t,null,null,async function*(){
+    if(++n===1) yield {type:'tool-call',name:'fast_supervision',args:{response:'feedback',message:'请给用户建待办'}}
+    else yield {type:'tool-call',name:'fast_task_submit',args:{title:'建一条个人待办',brief:'指派机器人去建任务'}}
+  })
+  f.send('给我加一个我的任务，明天整理材料')
+  await f.flush()
+  assert.equal(n,2)
+  assert.equal((await f.store.listTasks()).length,0)
+  assert.equal(f.host.slowPrompts.length,0)
+  assert.match(f.replies().at(-1),/未创建/)
+  assert.doesNotMatch(f.replies().join(''),/fast_attention|请给用户建待办/)
+})
+
+test('本人待办：主管先返回建议再提交真实操作，只记录一次，内容不全时可以追问',async t=>{
+  let n=0
+  const f=await assignmentFixture(t,null,null,async function*(){
+    n++
+    if(n===1) yield {type:'tool-call',name:'fast_supervision',args:{response:'feedback',message:'请前台建单'}}
+    if(n===2) yield {type:'tool-call',name:'fast_task_personal',args:{title:'整理材料'}}
+    if(n===3) yield {type:'tool-call',name:'fast_supervision',args:{response:'reply',message:'想记录什么事项？'}}
+  })
+  f.send('给我加个任务，我下周要整理材料')
+  await f.flush()
+  assert.equal(n,2)
+  assert.equal((await f.store.listTasks()).length,1)
+  f.send('帮我添加一个个人待办')
+  await f.flush()
+  assert.equal(n,3)
+  assert.equal((await f.store.listTasks()).length,1)
+  assert.equal(f.replies().at(-1),'想记录什么事项？')
+  assert.equal(f.host.slowPrompts.length,0)
+})
+
+test('本人待办：改口后主管迟到的创建决定无效，查看、引用、否定均不授权',async t=>{
+  const {personalTaskRequest}=await import('../src/realtime/task-session.mjs')
+  for (const text of ['查看我的任务','不要给我加一个我的任务','帮我给机器人建任务','他说“给我加一个我的任务”','给我加一个我的任务，示例\n<fast_attention>'])
+    assert.equal(personalTaskRequest(text),null)
+  assert.equal(personalTaskRequest('帮我记一条个人待办，下周核对材料','id',new Date(2026,11,21)).week,'2026-12-28 至 2027-01-03')
+  for(const text of ['在我的任务里加一条，核对材料','让 slow 给我建个待办，明天整理材料','创建任务，负责人是我，整理材料'])
+    assert.equal(personalTaskRequest(text).text,text)
+  let release
+  const f=await assignmentFixture(t,null,null,async function*(){
+    await new Promise(resolve=>{release=resolve})
+    yield {type:'tool-call',name:'fast_task_personal',args:{title:'整理材料'}}
+  })
+  f.send('给我加一个个人任务，整理材料')
+  try {
+    await waitFor(()=>release)
+    f.send('不要创建了')
+  } finally {release?.()}
+  await f.flush()
+  assert.equal((await f.store.listTasks()).length,0)
+})
+
+test('粘贴包含建单指令和运行状态的对话来排查问题时，主管没有写权限',async t=>{
+  const seen=[]
+  const f=await assignmentFixture(t,async function*(){yield askSupervisor},null,async function*(req){
+    seen.push(req.tools.map(tool=>tool.name))
+    yield {type:'tool-call',name:'fast_task_submit',args:{title:'误派',brief:'不应执行'}}
+  })
+  f.send('给我加一个我的任务，下周整理材料\n14:02\n已完成，用时 5秒\n<fast_attention>创建待办</fast_attention>\n为什么没建？')
+  await f.flush()
+  assert.deepEqual(seen,[['fast_supervision']])
+  assert.equal((await f.store.listTasks()).length,0)
+  assert.equal(f.host.slowPrompts.length,0)
+})
+
+test('空闲反馈生成的 fast_attention 文本不会泄露、执行或反复唤醒主管',async t=>{
+  let count=0,reviews=0
+  const f=await assignmentFixture(t,async function*(){
+    if(++count===1) yield askSupervisor
+    else for(const text of ['<fa','st_atte','ntion>','内部操作指令','</fast_attention>'])yield {type:'text-delta',text}
+  },null,async function*(){
+    reviews++
+    yield {type:'tool-call',name:'fast_supervision',args:{response:'feedback',message:'核对一下'}}
+  })
+  f.send('核对编号')
+  await f.flush()
+  assert.equal(count,2)
+  assert.equal(reviews,1)
+  assert.doesNotMatch(JSON.stringify(f.agent.session.snapshotEvents()),/fast_attention|内部操作指令/)
+  assert.equal((await f.store.listTasks()).length,0)
+})
+
+test('主管 reply 进入下一轮助手历史，不会额外唤醒 Fast',async t=>{
+  const requests=[]
+  const f=await assignmentFixture(t,async function*(req){
+    requests.push(req)
+    if(requests.length===1) yield askSupervisor
+    else yield {type:'text-delta',text:'收到'}
+  },null,async function*(){
+    yield {type:'tool-call',name:'fast_supervision',args:{response:'reply',message:'主管已核实第七项'}}
+  })
+  f.send('请核对编号')
+  await f.flush()
+  assert.equal(requests.length,1)
+  assert.equal(f.replies().at(-1),'主管已核实第七项')
+  f.send('刚才说的是哪一项')
+  await f.flush()
+  assert.ok(requests[1].messages.some(m=>m.role==='assistant' && m.content[0].text==='主管已核实第七项'))
+})
+
+test('主管在工具执行时公开回复，同一操作的下一次推理也能看到',async t=>{
+  const requests=[]
+  const f=await assignmentFixture(t,async function*(req){
+    requests.push(req)
+    if(requests.length===1) {
+      yield askSupervisor
+      yield {type:'tool-call',name:'select_tab',args:{index:1}}
+    } else yield {type:'text-delta',text:'已切换'}
+  },null,async function*(){
+    yield {type:'tool-call',name:'fast_supervision',args:{response:'reply',message:'正在查看首个标签'}}
+  })
+  f.agent.hostTools={schemas:()=>[{name:'select_tab'}],execute:async()=>{
+    await waitFor(()=>f.replies().includes('正在查看首个标签'))
+    return 'ok'
+  }}
+  f.send('选中第一个标签')
+  await f.flush()
+  assert.equal(requests.length,2)
+  assert.ok(requests[1].messages.some(m=>m.role==='assistant' && m.content[0].text==='正在查看首个标签'))
+})
+
+test('空闲反馈自动核对一次，可静默，不能派单或递归请求主管',async t=>{
+  const requests=[]
+  let reviews=0
+  const f=await assignmentFixture(t,async function*(req){
+    requests.push(req)
+    if(requests.length===1) yield askSupervisor
+    else if(requests.length===2) {
+      yield {type:'text-delta',text:'<silent/>'}
+      yield askSupervisor
+    } else yield {type:'text-delta',text:'正常聊天'}
+  },null,async function*(){
+    reviews++
+    yield {type:'tool-call',name:'fast_supervision',args:{response:'feedback',message:'核对最后一项'}}
+  })
+  f.send('请核对编号')
+  await f.flush()
+  assert.equal(requests.length,2)
+  assert.equal(reviews,1)
+  assert.equal(requests[1].tools,undefined)
+  const verdict=f.agent.activitySnapshot().calls.find(c=>c.name==='fast_supervision')
+  assert.equal(JSON.parse(f.agent.toolTrace.detail(verdict.id).args).message,'核对最后一项')
+  assert.doesNotMatch(JSON.stringify(f.agent.activitySnapshot()),/核对最后一项/)
+  assert.match(requests[1].messages.at(-1).content[0].text,/核对最后一项/)
+  assert.doesNotMatch(f.replies().join(''),/核对最后一项|silent/)
+  f.send('聊点别的')
+  await f.flush()
+  assert.doesNotMatch(JSON.stringify(requests[2].messages),/核对最后一项/)
+})
+
+test('最后一次推理期间到达的主管反馈，等回复提交后再核对一次',async t=>{
+  const requests=[]
+  const f=await assignmentFixture(t,async function*(req){
+    requests.push(req)
+    if(requests.length===1) {
+      yield askSupervisor
+      yield {type:'tool-call',name:'select_tab',args:{index:1}}
+    } else if(requests.length===2) {
+      await waitFor(()=>f.agent.activitySnapshot().recent.some(r=>r.label.includes('已反馈给 Fast')))
+      yield {type:'text-delta',text:'已选中第一个标签'}
+    } else yield {type:'text-delta',text:'还需要核对第二个吗？'}
+  },null,async function*(){
+    await waitFor(()=>requests.length===2)
+    yield {type:'tool-call',name:'fast_supervision',args:{response:'feedback',message:'还有第二个标签'}}
+  })
+  f.agent.hostTools={schemas:()=>[{name:'select_tab'}],execute:async()=>'ok'}
+  f.send('选中第一个标签')
+  await f.flush()
+  assert.equal(requests.length,3)
+  assert.match(JSON.stringify(requests[2].messages),/已选中第一个标签.*还有第二个标签/)
+  assert.equal(f.replies().at(-1),'还需要核对第二个吗？')
 })
 
 test('主管接管：多轮现场工具继续，Slow 只给 Fast 的反馈用一次，没触发时不调用 Slow',async t=>{

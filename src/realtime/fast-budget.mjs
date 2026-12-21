@@ -1,8 +1,10 @@
 import { ongoingGoal } from './goal-review.mjs'
 import { sharedRequirement } from './assignments.mjs'
 import { priorityRequest } from './task-priority.mjs'
+import { taskRefs } from './task-session.mjs'
+import { traceCall } from './tool-trace.mjs'
 import { randomUUID } from 'node:crypto'
-import { inspectRequest, isAttentionQuestion, isGoalQuestion, isProgressQuestion } from './progress.mjs'
+import { inspectRequest, isAttentionQuestion, isGoalQuestion, isProgressQuestion, isToolListQuestion } from './progress.mjs'
 import { createWorkManager, runStep } from './work-manager.mjs'
 import { previewRequest } from './deliverables.mjs'
 import { isDeepStrictEqual } from 'node:util'
@@ -56,6 +58,9 @@ export const DELEGATE = {
 // Enforce explicit discussion-only instructions even if the provider emits
 // a conflicting task call. Never infer permission to execute from keywords.
 export function discussionOnly(text) {
+  // A copied chat can start with a verbatim user command followed by the
+  // rendered activity log. It is evidence for discussion, not a new order.
+  if (/[\r\n]/.test(text) && /<fast_(?:attention|task_\w+|supervision)\b|已完成[，,]\s*用时\s*\d/i.test(text)) return true
   return /(?:^|[，。！？、,!?\s])(?:请)?(?:先)?(?:只(?:需|要)?(?:讨论|分析|解释|给建议|给方案)|(?:先别|不要|不用|禁止)(?:动手|执行|派单|建任务|创建任务)(?=$|[，。！？、,!?\s]))/.test(String(text || ''))
 }
 
@@ -100,7 +105,7 @@ export function routeToolCalls(text, calls) {
   })
   // A transcript lookup never shares a batch with a mutation.
   if (calls.some(tc => tc.name === 'fast_task_session')) return calls.filter(tc => tc.name === 'fast_task_session')
-  if (discussionOnly(text) && calls.some(tc => tc.native || /^fast_task_(submit|revise|steer|cancel)$/.test(tc.name))) {
+  if (discussionOnly(text) && calls.some(tc => tc.native || isTaskWrite(tc.name))) {
     return [{ name: DELEGATE.name, args: { note: '用户只要求讨论，不执行任务。' } }]
   }
   // Never execute the same request locally and through an executor in one batch.
@@ -172,6 +177,7 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
   const readOnly = tc => /^(?:aif_(manifest|state|snapshot|screenshot|annotations)|fast_(task_(get|list)|bot_list|workspace_list|project_info|memory_(list|read)|room_read))$/.test(tc.name)
   const supervisor = createSupervisor({
     eventBus,policy,env,current,
+    busy: () => active.size > 0,
     stop(op) {
       if (op.stopVoice) return op.stopVoice()
       if (active.get(op.controller) !== op || op.controller.signal.aborted) return false
@@ -180,6 +186,7 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
       return true
     },
     async commit(input,calls) {
+      if (input.personalRequest && (calls.length!==1 || calls[0].name!=='fast_task_personal')) return
       if (!current(input.epoch) || input.signal?.aborted || !calls.length || !calls.every(tc=>isTaskWrite(tc.name)) ||
           discussionOnly(input.triggerUserText) || input.roomContext?.human === false) return
       await runBatch({...input,toolCalls:calls,hop:1,startedAt:Date.now()},null,true)
@@ -191,11 +198,16 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
       controller:new AbortController(), history:history ?? policy.captureHistory?.(conversationId) }
   }
   function release(op) {
-    if (active.delete(op.controller)) work.changed()
+    if (active.delete(op.controller)) {
+      work.changed()
+      supervisor.wakeIfIdle()
+    }
   }
   async function invokeNative(tc, op, remaining, onImage) {
     try {
-      const output = await runStep(op.controller.signal, token => env.hostTools.execute(tc, token, onImage), remaining)
+      const output = await traceCall(env.monitor?.trace, 'Fast', tc, op.controller.signal,
+        () => runStep(op.controller.signal, token => env.hostTools.execute(tc, token, onImage), remaining),
+        value => toolFailure(tc.name,value))
       return {output, failed:Boolean(toolFailure(tc.name,output))}
     } catch (error) {
       const timedOut = error === 'timeout'
@@ -232,12 +244,13 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
       return
     }
     input = {...input,toolCalls:calls}
-    const first = input.toolCalls.find(tc => tc.native || !/^(?:fast_delegate|fast_task_(?:submit|batch|steer|revise|cancel))$/.test(tc.name))
+    const first = input.toolCalls.find(tc => tc.native || !(tc.name === 'fast_delegate' || isTaskWrite(tc.name)))
     const op = input.operation || (first && env.continueFast && !env.roomId ? operation(input, first.name) : null)
     if (indication && !formal && !calls.some(tc=>tc.name === DELEGATE.name)) {
       const canHandoff = op && calls.length > 0 && calls.every(readOnly) && !op.effectStarted
-      supervisor.attention({...input,canHandoff,readOnly:!!calls.length && !canHandoff || discussionOnly(input.triggerUserText)},
+      const accepted = supervisor.attention({...input,canHandoff,readOnly:!!calls.length && !canHandoff || discussionOnly(input.triggerUserText)},
         indication.args,calls.length ? op : null)
+      env.monitor?.trace?.start('Fast',indication)(accepted ? '已记录前台状态' : '状态参数无效',accepted ? 'success' : 'error')
     }
     if (!calls.length) return
     if (op) {
@@ -265,13 +278,24 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
       }
     })
   }
-  async function runBatch({ bot, toolCalls, epoch, hop = 1, startedAt = Date.now(),
+  async function runBatch({ bot, toolCalls, epoch, personalRequest, hop = 1, startedAt = Date.now(),
     triggerUserText = '', beat1Reply = '', priorStepRecords = [], origin, roomContext, history, signal }, op, authorized = false) {
     const live = () => !signal?.aborted && !op?.controller.signal.aborted && current(op?.epoch ?? epoch)
     const stepRecords = [...priorStepRecords]
     if (op) op.records = stepRecords
     // Keep identifiers in the tool receipt, independent of model prose.
-    function runTool(tc) {
+    async function runTool(tc) {
+      const finish = env.monitor?.trace?.start(authorized ? 'Slow' : 'Fast', tc)
+      try {
+        const receipt = await dispatchTool(tc)
+        finish?.(receipt.output, /^工具 .* 执行异常|^未能|^分工未派发/.test(receipt.output) ? 'error' : 'success')
+        return receipt
+      } catch (error) {
+        finish?.(error?.message || '调用失败', live() ? 'error' : 'stopped')
+        throw error
+      }
+    }
+    function dispatchTool(tc) {
       if (!tc.fromAnalysis) return invokeTool(tc)
       return work.submit(tc, async plan => {
         if (!current(epoch)) return {output:'对话已更新，未派发。',taskIds:[]}
@@ -285,21 +309,27 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
     }
     async function invokeTool(tc) {
       const taskIds = []
+      const cards = []
       let announced = false
       const execute = authorized ? executeSlowTool : executeFastTool
       const output = await execute(tc.name, tc.args, {
-        live,userFeedback:roomContext?.human === false ? '' : triggerUserText,
+        live,personalRequest,userFeedback:roomContext?.human === false ? '' : triggerUserText,
         ...env, bot, batchId, afterTask:tc.afterTask, expectedUpdatedAt: tc.expectedUpdatedAt, decision: tc.decision,
         goal: !env.roomId && !batchId && !tc.fromAnalysis && isJob(tc) ? ongoingGoal(triggerUserText) : null,
-        onTask(id, hasCard) { taskIds.push(id); announced ||= Boolean(hasCard) },
+        onTask(id, hasCard, task) {
+          taskIds.push(id)
+          if (task) cards.push(task)
+          announced ||= Boolean(hasCard)
+        },
       })
-      return { output, taskIds, announced }
+      return { output, taskIds, announced, taskRefs:cards.length ? taskRefs(cards,conversationId) : undefined }
     }
     const state = () => budgetState(bot, startedAt, hop)
     const alreadyRan = tc => stepRecords.some(r => r.name === tc.name && isDeepStrictEqual(r.args, tc.args))
     function record(tc, output, taskIds, announced = false, result) {
       const rec = { id: tc.id, name: tc.name, args: tc.args, output, ...(taskIds?.length ? { taskIds } : {}), ...(announced ? { announced } : {}), at: Date.now() }
       if (result?.failed) rec.failed = true
+      if (result?.taskRefs) rec.taskRefs = result.taskRefs
       stepRecords.push(rec)
       env.monitor?.event(tc.name + ' · ' + (tc.invalidArguments ? '参数格式错误' : toolReceipt(tc.name,output,result?.exception)),triggerUserText.slice(0,80),op?.toolStartedAt)
       if (op) { work.changed(); return }
@@ -413,7 +443,7 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
         } else {
           const receipt = await runTool(tc)
           const failed = !authorized && /^工具 .* 执行异常/.test(receipt.output)
-          record(tc, receipt.output, receipt.taskIds, receipt.announced,{failed,exception:failed})
+          record(tc, receipt.output, receipt.taskIds, receipt.announced,{failed,exception:failed,taskRefs:receipt.taskRefs})
           if (!authorized) supervisor.tool({bot,epoch:op?.epoch ?? epoch,triggerUserText,origin,priorStepRecords:stepRecords},
             op,failed)
           if (failed) break
@@ -433,16 +463,15 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
         : runTool(tc)))
       batch.forEach((tc, index) => record(tc, outputs[index].output, outputs[index].taskIds, outputs[index].announced))
     }
-    const receipt = stepRecords.slice(priorStepRecords.length).some(r =>
-      /^fast_task_(submit|steer|cancel|revise)$/.test(r.name))
+    const receipt = stepRecords.slice(priorStepRecords.length).some(r => isTaskWrite(r.name))
     if (!live() && !receipt) return
     const payload = { epoch, hop, startedAt, triggerUserText, beat1Reply, stepRecords, origin, roomContext }
     const pending = toolCalls.filter(tc => tc.name !== DELEGATE.name && !alreadyRan(tc))
     const receipts = stepRecords.filter(isJob)
     if (receipt && !current(epoch) && !receipts.length) {
-      const lines = stepRecords.slice(priorStepRecords.length).filter(r => /^fast_task_(steer|cancel|revise)$/.test(r.name))
+      const lines = stepRecords.slice(priorStepRecords.length).filter(r => isTaskWrite(r.name))
       payload.finalResult = { reply:lines.map(r => r.output).join('\n'), shouldSpeak:true }
-    } else if (controls.length === 1 && !requested && !jobs.length && !pending.length && ['fast_task_steer', 'fast_task_cancel', 'fast_task_revise'].includes(controls[0].name)) {
+    } else if (controls.length === 1 && !requested && !jobs.length && !pending.length && isTaskWrite(controls[0].name)) {
       payload.finalResult = { reply: stepRecords.at(-1).output, shouldSpeak: true }
     } else if (receipts.length || pending.some(isJob)) {
       // A task has its own lifetime. Don't start another inference that could
@@ -460,6 +489,7 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
     } else if (requested || state().last || expired()) {
       work.start({
         ...payload, conversationId, workspaceId: env.workspaceId, bot, history:op?.history ?? history,
+        delegate:requested && {name:requested.name,args:requested.args},
         allowLookup: !env.roomId && !requested?.assignment && bot.runtime?.slowExecution !== 'subagent' &&
           !discussionOnly(triggerUserText) && !/(?:不(?:用|要|许|必)|别|禁止|无需|勿).{0,8}(?:读|查|搜索|检索|工具)/.test(triggerUserText) &&
           /(?:读取|读一下|查阅|检索|搜索|查看).{0,32}(?:文件|目录|源码|代码|仓库|项目|文档|本地|README|[\w-]+\.\w+)/i.test(triggerUserText),
@@ -473,6 +503,7 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
       const stalled = recent.length === 3 && recent.every(r => r.name === recent[0].name &&
         isDeepStrictEqual(r.args,recent[0].args) && (r.output === DUPLICATE || r.output === recent[0].output))
       if (stalled || hop % REVIEW_INTERVAL === 0) {
+        env.monitor?.event(stalled ? 'Fast · 重复操作无进展，等待复核' : 'Fast · 第 ' + hop + ' 轮，等待复核')
         // Only this chain waits. The mailbox stays free for speech, corrections
         // and unrelated requests. A checkpoint has no task write authority.
         if (op) { op.stage = 'thinking'; work.changed() }
@@ -498,7 +529,7 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
       work.changed()
       try {
         payload.finalResult = await runStep(op.controller.signal, signal =>
-          env.continueFast({ ...payload, bot, history:op.history, signal }))
+          env.continueFast({ ...payload, bot, history:op.history, feedbackOwner:op.id, signal }))
       } catch {
         if (!live()) return
         payload.finalResult = { reply:'整理操作结果时出错，已停止后续步骤。', shouldSpeak:true }
@@ -517,6 +548,14 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
     if (op) release(op)
     return op
   }
+  // Operations preserve their original context across asides. Only add a
+  // committed supervisor reply to the operation that requested the review.
+  schedule.rememberReply = (id, reply) => {
+    const op = [...active.values()].find(item => item.id === id)
+    if (!op?.history || !reply) return
+    op.history = [...op.history,{role:'assistant',source:{kind:'model',provider:'realtime',model:'supervisor'},
+      content:[{type:'text',text:reply}]}].slice(-12)
+  }
   schedule.work = work
   schedule.supervisor = supervisor
   schedule.activity = () => [...supervisor.activity(), ...work.activity(), ...[...active].filter(([ctrl]) => !ctrl.signal.aborted).map(([, op]) =>
@@ -534,7 +573,8 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
     const analysis = /^(?:请)?(?:停止|取消|停掉)(?:当前的?|刚才的)?(?:分析|思考|分工|派单|派发)[。！!]*$/.test(input) ||
       /^(?:请)?(?:停止|取消|停掉|给|对|把)?\s*(?:分析\s*\d+|第[一二两三四五\d]+[个项]分析)/.test(input)
     const targeted = /^(?:请)?(?:等|给|为|向|停止|取消|查看|查询|调整|修改)?\s*(?:任务)?\s*T-\d{4,}/i.test(input)
-    const statusQuery = isAttentionQuestion(input) || isGoalQuestion(input) || isProgressQuestion(input)
+    const statusQuery = isAttentionQuestion(input) || isGoalQuestion(input) || isProgressQuestion(input) ||
+      (!env.roomId && isToolListQuestion(input))
     if (!env.roomId && statusQuery && Number.isInteger(nextEpoch)) work.observeStatus(nextEpoch)
     const separate = priorityRequest(input) || statusQuery || inspectRequest(input) || targeted || previewRequest(input) ||
       /^(?:等(?:这项|这个|它).*再|顺便问|插一句|岔开一下|题外话|另外|再帮我|还有一(?:件|项)|新任务|同时|by the way\b)/i.test(input)

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { createToolTrace } from './tool-trace.mjs'
 
 // Only expose stage labels and user requests. Never send model scratch text,
 // tool arguments, page contents or raw tool results to the activity feed.
@@ -48,7 +49,8 @@ export function toolReceipt(name, output, failed = false) {
 export function createActivity(onChange) {
   const pending = new Map()
   let rows = [], recent = [], updatedAt = 0
-  const snapshot = () => ({updatedAt, running:[...pending.values()], recent})
+  const trace = createToolTrace(publish)
+  const snapshot = () => ({updatedAt, running:[...pending.values()], recent, calls:trace.rows()})
   function publish() {
     updatedAt = Math.max(Date.now(), updatedAt + 1)
     onChange?.(rows, snapshot())
@@ -101,5 +103,5 @@ export function createActivity(onChange) {
     note(label,title,startedAt)
     publish()
   }
-  return {snapshot,update,track,event}
+  return {snapshot,update,track,event,trace}
 }

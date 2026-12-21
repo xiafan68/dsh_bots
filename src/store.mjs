@@ -1,4 +1,5 @@
 import { normalizeFastBudget } from './realtime/fast-budget.mjs'
+import { normalizeAdaptive } from './realtime/adaptive-config.mjs'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { extraIds } from './workspaces.mjs'
@@ -427,6 +428,21 @@ export class BotsStore {
     return this.read((db) => {
       const task = db.tasks.find((item) => item.id === id || item.id === String(id).toUpperCase())
       return task ? clone(task) : null
+    })
+  }
+
+  async createPersonalTask({request,title,sourceSessionId,workspaceId}, current) {
+    const brief = (request.week ? '下周（' + request.week + '）\n' : '') + request.text
+    return this.write(db => {
+      if (!current?.()) return null
+      const existing = db.tasks.find(t=>t.sourceSessionId===sourceSessionId && t.workspaceId===workspaceId &&
+        t.assignee?.kind==='human' && t.assignee.id==='me' && t.status==='todo' &&
+        (t.brief===brief || request.messageId && t.sourceMessageIds?.includes(request.messageId)))
+      if (existing) return {task:clone(existing),created:false}
+      const task = appendTask(db,{title,brief,workspaceId,sourceSessionId,
+        sourceMessageIds:request.messageId ? [request.messageId] : [],
+        status:'todo',assignee:'me',createdBy:{kind:'human',id:'local',name:'我'},humanReview:true})
+      return {task:clone(task),created:true}
     })
   }
 
@@ -1072,6 +1088,7 @@ export function normalizeRuntime(value) {
   if (value.kind === 'realtime') {
     return {
       kind: 'realtime',
+      ...(value.adaptive && {adaptive:normalizeAdaptive(value.adaptive)}),
       fastBudget: normalizeFastBudget(value.fastBudget),
       slowExecution: value.slowExecution === 'subagent' ? 'subagent' : 'local',
       fastModel: normalizeModelSpec(value.fastModel, true),

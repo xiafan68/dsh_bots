@@ -1,4 +1,5 @@
 import { askingAboutOptions } from './task-notices.mjs'
+import { traceCall } from './tool-trace.mjs'
 import { attentionReply, inspectRequest, isAttentionQuestion, isProgressQuestion, progressReply, taskDetails } from './progress.mjs'
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
@@ -103,6 +104,8 @@ export function createWorkManager({ eventBus, policy, env, current }) {
       original: args.triggerUserText, args, controller: new AbortController(),
       notes: previous ? [...previous.notes, feedback] : [],
     }
+    const finish = !previous && args.delegate && env.monitor?.trace?.start('Fast',args.delegate)
+    if (finish) item.controller.signal.addEventListener('abort',()=>finish('已停止或调整分析','stopped'),{once:true})
     running.set(item.number, item)
     previous?.controller?.abort()
     if (running.size > 1) for (const other of items()) other.parallel = true
@@ -138,7 +141,8 @@ export function createWorkManager({ eventBus, policy, env, current }) {
           item.tool = call.name
           item.stage = 'tool'
           changed()
-          const output = await runStep(signal, token => env.hostTools.execute(call, token), 30000)
+          const output = await traceCall(env.monitor?.trace, 'Slow', call, signal,
+            () => runStep(signal, token => env.hostTools.execute(call, token), 30000))
           if (!matches(item)) return
           args.stepRecords.push({ name:call.name, args:call.args, output, at:Date.now() })
           args.pending = args.pending?.filter(t => t.name !== call.name || !isDeepStrictEqual(t.args, call.args))
@@ -158,6 +162,7 @@ export function createWorkManager({ eventBus, policy, env, current }) {
       item.answer = result.analysisComplete ? result.reply : null
       item.stage = 'returning'
       item.outcome = result.analysisComplete || result.plan ? '分析完成' : '分析结束，查看回执'
+      if (finish) finish(result.reply,result.analysisComplete || result.plan ? 'success' : 'error')
       changed()
       item.visible = (prefix + result.reply).trim().slice(0, 1200)
       eventBus.publish(createEventEnvelope({

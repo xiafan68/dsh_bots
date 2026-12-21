@@ -13,7 +13,7 @@ export const ATTENTION = {
 
 export const VERDICT = {
   name:'fast_supervision',
-  description:'返回主管意见，silent 不打扰，feedback 仅下次前台推理可见，reply 直接回复用户。stopFast 只中断对应现场操作。',
+  description:'返回主管意见，silent 不打扰，feedback 提醒 Fast（空闲时会主动核对一次），reply 直接回复用户。stopFast 只中断对应现场操作。',
   parameters:{type:'object',additionalProperties:false,required:['response'],properties:{
     response:{type:'string',enum:['silent','feedback','reply']},message:{type:'string'},stopFast:{type:'boolean'},
   }},
@@ -28,15 +28,29 @@ export function userCommands(calls) {
 }
 export const humanCommand = call => commands.has(call)
 
-export function createSupervisor({eventBus,policy,env,current,commit,stop,now=Date.now}) {
+export function createSupervisor({eventBus,policy,env,current,commit,stop,busy = () => false,now=Date.now}) {
   const {conversationId,monitor} = env
   const backlog = []
   const seen = new Set()
-  let running = false, active, controller, timer, suggestion, feedback = '', observations = 0, failures = 0
-  let unread = 0, since = now(), generation = 0
-  function notify(input, reply) {
+  let running = false, active, controller, timer, suggestion, observations = 0, failures = 0
+  let feedback = [], wakeQueued = false
+  // Only an empty wake-up goes through the mailbox. A foreground beat may
+  // consume the advice first, or the user may cancel it before delivery.
+  function wakeIfIdle() {
+    if (wakeQueued || busy() || !feedback.some(item => item.wake)) return
+    wakeQueued = true
     eventBus.publish(createEventEnvelope({eventType:EVENT_TYPES.FAST_CONTINUATION,conversationId,
-      payload:{epoch:input.epoch,origin:input.origin,supervision:true,finalResult:{reply,shouldSpeak:true}}}))
+      payload:{feedbackWake:true}}))
+  }
+  function takeWhere(matches) {
+    const selected = feedback.filter(matches)
+    feedback = feedback.filter(item => !matches(item))
+    return selected.map(item => item.message).join('\n')
+  }
+  let unread = 0, since = now(), generation = 0
+  function notify(input, reply, owner) {
+    eventBus.publish(createEventEnvelope({eventType:EVENT_TYPES.FAST_CONTINUATION,conversationId,
+      payload:{epoch:input.epoch,origin:input.origin,supervision:true,supervisedOperation:owner,finalResult:{reply,shouldSpeak:true}}}))
   }
   function fresh(job) {
     return job.generation === generation && current(job.input.epoch) && !job.input.signal?.aborted
@@ -79,17 +93,25 @@ export function createSupervisor({eventBus,policy,env,current,commit,stop,now=Da
         await commit(input,decision.calls)
         return
       }
+      const message = typeof decision.message === 'string' && decision.message.trim().slice(0,1200)
+      const disposition = decision.stopFast ? '请求停止现场操作' : decision.response === 'feedback' ?
+        '已将建议交给 Fast' : decision.response === 'reply' ? '已提交对话回复' : '无需提醒'
+      monitor?.trace?.start('Slow',{name:VERDICT.name,args:{...decision,message:message || undefined}})(disposition)
       // A paused chain consumes the decision itself (also works in rooms).
       // Do not abort its controller or publish a second closing reply.
       if (job.resolve && (decision.stopFast || decision.response === 'feedback')) {
-        return {...decision,message:decision.message?.trim().slice(0,1200)}
+        return {...decision,message}
       }
       if (decision.stopFast === true && op && stop(op)) {
         monitor?.event('Slow · 已请求停止现场操作',op.triggerUserText.slice(0,80))
       }
-      const message = typeof decision.message === 'string' && decision.message.trim().slice(0,1200)
-      if (message && decision.response === 'feedback') feedback = message
-      if (message && decision.response === 'reply') notify(input,message)
+      if (message && decision.response === 'feedback') {
+        const wake = !!env.continueFast && !decision.stopFast && !op?.stopVoice && !input.signal
+        feedback.push({message, wake, owner:wake ? op?.id : undefined})
+        if (feedback.length > 8) feedback.shift()
+        wakeIfIdle()
+      }
+      if (message && decision.response === 'reply') notify(input,message,op?.id)
       return decision
     } catch {
       if (fresh(job) && !signal.aborted && manage) notify(input,'后台主管未能确认任务操作，请查看任务板核对状态。')
@@ -132,7 +154,7 @@ export function createSupervisor({eventBus,policy,env,current,commit,stop,now=Da
   function attention(input, args, op) {
     op ??= null
     if (!ATTENTION.parameters.properties.interaction.enum.includes(args?.interaction) ||
-        !ATTENTION.parameters.properties.attention.enum.includes(args?.attention)) return
+        !ATTENTION.parameters.properties.attention.enum.includes(args?.attention)) return false
     const signal = {reason:args.attention,interaction:args.interaction,note:String(args.note || '').slice(0,400)}
     monitor?.event('Fast · ' + args.interaction + ' · ' + args.attention,input.triggerUserText.slice(0,80))
     if (args.attention === 'observe' && ++observations >= 3) enqueue(input,signal,op)
@@ -149,6 +171,7 @@ export function createSupervisor({eventBus,policy,env,current,commit,stop,now=Da
       },3000)
       timer.unref?.()
     }
+    return true
   }
   function task(input,event,task) {
     const type = event.event_type
@@ -184,7 +207,12 @@ export function createSupervisor({eventBus,policy,env,current,commit,stop,now=Da
         enqueue(input,{reason:'连续两次工具失败'},op)
       }
     },
-    takeFeedback() { const value = feedback; feedback = ''; return value },
+    wakeIfIdle,
+    takeIdleFeedback() {
+      wakeQueued = false
+      return busy() ? '' : takeWhere(item => item.wake)
+    },
+    takeFeedback(owner) { return takeWhere(item => !item.owner || item.owner === owner) },
     interrupt(nextEpoch,aside) {
       if (aside) {
         if (active) active.input.epoch = nextEpoch
@@ -192,6 +220,7 @@ export function createSupervisor({eventBus,policy,env,current,commit,stop,now=Da
         if (suggestion) suggestion.input.epoch = nextEpoch
         return
       }
+      feedback = feedback.filter(item => !item.wake)
       clearTimeout(timer)
       suggestion = null
       if (Number.isInteger(nextEpoch) && !active?.manage && !active?.op && !active?.resolve &&
@@ -206,7 +235,7 @@ export function createSupervisor({eventBus,policy,env,current,commit,stop,now=Da
       for (const job of backlog.splice(0)) job.resolve?.()
       controller?.abort()
       if (!Number.isInteger(nextEpoch)) {
-        feedback = ''
+        feedback = []
       }
     },
   }

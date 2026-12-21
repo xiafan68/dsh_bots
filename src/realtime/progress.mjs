@@ -1,5 +1,11 @@
 import { planLines, planSummary } from './task-plan.mjs'
 import { byPriority, priorityLabel } from './task-priority.mjs'
+export function isToolListQuestion(text) {
+  const query = String(text || '').trim().replace(/[？?。！!]+$/, '')
+    .replace(/^(?:请问|请|帮我|给我)?(?:你)?(?:现在|当前|目前)?/, '')
+  return /^(?:(?:可以|能)?(?:看到|使用|调用|用|有)(?:哪些|什么|啥)(?:可用的?)?工具|(?:列出|列一下|查看|显示)?(?:全部|所有|可用的?)?工具(?:列表|清单|有哪些))$/.test(query)
+}
+
 export function isGoalQuestion(text) {
   return /^(?:请|帮我|给我)?(?:列一下|看看|看一下|列出|回顾一下)?(?:我的|我们|现在|当前|目前|手头|之前|还有)*(?:的)?(?:目标清单|目标列表|目标|哪些目标|哪些(?:事|事情|任务|工作)(?:还)?(?:没做完|没完成|没处理完|在做|在进行)|有什么(?:事|任务|工作)(?:还)?(?:没做完|没完成|在做))(?:有哪些|是什么|呢|吗)?[。？?！!]*$/.test(String(text || '').trim())
 }
