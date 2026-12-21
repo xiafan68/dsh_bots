@@ -6,6 +6,43 @@ import vm from 'node:vm'
 import { setImmediate as tick } from 'node:timers/promises'
 
 const code=fs.readFileSync(new URL('../lib/client.js',import.meta.url),'utf8')
+test('运行栏反复打开新建任务时，语音入口与弹窗的 React key 始终独立',()=>{
+  let mod, index
+  const state=[]
+  const react={
+    useReducer:()=>[0,()=>{}],useEffect(){},
+    useState(initial){
+      const i=index++
+      if (!(i in state)) state[i]=initial
+      return [state[i],next=>{state[i]=next}]
+    },
+    createElement:(type,props,...children)=>({type,props,children}),
+  }
+  const window={__ModuleLoader__:{load(def){mod=def.factory(()=>react)}}}
+  vm.runInNewContext(code.replace('exports.apply = apply;', 'exports.actions=createFromSession; exports.apply = apply;'),{window})
+  mod.__publishDirectory({bindings:[{sessionId:'s',kind:'private',realtime:true}],tasks:[]})
+  function render(){
+    index=0
+    const items=mod.actions({workSessionId:'s',dock:true}).children.filter(Boolean)
+    const keys=items.map(item=>item.props.key).filter(key=>key!=null)
+    assert.equal(new Set(keys).size,keys.length,'重复的 key 会在目录刷新时保留旧的通话和配置按钮')
+    return items
+  }
+  const voice=render()[0]
+  for(let i=0;i<4;i++){
+    const items=render()
+    assert.equal(items.length,2)
+    assert.equal(items[1].props['aria-label'],'建任务')
+    items[1].props.onClick()
+    const opened=render()
+    assert.equal(opened.length,3)
+    assert.equal(opened[0].type,voice.type)
+    assert.equal(opened[0].props.key,voice.props.key)
+    render()[2].props.onClose()
+  }
+  assert.equal(render().length,2)
+})
+
 test('实时输入区同时显示 Fast、Slow、工具和耗时，空闲时保留最近回执',()=>{
   let mod
   const buttons=[]
