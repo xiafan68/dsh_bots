@@ -12,6 +12,8 @@ const efforts = ['low','medium','high']
 export function normalizeAdaptive(input = {}) {
   const result = {
     enabled:input.enabled === true,
+    turnMode:['loop','native','coding'].includes(input.turnMode) ? input.turnMode : 'split',
+    ...(input.turnMode==='coding' && {codingLazy:input.codingLazy!==false}),
     defaultEffort:efforts.includes(input.defaultEffort) ? input.defaultEffort : 'medium',
     interactiveEffort:efforts.includes(input.interactiveEffort) ? input.interactiveEffort : 'low',
     provider:typeof input.provider === 'string' ? input.provider.trim() : '',

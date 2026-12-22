@@ -381,6 +381,16 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
         return sendJson(res, 200, { ok:true })
       }
 
+      if (path === '/realtime/loop/stop' && method === 'POST') {
+        const { conversationId, loopId } = await readBody(req)
+        const rt = realtime || service.realtime?.()
+        if (typeof conversationId!=='string' || conversationId.startsWith('room:') ||
+            typeof loopId!=='string' || !rt?.getAgent?.(conversationId)?.stopLoop?.(loopId)) {
+          return sendJson(res, 409, { error: '本轮已结束或已切换到新请求。' })
+        }
+        return sendJson(res, 200, {ok:true})
+      }
+
       if (path === '/realtime/analysis/stop' && method === 'POST') {
         const { conversationId, id, revision } = await readBody(req)
         const rt = realtime || service.realtime?.()

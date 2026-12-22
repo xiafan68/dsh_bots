@@ -11,8 +11,13 @@ export async function mountHostTools(ctx, agent, service, log) {
       agent.session.header?.agentPreset || undefined
     // Older realtime sessions often recorded the UI's chat default, which
     // allows only web_search/web_fetch. Keep the original log intact on resume.
-    const preset = await service.resolveBotPreset?.(recorded) || recorded
+    // Never persist an override to the shared default or change an existing
+    // session's preset while it is running. A new Coding chat may have its
+    // initial composition recorded by DSH, so ignore it after opting out.
+    const previous = agent.adaptive && recorded==='coding' ? 'standard' : recorded
+    const preset = agent.codingPreset ? 'coding' : await service.resolveBotPreset?.(previous) || previous
     const mounted = await presets.mount(agent.ctx, preset)
+    if (agent.codingPreset && mounted?.id!=='coding') throw Error('Coding Harness preset unavailable')
     const registry = agent.ctx.get('tools', false)
     const legacy = typeof registry?.wireSchemas === 'function'
     if ((!legacy && typeof registry?.getAll !== 'function') || typeof registry?.execute !== 'function') {
@@ -35,19 +40,47 @@ export async function mountHostTools(ctx, agent, service, log) {
         return []
       }
     }
+    // Observe DSH's actual gate. Only an ask or a tool's explicit sandbox
+    // escalation needs an approval turn in a split conversation. The host
+    // still owns policy, the question, the answer and the final guard.
+    const pending = new Map()
+    if (agent.adaptive && !legacy && agent.ctx.on) {
+      agent.ctx.on('tools/pre-execute',async (exec,next)=>{
+        const open = exec.agent===agent && pending.get(exec.callId)
+        const decision = await next()
+        if (open && (decision.kind==='ask' || (decision.kind==='allow' && exec.arguments?.sandbox_permissions))) {
+          exec.signal?.throwIfAborted()
+          await open()
+          exec.signal?.throwIfAborted()
+        }
+        return decision
+      },{prepend:true})
+    }
     return {
       preset: mounted?.id || preset,
       schemas,
-      async execute(call, signal, onImage) {
+      async execute(call, signal, onImage, step) {
         signal.throwIfAborted()
         const schema = schemas().find(t => t.name === call.name)
         if (!schema) throw new Error('当前会话未提供此工具，未执行。')
-        const id = randomUUID()
-        const result = legacy
-          ? await registry.execute({ agent, name: call.name, callId: id, arguments: call.args, signal, schema })
-          : (await registry.execute({
+        const id = (step?.toolStep && call.id) || randomUUID()
+        let result
+        if (legacy) result = await registry.execute({ agent, name:call.name, callId:id, arguments:call.args, signal, schema })
+        else {
+          if (step?.onApproval) pending.set(id,step.onApproval)
+          let batch
+          try {
+            batch = await registry.execute({
               agent, signal, calls: [{ type: 'tool-call', id, name: call.name, arguments: JSON.stringify(call.args ?? {}) }],
-            })).results?.[0]?.result
+              ...(step?.toolStep && {toolStep:step.toolStep}),
+            })
+          } finally {
+            if (pending.get(id)===step?.onApproval) pending.delete(id)
+          }
+          signal.throwIfAborted()
+          if (batch.additionalContexts?.length) step?.onContext?.(batch.additionalContexts)
+          result = batch.results?.[0]?.result
+        }
         signal.throwIfAborted()
         const content = Array.isArray(result?.content)
           ? result.content.filter(b => b.type === 'text').map(b => b.text).join('\n')

@@ -6,7 +6,7 @@ import { createToolTrace } from './tool-trace.mjs'
 // Keep decisions independent of the localized activity labels.
 export function toolFailure(name, output) {
   if (!name.startsWith('aif_') || typeof output !== 'string') return ''
-  const status = output.match(/^(NOT_CONNECTED|BUSY|NO_SESSION|DISCONNECTED|DESKTOP_REQUIRED)\b/)
+  const status = output.match(/^(NOT_CONNECTED|BUSY|NO_SESSION|DISCONNECTED|DESKTOP_REQUIRED|INVALID_AUTHORIZATION_REQUEST|CANCELLED)\b/)
   if (status) return status[1]
   try {
     const data = JSON.parse(output)?.untrustedPageData
@@ -26,15 +26,24 @@ export function toolReceipt(name, output, failed = false) {
   if (!name.startsWith('aif_')) return '收到回执'
   const error = toolFailure(name,output)
   if (error === 'NOT_CONNECTED') return '未连接，请检查 AIF 授权'
+  if (error === 'AUTHORIZATION_DENIED') return '用户未授权'
+  if (error === 'CANCELLED') return '已取消'
   if (error === 'UNKNOWN_ANNOTATION') return '标注编号不存在 · UNKNOWN_ANNOTATION'
   if (error) return '未成功 · ' + error
   try {
-    const data = JSON.parse(output)?.untrustedPageData
+    const receipt = JSON.parse(output)
+    const data = receipt?.untrustedPageData
+    if (name === 'aif_authorization') {
+      if (data?.tabs && data.page) return '跨页' + (data.tabs.granted?'已授权':'未授权') +
+        ' · 网页' + (data.page.granted?'已授权':data.page.available?'未授权':'不可用')
+      if (receipt?.status==='pending') return '等待用户确认'
+    }
     if (data?.shown === true) return '标注已显示'
     if (data?.cleared === true) return '标注已清除'
     if (data?.status === 'requested') return '已请求，显示未确认'
     if (data?.status === 'tab_active') return '标签已激活'
     if (name === 'aif_manifest') {
+      if (data?.treeAvailable === true) return '可读当前网页可访问性树'
       if (data?.webAccess === 'missing') return '网页未连接，点浏览器上的 AIF'
       if (data?.webAccess === 'draw') return '仅可标注，点 AIF 开启文字读取'
       if (data?.webAccess === 'text') return '可读当前网页文字'
@@ -42,22 +51,34 @@ export function toolReceipt(name, output, failed = false) {
       if (data?.webAccess === 'empty') return '网页未开放可读状态'
       if (Array.isArray(data?.tabs)) return '已授权 ' + data.tabs.length + ' 个标签'
     }
+    if (name === 'aif_snapshot' && typeof data?.tree === 'string')
+      return data.tree ? (data.clipped ? '已读取部分网页结构' : '已读取网页结构') : '当前视口没有可见节点'
   } catch { /* Plain text is also a valid tool response. */ }
   return '收到回执'
 }
 
 export function createActivity(onChange) {
   const pending = new Map()
-  let rows = [], recent = [], updatedAt = 0
+  let rows = [], recent = [], updatedAt = 0, loopId
   const trace = createToolTrace(publish)
-  const snapshot = () => ({updatedAt, running:[...pending.values()], recent, calls:trace.rows()})
+  const snapshot = () => ({updatedAt, running:[...pending.values()], recent, calls:trace.rows(),...(loopId && {loopId})})
+  function setLoop(id) {
+    if (loopId===id) return
+    loopId = id
+    publish()
+  }
   function publish() {
     updatedAt = Math.max(Date.now(), updatedAt + 1)
     onChange?.(rows, snapshot())
   }
-  function note(label, title, startedAt) {
+  function note(label, title, startedAt, noteId) {
     const at = Date.now()
-    recent = [{at, label, title, elapsed:startedAt == null ? undefined : Math.max(0,at-startedAt)}, ...recent].slice(0,16)
+    recent = [{at, label, title, elapsed:startedAt == null ? undefined : Math.max(0,at-startedAt),
+      ...(noteId && {noteId})}, ...recent].slice(0,16)
+  }
+  function progress(text) {
+    note('过程说明',undefined,undefined,trace.note(text))
+    publish()
   }
   function update(next) {
     for (const item of next) {
@@ -103,5 +124,5 @@ export function createActivity(onChange) {
     note(label,title,startedAt)
     publish()
   }
-  return {snapshot,update,track,event,trace}
+  return {snapshot,update,track,event,progress,trace,setLoop}
 }

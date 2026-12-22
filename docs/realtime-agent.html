@@ -1,0 +1,803 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Realtime Bot 运行图解 · DSH Bots</title>
+<style>
+:root{
+  --ink:#14253d;--body:#344863;--muted:#566b85;--border:#dce4ef;--paper:#fff;
+  --blue:#255ace;--pale:#e9f0ff;--green:#087764;--mint:#dff5ef;--orange:#a0490e;
+  --warm:#fff0dd;--soft:#f3f6fa;--mono:Consolas,"SFMono-Regular",monospace;
+}
+*{box-sizing:border-box}
+html{scroll-padding-top:85px}
+body{margin:0;background:#f6f8fc;font:16px/1.78 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;color:var(--body)}
+a{color:var(--blue);text-underline-offset:4px}
+button,input,select{font:inherit;color:inherit}
+button,select,summary{cursor:pointer}
+button{background:none;border:0;padding:0}
+button:disabled{opacity:.35;cursor:default}
+:focus-visible{outline:3px solid #4d7df2;outline-offset:3px}
+h1,h2,h3,p,figure,ul,ol,blockquote{margin:0}
+h1,h2,h3,strong,summary{color:var(--ink)}
+h1,h2,h3{line-height:1.35;text-wrap:balance}
+h1{font-size:clamp(34px,4.8vw,54px);letter-spacing:-.035em;margin:10px 0 13px}
+h2{font-size:clamp(24px,3vw,32px);letter-spacing:-.02em}
+h3{font-size:18px}
+code,kbd,.mono,.num,.eyebrow{font-family:var(--mono);font-variant-numeric:tabular-nums}
+code{font-size:.91em;overflow-wrap:anywhere;color:#244b88}
+p code,td code,li code{background:var(--soft);border-radius:4px;padding:2px 4px}
+.wrap{width:min(1090px,92%);margin:auto}
+header{background:#fffffff5;border-bottom:1px solid var(--border);position:sticky;top:0;z-index:9}
+header .wrap,.brand,nav,.tools,.row,.tag,.heading,.controls{display:flex;align-items:center}
+header .wrap{height:63px;gap:32px}
+.brand{gap:10px;font-size:18px;letter-spacing:-.4px;font-weight:700;color:var(--ink);text-decoration:none;white-space:nowrap}
+nav{gap:26px;font-size:14px;flex:1}
+nav a{color:var(--muted);text-decoration:none;white-space:nowrap}
+nav a:hover,nav a[aria-current]{color:var(--blue);font-weight:600}
+.tools{gap:6px;color:var(--muted);font-size:14px}
+.tools:hover{color:var(--blue)}
+.hero{padding:47px 0 28px}
+.eyebrow,.num{font-size:13px;color:var(--blue);font-weight:700;letter-spacing:.09em}
+.eyebrow{display:flex;gap:12px;align-items:center}
+.eyebrow:before{content:"";width:25px;height:3px;background:var(--blue)}
+.intro{font-size:18px;max-width:860px;line-height:1.75}
+.sub{color:var(--muted);font-size:14px}
+.hero .sub{margin-top:13px}
+.panel{border:1px solid #d6e0ee;border-radius:19px;background:var(--paper);box-shadow:0 8px 30px #213f7307;overflow:hidden}
+.row{justify-content:space-between;gap:16px;flex-wrap:wrap}
+.replay-head{padding:22px 28px;border-bottom:1px solid var(--border)}
+.replay-head h2{font-size:21px}
+.tabs{display:flex;padding:4px;gap:2px;background:#edf1f7;border-radius:11px}
+.tabs button{padding:6px 14px;border-radius:8px;font-size:14px;color:var(--muted)}
+.tabs button[aria-pressed=true]{background:white;color:var(--blue);font-weight:650;box-shadow:0 1px 5px #2739571c}
+.tabs button:hover{color:var(--blue)}
+.chart{padding:21px 28px 18px}
+.guide{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted);margin-bottom:13px}
+.guide:after{content:"";height:1px;flex:1;background:var(--border)}
+.tracks{display:grid;grid-template-columns:82px repeat(6,minmax(0,1fr));gap:6px;align-items:stretch}
+.labels,.phase{display:grid;grid-template-rows:43px repeat(3,43px);gap:6px;align-items:stretch;padding:3px 4px 7px}
+.labels{padding-left:0;font-size:14px;color:var(--ink);font-weight:600}
+.labels>span,.phase span{display:flex;align-items:center;justify-content:center;gap:7px}
+.labels>span{justify-content:flex-start}
+.labels i{width:9px;height:9px;border-radius:50%;background:var(--blue)}
+.labels span:nth-child(3) i{background:var(--green)}
+.labels span:last-child i{background:var(--orange)}
+.phase{font-size:14px;position:relative;border-radius:10px;min-width:0;outline-offset:0}
+.phase:hover{background:var(--soft)}
+.phase[aria-pressed=true]{box-shadow:inset 0 0 0 2px #4678e7;background:#f5f8ff}
+.phase[aria-pressed=true] .step{color:var(--blue);font-weight:700}
+.step{font-weight:600;line-height:1.3}
+.step b{font:12px var(--mono);opacity:.8}
+.cell{font-weight:550;border-radius:6px;line-height:1.35;text-align:center}
+.idle{color:#677589;background:repeating-linear-gradient(125deg,#f4f6fa,#f4f6fa 5px,#eef2f7 5px,#eef2f7 6px);font-weight:400}
+.chat{color:#204fb5;background:var(--pale)}
+.model{color:var(--green);background:var(--mint)}
+.tool{color:var(--orange);background:var(--warm)}
+.stopped{color:#a33940;background:#ffebec}
+.caption{padding:21px 28px;background:#f7faff;border-top:1px solid var(--border);display:grid;grid-template-columns:1.28fr 1fr;gap:26px;align-items:center}
+.caption h3{margin:5px 0}
+.caption p,.quote{font-size:15px;line-height:1.7}
+.event{color:var(--blue);font-size:13px}
+.quote{background:white;border:1px solid #dde6f3;padding:13px 16px;border-radius:12px;overflow-wrap:anywhere}
+.quote b{display:block;font-size:12px;color:var(--muted);margin-bottom:4px}
+.controls{gap:9px;padding:13px 28px;border-top:1px solid var(--border);font-size:13px;color:var(--muted)}
+.controls>span:first-child{margin-right:auto}
+.key{display:inline-flex;align-items:center;justify-content:center;min-height:33px;padding:3px 12px;border-radius:8px;border:1px solid #d6dfea;background:white;color:var(--ink);font-size:14px}
+.key:hover:not(:disabled){border-color:#90aff3;color:var(--blue)}
+.key.primary{background:var(--blue);color:white;border-color:var(--blue)}
+.key.primary:hover:not(:disabled){background:#1748b3;color:white}
+main>section{margin:60px 0}
+.heading{gap:14px;margin-bottom:12px}
+.num{font-size:15px;line-height:28px;border-bottom:2px solid var(--blue)}
+.lead{max-width:920px;margin-bottom:22px}
+.map-title,.map-key,.seq-key,.switches{display:flex;align-items:center;flex-wrap:wrap}
+.map-title,.seq-key{gap:12px;justify-content:space-between;padding:18px 24px;border-bottom:1px solid var(--border)}
+.map-key{gap:19px;font-size:13px;color:var(--muted)}
+.map-key span{display:inline-flex;align-items:center;gap:6px}
+.map-key span:before{content:"";display:inline-block;width:21px;border-top:3px solid var(--blue)}
+.map-key span:nth-child(2):before{border-color:var(--green)}
+.map-key span:last-child:before{border-top:3px dashed #bf414e}
+.diagram{padding:8px 20px;background-color:white;background-image:radial-gradient(#dce4f2 .8px,transparent .8px);background-size:17px 17px}
+.diagram svg,.seq-view svg{display:block;width:100%;height:auto}
+.diagram .box{fill:white;stroke:#b1c9cc;stroke-width:1.5}
+.diagram .big{font-size:19px;fill:var(--ink);font-weight:650}
+.diagram .small{font-size:15px;fill:var(--muted)}
+.diagram text,.seq-view text{text-anchor:middle}
+.diagram .links{fill:none;stroke-width:2.7}
+.diagram .abort{stroke:#bf414e;stroke-dasharray:7 5;marker-end:url(#red-arrow)}
+.diagram .send{stroke:var(--blue);marker-end:url(#blue-arrow)}
+.diagram .return{stroke:var(--green);marker-end:url(#green-arrow)}
+.labels-svg{font-size:15px;fill:#087764;font-weight:600}
+.loop-title{font-size:22px;font-weight:700;fill:#065f51}
+#handoff{margin-bottom:24px}
+.switches{gap:4px}
+.switches button{border-radius:7px;padding:6px 12px;color:var(--muted);font-size:14px}
+.switches button[aria-pressed=true]{background:var(--pale);color:var(--blue);font-weight:650}
+.switches button:hover{color:var(--blue);box-shadow:inset 0 0 0 1px #bdd0f5}
+.seq-key{font-size:13px;background:#f8fafd;padding:10px 24px;color:var(--muted)}
+.seq-view{padding:8px 20px 0}
+.seq-note{padding:16px 24px;border-top:1px solid var(--border);background:#f7faff;font-size:15px}
+.seq-note strong{display:block;margin-bottom:3px;color:#224b9d}
+#narrow-events{display:none}
+@media screen and (max-width:800px){
+  .diagram svg,.seq-view svg{display:none}
+  .map-title,.seq-key{padding:14px 16px}
+  .map-key{gap:10px;font-size:12px}.map-key span:before{width:13px}
+  .seq-view{padding:0 16px}
+  .switches{display:grid;grid-template-columns:1fr 1fr;width:100%}
+  .switches button{border:1px solid var(--border)}
+  .seq-note{padding:14px 16px}
+  #narrow-events{display:block;list-style:none;padding:10px 0 10px 26px;counter-reset:step}
+  #narrow-events li{position:relative;border-left:2px solid currentColor;padding:6px 0 15px 18px;counter-increment:step}
+  #narrow-events li:before{content:counter(step,decimal-leading-zero);position:absolute;left:-29px;font:13px var(--mono);top:8px}
+  #narrow-events li:last-child{padding-bottom:6px}
+  #narrow-events b{font-size:12px;display:block}
+  #narrow-events span{color:var(--ink);display:block;font-size:14px}
+  #loop-map .mobile-flow{display:block;text-align:center;font-size:14px;padding:4px}
+  .mobile-input,.mobile-cycle div{padding:7px 4px;border-radius:9px;background:#fff;border:1px solid #b6d8ce;position:relative}
+  .mobile-input{border-color:#bfd1ff;background:var(--pale);margin:4px 0 22px}
+  .mobile-input span{display:block;font-size:13px}
+  .mobile-cycle{position:relative;margin-right:30px;padding-right:14px}
+  .mobile-cycle div+div{margin-top:22px}
+  .mobile-input:after,.mobile-cycle div:not(:last-of-type):after{content:"↓";position:absolute;bottom:-24px;left:50%;font-weight:700;color:var(--green)}
+  .mobile-cycle div:first-child,.mobile-cycle div:last-of-type{background:#def7ef;color:#086253;font-weight:600}
+  .mobile-cycle:after{content:"";position:absolute;inset:20px -12px 20px auto;width:25px;border:2px solid var(--green);border-left:none;border-radius:0 8px 8px 0}
+  .mobile-cycle span{position:absolute;right:-38px;top:50%;transform:translateY(-50%);writing-mode:vertical-rl;text-orientation:upright;color:var(--green);letter-spacing:3px}
+}
+@media print{
+  .switches button[aria-pressed=false]{display:none}
+  .seq-view{padding:0 10px}
+  .map-title,.seq-key,.seq-note{padding:8px 14px}
+  #handoff{break-after:page}
+}
+.legend{padding:16px 24px;border-top:1px solid var(--border);display:grid;grid-template-columns:repeat(3,1fr);gap:20px;font-size:14px}
+.legend b{font-family:var(--mono);color:var(--blue);margin-right:6px}
+.legend div:nth-child(2) b{color:var(--green)}
+.legend div:nth-child(3) b{color:var(--orange)}
+.legend strong{display:block;margin-bottom:4px}
+.mobile-flow{display:none}
+aside{border-left:3px solid #7298e8;padding:3px 0 3px 17px;margin-top:20px;font-size:15px}
+table{width:100%;border-collapse:collapse;text-align:left;font-size:15px}
+td,th{padding:14px 20px;vertical-align:top;border-bottom:1px solid var(--border)}
+th{font-weight:600;font-size:14px;background:#eff4fb;color:var(--muted)}
+tr:last-child td{border-bottom:none}
+td:first-child{width:26%;color:var(--ink);font-weight:600}
+td:last-child{width:21%}
+.tag{display:inline-flex;line-height:1.4;font-size:13px;border-radius:6px;padding:4px 9px;font-weight:600}
+.note{padding:18px 20px;margin-top:16px;background:#eaf1ff;border-radius:13px}
+.note h3{font-size:16px;display:flex;gap:10px;align-items:center}
+.note p{margin-top:7px;font-size:15px}
+details{border-top:1px solid var(--border);padding:13px 0}
+summary{font-weight:600}
+details[open] summary{margin-bottom:10px}
+details p,details li{font-size:15px}
+.note details{border-color:#d1dffa;margin-top:12px;padding-bottom:0;font-size:14px}
+blockquote{font-size:15px;color:#274269}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin-top:24px}
+.pair h3{margin-bottom:7px}
+.pair p{font-size:15px}
+.sim{display:grid;grid-template-columns:1.5fr 1fr}
+form{padding:25px 28px;min-width:0}
+.inputs{display:grid;grid-template-columns:1fr 1fr;gap:20px 24px}
+label{display:block;font-size:14px;color:var(--ink);font-weight:600}
+label output{float:right;font-family:var(--mono);color:var(--blue)}
+select,input[type=range]{width:100%;display:block;margin-top:8px;accent-color:var(--blue)}
+select{padding:7px 9px;background:#fff;border:1px solid #c8d5e7;font-weight:400;border-radius:7px}
+form .row{margin-top:22px}
+.sim-result{padding:26px 28px;background:#102746;color:#d8e5fa;display:flex;flex-direction:column;justify-content:center;gap:10px}
+.sim-result .mono{font-size:13px;color:#b0c9ee}
+#effort{font-size:42px;font-weight:650;line-height:1.25;color:#92ebcd;letter-spacing:-.04em}
+#why{font-size:15px;min-height:3.5em}
+.meter{display:flex;gap:6px;margin:3px 0 9px}
+.meter i{height:6px;flex:1;border-radius:4px;background:#354969}
+.meter i.on{background:#7ee8c4}
+.rules{padding-left:23px;margin:19px 0 0;font-size:15px}
+.rules li{padding-left:5px;margin:7px 0}
+.rules li::marker{color:var(--blue);font-weight:600}
+.ends{display:grid;grid-template-columns:repeat(2,1fr);gap:1px;background:var(--border)}
+.ends div{background:#fff;padding:21px 24px}
+.ends p{font-size:15px;margin-top:6px}
+.refs{border-top:1px solid #ced9e8;padding:30px 0 40px;margin-bottom:0}
+.refs h2{font-size:22px;margin-bottom:12px}
+.refs ul{padding:0;list-style:none;font-size:14px;display:grid;grid-template-columns:1fr 1fr;gap:6px 28px}
+.refs a{font-family:var(--mono);margin-right:6px}
+footer{background:white;border-top:1px solid var(--border)}
+footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
+[hidden]{display:none!important}
+@media(max-width:900px){
+  header .wrap{gap:18px}nav{gap:15px}nav a:last-child{display:none}
+  .chart{padding:14px}.tracks{grid-template-columns:70px repeat(6,minmax(0,1fr));gap:2px}
+  .phase,.labels{font-size:13px}.step b{display:none}
+  .sim{grid-template-columns:1.4fr 1fr}.inputs{gap:15px 12px}
+  .diagram{padding:10px}
+}
+@media(max-width:740px){
+  header .wrap{height:auto;padding:9px 0;display:grid;grid-template-columns:1fr auto;gap:5px}
+  nav{grid-row:2;grid-column:1/-1;justify-content:space-between;gap:6px;font-size:13px}
+  .brand{font-size:16px}.brand svg{width:25px;height:25px}
+  .hero{padding:26px 0 22px}.intro{font-size:16px}.hero .sub{font-size:13px}
+  .heading{align-items:baseline;gap:9px}main>section{margin:40px 0}
+  .replay-head{gap:13px;padding:17px}.tabs{width:100%;gap:0}.tabs button{flex:1;padding:6px 1px;font-size:13px}
+  .chart{padding:12px}.guide{font-size:12px;margin-bottom:5px}
+  .tracks{display:flex;flex-direction:column;gap:3px}
+  .labels,.phase{grid-template-columns:1.12fr repeat(3,1fr);grid-template-rows:32px;padding:3px;gap:3px;width:100%;font-size:12px}
+  .labels>span{justify-content:center;gap:4px}.labels i{width:6px;height:6px}
+  .caption,.legend,.pair,.sim,.ends,.refs ul{grid-template-columns:1fr}
+  .caption{gap:12px;padding:16px}.controls{gap:5px;padding:12px}
+  .controls>span:first-child{display:none}.controls .mono{margin-right:auto}.key{padding:5px 10px}
+  .legend,.pair{gap:13px}.diagram{padding:17px 18px}.diagram svg{display:none}
+  #loop-map .mobile-flow{padding:0}
+  th,td{padding:10px 8px;font-size:13px}td:last-child{width:23%}.tag{font-size:12px;padding:3px 5px}
+  .note,.ends div,form,.sim-result{padding:17px}label{font-size:13px}
+  .inputs{gap:16px}#effort{font-size:34px}#why{min-height:auto}
+  .sim-result{gap:6px}.sim-result .mono{font-size:12px}.refs ul{gap:12px}
+}
+@media print{
+  @page{size:A4;margin:14mm}
+  body{font-size:10pt;background:white;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+  header,.tabs,.controls,.sim,footer a,.guide{display:none}
+  .wrap{width:100%}.hero{padding:0 0 16px}h1{font-size:26pt}h2{font-size:19pt}
+  main>section{margin:0}.panel{box-shadow:none;break-inside:avoid}
+  main>section:not(.refs){break-before:page}
+  table{line-height:1.55}td,th{padding:10px 13px}
+  .pair,.note{margin-top:14px}.note{padding:13px 15px}
+  .note p,blockquote,details p,details summary,aside{font-size:10pt;line-height:1.6}
+  .ends div{padding:14px 16px}.refs{margin:14px 0 0;padding:15px 0}
+  .refs h2{font-size:15pt}.refs li{line-height:1.45}
+  .replay-head .tabs button{display:none}
+  .replay-head .tabs,.replay-head .tabs button[aria-pressed=true]{display:block}
+  .tabs button[aria-pressed=true]{box-shadow:none;background:transparent;padding:2px 8px}
+  .guide{display:flex}.hero .sub{font-size:10pt}
+  .heading,.lead,h3{break-after:avoid}.pair,.note,details,.refs li{break-inside:avoid}
+  .diagram svg{display:block}.mobile-flow{display:none}
+  .refs ul{display:block}.refs li{margin-bottom:4px}
+  .caption,.pair,.ends{grid-template-columns:1fr 1fr}
+  a{text-decoration:none}.sub,.lead,.pair p,.rules,.ends p,td,th{font-size:10pt}
+}
+</style>
+</head>
+<body id="top">
+<header><div class="wrap">
+  <a class="brand" href="#top"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#265dd9"/><path d="M9 11h10a5 5 0 0 1 0 10H9m3-3-3 3 3 3" fill="none" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="11" r="3.4" fill="#93f4da"/></svg>DSH Bots</a>
+  <nav aria-label="文章目录"><a href="#replay">运行演示</a><a href="#dispatch">事件循环</a><a href="#interrupt">用户插话</a><a href="#efforts">思考强度</a><a href="#finish">结束条件</a><a href="#source">源码</a></nav>
+  <button class="tools" onclick="window.print()"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M6 9V3h12v6M6 18H3V9h18v9h-3M6 14h12v7H6zM17 11h2"/></svg>打印</button>
+</div></header>
+<main class="wrap">
+<div class="hero">
+  <div class="eyebrow">REALTIME BOT &nbsp; / &nbsp; 单模型 · 自适应推理</div>
+  <h1>Realtime Bot 如何工作？</h1>
+  <p class="intro"><strong>工具在后台执行，结果回来后再唤醒模型。</strong>下图演示默认的分段模式。你也可以在「DSH 对话轮次」中选择整轮，让一次请求的多个推理步骤归入同一个 Turn。</p>
+  <p class="sub">单模型模式 · 私聊和工作区对话　／　<a href="#dispatch">查看事件循环图</a>　<a href="#interrupt">查看中断时序图</a></p>
+</div>
+<figure id="replay" class="panel" aria-labelledby="chart-title">
+  <div class="row replay-head">
+    <h2 id="chart-title">一次请求，三条状态线</h2>
+    <div class="tabs" role="group" aria-label="选择演示场景">
+      <button aria-pressed="true">正常完成</button><button aria-pressed="false">查询进度</button><button aria-pressed="false">中途改口</button><button aria-pressed="false">停止执行</button>
+    </div>
+  </div>
+  <div class="chart">
+    <div class="guide">示例请求「帮我检查前后端配置」 · 按事件顺序排列，间距不代表时长</div>
+    <div id="tracks" class="tracks" role="group" aria-label="点击阶段查看说明">
+      <div class="labels"><span class="sub">阶段</span><span><i></i>聊天框</span><span><i></i>主模型</span><span><i></i>工具</span></div>
+    </div>
+    <noscript>收到消息 → 前台推理 → 结束回复 → 后台执行工具 → 回执唤醒模型 → 汇报结论。启用 JavaScript 可切换演示场景。</noscript>
+  </div>
+  <figcaption class="caption" aria-live="polite">
+    <div><code class="event" id="event"></code><h3 id="title"></h3><p id="explain"></p></div>
+    <div class="quote"><b id="speaker"></b><span id="speech"></span></div>
+  </figcaption>
+  <div class="controls">
+    <span>选择任一阶段，查看这一步发生了什么</span><span class="mono" id="index"></span>
+    <button class="key" id="prev">上一步</button><button class="key" id="next">下一步</button>
+    <button class="key primary" id="play">播放流程</button>
+  </div>
+</figure>
+<section id="dispatch">
+  <div class="heading"><span class="num">01</span><h2>事件如何把 Agent 再次唤醒？</h2></div>
+  <p class="lead">从左上角的用户消息开始，沿箭头顺时针走一圈。用户可以随时插话，工具完成也能独立触发下一轮推理。没有待处理的事件时，会话等待下一次唤醒。</p>
+  <figure class="panel" id="loop-map">
+    <div class="map-title">
+      <h3>事件驱动循环 · 分段模式</h3>
+      <div class="map-key"><span>新消息</span><span>工具与回执</span><span>中断旧工作</span></div>
+    </div>
+    <div class="diagram">
+      <svg viewBox="0 0 1040 488" role="img" aria-labelledby="loop-name loop-desc">
+        <title id="loop-name">事件循环和用户中断的两条入口</title>
+        <desc id="loop-desc">收到用户消息先检查当前工作是否需要中断，再投递 P0。事件总线把消息交给会话，模型选定工具后先关闭聊天轮次，批次完成后投递 P1，回到同一总线。会话校验批次后唤醒模型，直到可直接提交答案。</desc>
+        <defs>
+          <marker id="blue-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L6 3.5L0 7Z" fill="#255ace"/></marker>
+          <marker id="green-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L6 3.5L0 7Z" fill="#087764"/></marker>
+          <marker id="red-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L6 3.5L0 7Z" fill="#bf414e"/></marker>
+          <marker id="end-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L6 3.5L0 7Z" fill="#516783"/></marker>
+        </defs>
+        <rect x="33" y="150" width="810" height="327" rx="36" fill="#f1f9f8" stroke="#c7e5df"/>
+        <g class="links">
+          <path class="abort" d="M227 56H341"/>
+          <path class="abort" d="M541 56H652"/>
+          <path class="send" d="M128 92V176"/>
+          <path class="return" d="M228 216H340"/>
+          <path class="return" d="M541 216H648"/>
+          <path class="return" d="M749 256V373"/>
+          <path class="return" d="M648 413H542"/>
+          <path class="return" d="M340 413H229"/>
+          <path class="return" d="M128 373V257"/>
+          <path stroke="#516783" marker-end="url(#end-arrow)" d="M850 216H916"/>
+        </g>
+        <g class="labels-svg">
+          <text x="284" y="41" fill="#ad3343">① 先检查</text>
+          <text x="597" y="41" fill="#ad3343">改口或停止</text>
+          <text x="207" y="124" fill="#255ace">② 再投递 P0</text>
+          <text x="284" y="203">按优先级</text>
+          <text x="594" y="203">启动 / 恢复</text>
+          <text x="882" y="203" fill="#516783">答完</text>
+          <text x="805" y="320">有调用</text>
+          <text x="595" y="399">派发</text>
+          <text x="284" y="399">批次就绪</text>
+          <text x="68" y="320">投递 P1</text>
+        </g>
+        <g transform="translate(128 56)">
+          <rect class="box" x="-99" y="-36" width="198" height="72" rx="12" style="fill:#e8f0ff;stroke:#97b6fc"/>
+          <text class="big" y="-5" style="fill:#194ebd">用户发送消息</text><text class="small" y="19">写入会话收件箱</text>
+        </g>
+        <g transform="translate(441 56)">
+          <rect class="box" x="-100" y="-36" width="200" height="72" rx="12" style="fill:#fff2f2;stroke:#ecadb3"/>
+          <text class="big" y="-5" style="fill:#ad3343">同步判断中断</text><text class="small mono" y="19">interrupt()</text>
+        </g>
+        <g transform="translate(832 56)">
+          <rect x="-179" y="-36" width="358" height="72" rx="12" fill="#fff2f2" stroke="#ecadb3"/>
+          <text class="big" y="-5" style="fill:#ad3343">旧工作 A 失去提交权</text>
+          <text class="small" y="19">冻结旧输出，取消等待，忽略迟到结果</text>
+        </g>
+        <g transform="translate(128 216)">
+          <rect x="-100" y="-39" width="200" height="78" rx="12" fill="#2458c8"/>
+          <text class="big" style="fill:white" y="-6">会话事件总线</text><text class="small" y="20" style="fill:#fff">P0 先于 P1 和 P2</text>
+        </g>
+        <g transform="translate(441 216)">
+          <rect class="box" x="-100" y="-39" width="200" height="78" rx="12"/>
+          <text class="big" y="-6">会话调度</text><text class="small" y="20">认领输入或校验批次</text>
+        </g>
+        <g transform="translate(749 216)">
+          <rect class="box" x="-100" y="-39" width="200" height="78" rx="12"/>
+          <text class="big" y="-6">主模型推理</text><text class="small" y="20">答复或选择工具</text>
+        </g>
+        <rect x="917" y="190" width="105" height="52" rx="26" fill="#e9eef6"/>
+        <text class="big" x="969" y="222">结束</text>
+        <g transform="translate(749 413)">
+          <rect class="box" x="-100" y="-39" width="200" height="78" rx="12"/>
+          <text class="big" y="-6">释放聊天框</text><text class="small mono" y="20">turn/end → idle</text>
+        </g>
+        <g transform="translate(441 413)">
+          <rect class="box" x="-100" y="-39" width="200" height="78" rx="12"/>
+          <text class="big" y="-6">后台执行工具</text><text class="small" y="20">同批调用按序执行</text>
+        </g>
+        <g transform="translate(128 413)">
+          <rect x="-100" y="-39" width="200" height="78" rx="12" fill="#087764"/>
+          <text class="big" y="-6" style="fill:white">工具完成事件</text><text class="small" y="20" style="fill:#fff">携带有效批次的编号</text>
+        </g>
+        <text class="loop-title" x="441" y="310">回执触发下一次推理</text>
+        <text class="small" x="441" y="338">工具执行时，聊天框空闲，用户仍可插话</text>
+      </svg>
+      <div class="mobile-flow">
+        <div class="mobile-input"><b>新消息进入收件箱</b><span>① 同步检查是否要中断旧工作<br>② 再投递 P0 用户事件</span></div>
+        <div class="mobile-cycle">
+          <div>会话事件总线 · P0 优先</div>
+          <div>认领输入或校验批次</div>
+          <div>模型推理 → 答完则结束</div>
+          <div>有工具调用 → 释放聊天框</div>
+          <div>后台依次执行工具</div>
+          <div>投递 P1 完成事件</div>
+          <span>回到总线 ↑</span>
+        </div>
+      </div>
+    </div>
+    <figcaption class="legend">
+      <div><strong><b>P0</b>用户交互</strong>用户消息优先出队。判断是否打断旧工作的动作在消息入队前就已发生。</div>
+      <div><strong><b>P1</b>执行结果</strong><code>adaptive.tools_settled</code> 回到总线。运行时核对当前工作和批次编号，同一批次只消费一次。</div>
+      <div><strong><b>P2</b>后台进度</strong>同一任务、执行和事件类型的待处理进度会合并。更新进度本身不会唤醒主模型。</div>
+    </figcaption>
+  </figure>
+  <aside><strong>哪些文字会发到聊天框？</strong>每次推理结束后再判断。随工具调用产生的正文放在「运行状态 → 活动记录 → 过程说明」，最终回答整段发到聊天框。模型可以用 <code>reply_user</code> 提前报告重要发现。若同时设置 <code>waitForUser=true</code>，Agent 会停下等你回答，同批操作不会执行。</aside>
+  <div class="pair" id="turns">
+    <div><h3>分段 · 默认</h3><p><code>Turn 1</code> 选工具 → 释放聊天框 → 后台执行 → <code>Turn 2</code> 提交结论。中途有需要显示的消息时也会开新轮次。</p></div>
+    <div><h3>整轮 · 一个 Turn</h3><p><code>Step 1</code> 选工具并等回执 → <code>Step 2</code> 核对证据 → <code>Step 3</code> 回复。聊天框保持运行，问进度沿用当前步，改方向时中断旧轮次。</p></div>
+  </div>
+</section>
+
+<section id="native">
+  <div class="heading"><span class="num">＋</span><h2>实验模式如何与 DSH 协作？</h2></div>
+  <p class="lead">在「DSH 对话轮次」选择「实验 · DSH 原生上下文与 Hooks」。一个 Turn 可以包含多个 Step。从第一步开始，等待推理和工具的时间都留给用户插话。</p>
+  <div class="panel ends">
+    <div><h3>① 请求进入</h3><p>调度器认领消息，后台组装 DSH 提示和工具。<code>agent/pre-step</code> 可以补充上下文或拒绝本次请求。</p></div>
+    <div><h3>② 开始 Step</h3><p>宿主处理 <code>agent/request</code>。模型读取 DSH 维护的会话上下文和工具历史，Realtime 选择思考强度并接收插话。</p></div>
+    <div><h3>③ 工具返回</h3><p>每项操作都用同一调用编号关联 <code>tool/call</code> 与 <code>tool/result</code>。有新要求时关闭旧步骤，标明哪些调用结果未知。</p></div>
+    <div><h3>④ 继续或收尾</h3><p>有工具结果时回到①，重新读取宿主上下文。给出答复后运行 <code>agent/turn-stopping</code>，若插件追加了下一步消息，可以继续当前 Turn。</p></div>
+  </div>
+  <details style="margin-top:20px"><summary>可选增强 · Coding Harness 如何接入？</summary>
+    <p>在「DSH 对话轮次」选择「实验 · Coding Harness + 原生 Hooks」。该 Bot 的私聊和工作区实时会话使用 <code>coding</code> 预设。切换预设或工具加载方式后，新会话直接使用设置，已有会话重启 DSH 后生效。</p>
+    <p><strong>按需加载</strong>　第一步用 <code>tool_search</code> 搜索，第二步直接调用已解锁工具，第三步读取结果。每步都检查当前会话权限。也可以选择直接加载。其他 Agent 继续使用自己的加载方式。</p>
+    <p><strong>压缩期间仍可插话</strong>　压缩可能延后首次回复。问进度时，调度器直接回应。改变目标或停止时，调度器取消旧步骤，迟到的摘要不再写回。已发出的外部操作仍需核实结果。</p>
+  </details>
+  <aside><strong>启用前请留意记录范围。</strong>工具参数、结果和截图引用会进入 DSH 会话，已配置的 Hooks 可以读取。普通过程说明仍留在活动记录。切换模式不会清除历史。</aside>
+</section>
+<section id="interrupt">
+  <div class="heading"><span class="num">02</span><h2>一句插话，什么时候会改变方向？</h2></div>
+  <p class="lead">先看当前会话是否还有正在处理的工作 <code>active</code>，再看它正处在哪一步。即使聊天框空闲，用户插话仍可能触发提醒。</p>
+  <figure class="panel" id="handoff" aria-labelledby="handoff-name">
+    <div class="map-title">
+      <h3 id="handoff-name">插话后，旧工作还会继续吗？</h3>
+      <div class="switches" role="group" aria-label="选择插话时机">
+        <button aria-pressed="true">工具中改口</button><button aria-pressed="false">推理中改口</button>
+        <button aria-pressed="false">只问进度</button><button aria-pressed="false">停止工作</button>
+      </div>
+    </div>
+    <div class="seq-key">
+      <span>时间向下 ↓</span><div class="map-key"><span>原工作 A</span><span>新工作 B</span><span>取消或拦截</span></div>
+    </div>
+    <div class="seq-view">
+      <svg viewBox="0 0 1040 465" role="img" aria-labelledby="seq-name seq-desc">
+        <title id="seq-name">中断时序图</title><desc id="seq-desc"></desc>
+        <defs>
+          <marker id="seq-a" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L6 3.5L0 7Z" fill="#255ace"/></marker>
+          <marker id="seq-b" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L6 3.5L0 7Z" fill="#087764"/></marker>
+          <marker id="seq-stop" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L6 3.5L0 7Z" fill="#bf414e"/></marker>
+          <marker id="seq-drop" markerWidth="10" markerHeight="10" refX="5" refY="5" orient="auto"><path d="M2 2L8 8M8 2L2 8" fill="none" stroke-width="1.6" stroke="#bf414e"/></marker>
+        </defs>
+        <g id="lane-heads"></g>
+        <g id="lane-events"></g>
+      </svg>
+      <ol id="narrow-events"></ol>
+      <noscript>用户改口后，运行时先取消工作 A，再根据新要求启动工作 B。A 的迟到结果不能唤醒 B。</noscript>
+    </div>
+    <figcaption class="seq-note" aria-live="polite">
+      <strong id="seq-result"></strong><span id="seq-detail"></span>
+    </figcaption>
+  </figure>
+  <div class="panel">
+    <table aria-label="不同阶段收到用户消息时的处理规则">
+      <thead><tr><th>当时的状态</th><th>收到消息后</th><th>一次性提醒</th></tr></thead>
+      <tbody>
+        <tr><td>上一项工作已结束</td><td>正常发起下一次对话。即使两条消息只相隔一秒，也只影响连续交互档位。</td><td><span class="tag idle">不加入</span></td></tr>
+        <tr><td>前台正在推理或输出</td><td>用户补充「先只看后端」。立即冻结旧输出和新调用，推理中的旧请求默认最多再等 500 毫秒。已生成的未发送草稿只供下一轮核对。</td><td><span class="tag model">首轮加入</span></td></tr>
+        <tr><td>工具运行中，或后台正在推理</td><td>用户单独问「进展如何了」。识别为纯进度查询时，运行时读取状态直接回答，保留原工作。若结果同时到达，先答进度再继续。</td><td><span class="tag idle">不调用模型</span></td></tr>
+        <tr><td>同一等待阶段，收到其他要求</td><td>取消旧等待和未执行的后续调用，用新输入重新判断。先前已确认的结果仍可参考，结果未知的操作需要先核实。</td><td><span class="tag model">首轮加入</span></td></tr>
+        <tr><td>点击运行栏「停止本轮」或发送「停止」</td><td>聊天框空闲时也能停止后台循环。迟到的工具结果不能唤醒旧工作，已派发的独立任务继续执行。</td><td><span class="tag idle">不加入</span></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="note">
+    <h3>模型看到的插话提醒 <span class="tag chat">仅一次</span></h3>
+    <p>运行时标记打断旧工作的那条用户消息。认领消息后，把提醒附到新请求的系统提示里，用户原话保留在用户消息中。后续工具回执不会重复添加，聊天记录中也不会出现一条调试消息。</p>
+    <details><summary>查看当前提示词原文</summary><blockquote id="reminder">用户在处理过程中发来了新消息。先回应最新诉求。若用户纠正方向或补充约束，简短说明将如何调整，并按新要求行动。若只是追问进展或已有结论，先依据现有证据回答，说明仍未确认的部分，不要为回答进度而重做调查。若还需较长时间，先给出有用的阶段性反馈，再继续仍获授权的工作。不要复述这条提示。</blockquote></details>
+  </div>
+  <div class="pair">
+    <div><h3>怎样算只问进度？</h3><p>运行时按短语识别。「进展如何了」可以直接读状态。「后端端口查到了吗」需要判断具体证据，会作为新输入处理。中断时未发出的草稿和可用回执能传给模型，半截参数和迟到文字会丢弃。</p></div>
+    <div><h3>什么无法撤销？</h3><p>已发出的命令可能已经修改文件或外部状态。停止只能阻止继续推进。对结果未知的操作，应先检查实际状态，再决定下一步。</p></div>
+  </div>
+</section>
+<section id="efforts">
+  <div class="heading"><span class="num">03</span><h2>下一次推理会用哪一档？</h2></div>
+  <p class="lead">运行时根据交互间隔、模型建议和累计统计选择档位。调节下面的数值，观察哪条规则优先。模拟器使用插件默认阈值，所有数值只在本页生效。</p>
+  <div class="panel sim">
+    <form id="settings" autocomplete="off">
+      <div class="inputs">
+        <label>请求场景<select id="mode"><option value="normal">普通请求</option><option value="quick">连续交互（8 秒内）</option><option value="return">工具回执后继续</option></select></label>
+        <label>模型建议<select id="hint"><option value="">无建议</option><option>Low</option><option>Medium</option><option>High</option></select></label>
+        <label>连续 Low <output for="low"></output><input id="low" type="range" min="0" max="12" value="0" data-unit="轮"></label>
+        <label>累计推理 <output for="elapsed"></output><input id="elapsed" type="range" min="0" max="45" value="0" data-unit="秒"></label>
+        <label>连续工具失败 <output for="failures"></output><input id="failures" type="range" min="0" max="4" value="0" data-unit="次"></label>
+        <label>重复无进展 <output for="stalls"></output><input id="stalls" type="range" min="0" max="4" value="0" data-unit="轮"></label>
+      </div>
+      <div class="row"><button id="sample" type="button" class="key">试试连续 10 轮 Low</button><button class="key" type="button" id="resetSim">重置</button></div>
+    </form>
+    <div class="sim-result" aria-live="polite">
+      <span class="mono">NEXT REQUEST　/　预期请求档位</span>
+      <strong id="effort">Medium</strong><div aria-hidden="true" class="meter"><i class="on"></i><i class="on"></i><i></i></div>
+      <p id="why">普通请求使用默认强度。</p>
+      <span class="mono">假设模型支持 Low / Medium / High</span>
+    </div>
+  </div>
+  <ol class="rules">
+    <li><strong>先看是否需要复核。</strong>连续工具失败 2 次、无进展 3 轮、连续 Low 10 轮、累计推理 30 秒，按此顺序检查。任一达到阈值，下次必要的推理请求 High。模型主动申请 High 也优先复核。</li>
+    <li><strong>再看是否连续交互。</strong>前台两次输入间隔不超过 8 秒时，默认选择 Low。工具执行后的自主推理不沿用这个交互标记。配置中可以把连续交互也设为 Medium。</li>
+    <li><strong>最后看普通建议和默认值。</strong>有建议时使用模型通过 <code>fast_next_effort</code> 指定的档位，否则使用默认 Medium。若提供方档位不全，运行时按支持列表映射。明确没有档位时不传强度参数。</li>
+  </ol>
+  <aside><strong>30 秒不是超时。</strong>这里只累计已返回的模型请求耗时，工具执行和排队时间不计入。High 复核返回后重置统计。达到阈值本身不会唤醒空闲会话，运行面板显示的是请求档位，服务端实际计算量还取决于模型。</aside>
+  <details style="margin-top:23px"><summary>从 Low 升到 Medium 或 High 时，模型会收到什么提醒？</summary>
+    <p>同一模型的请求档位提高时，系统临时加入一次复核提醒。档位相同或下降时不追加，提醒也不会发到聊天框。</p>
+    <blockquote>重新核对最初目标和用户最新要求，以最新要求为准。先梳理现状，区分已验证的事实、未证实的假设、已完成的操作和仍未解决的问题。检查是否只顾局部、沿用了错误前提或在重复无效尝试。主动寻找反证，必要时换方向。</blockquote>
+  </details>
+  <details style="margin-top:23px"><summary>在哪里配置？</summary>
+    <p>在「编辑 Bot → 执行方式 → 实时对话 → 私聊运行模式」选择「单模型 · 自适应推理」。可以指定主模型，或沿用会话与 DSH 的模型选择。已挂载的会话保留原模式，新建会话或重启 DSH 可加载新模式。已经启用单模型的会话在下一次用户请求读取调度参数。</p>
+    <p>默认模式仍为 Fast + Slow。单模型路径无需常驻主管，群聊、原生语音通话和独立派发的任务另有执行流程。</p>
+  </details>
+</section>
+<section id="finish">
+  <div class="heading"><span class="num">04</span><h2>循环什么时候结束？</h2></div>
+  <p class="lead">一次工具批次完成后，Agent 可能继续推理，也可能直接向用户交付结果。实现没有统一的轮数上限，一直有新证据时可以持续工作。</p>
+  <div class="panel ends">
+    <div><h3>直接回答</h3><p>模型返回文字且没有新的实际工具调用，通常提交回复并结束。单独申请深入复核时可以继续一次 High。普通请求首次完全空答时也可尝试一次 High。</p></div>
+    <div><h3>多任务协作</h3><p>最急或需要你参与的目标留在现场。其余独立工作交给 DSH 任务板，拿到派发回执就继续现场目标，最终回复附上卡片。个人待办走专用入口。</p></div>
+    <div><h3>重复无进展</h3><p>相同工具和相同参数通常会被拦截，允许刷新的 AIF 查询除外。默认连续 3 批无进展后请求 High，若第 4 批仍无进展则停止。新进展会重置连续尝试计数。</p></div>
+    <div><h3>中止或失败</h3><p>用户停止、会话释放会使旧工作失效。模型报告长度截断时会丢弃该次生成的调用并尝试恢复一次。仍被截断时停止，避免执行不完整的参数。</p></div>
+  </div>
+  <details style="margin-top:23px"><summary>选择整轮后，哪些插件会受影响？</summary>
+    <p>按 Turn 或 Step 统计和通知的插件可以看到整轮边界。Shell 和 AIF 等工具仍需在当前会话注册并通过权限检查。主会话自行组装模型请求，依赖原生推理前后钩子、动态提示注入、原生工具日志的插件可能只部分生效。详见<a href="realtime-adaptive.md">插件兼容范围</a>。</p>
+  </details>
+  <details style="margin-top:23px"><summary>重启后还能继续吗？哪些数据会保留？</summary>
+    <p>对话消息由 DSH 保存。实验模式读取宿主保留的上下文和工具历史。分段和整轮模式读取最近 16 条对话消息，中断衔接最多保留 12 条现场回执。退出 DSH 后，内存中的工具批次不会从事件日志自动恢复。</p>
+    <p>正式委派的任务由独立执行会话处理。停止当前聊天循环和取消任务板上的任务是两项不同操作。</p>
+  </details>
+</section>
+<section class="refs" id="source">
+  <h2>从图解回到源码</h2>
+  <ul>
+    <li><a href="../src/realtime/adaptive-loop.mjs">adaptive-loop.mjs</a>插话、工具批次、回执与唤醒</li>
+    <li><a href="../src/realtime/native-step.mjs">native-step.mjs</a>DSH 上下文、插件钩子和工具事件</li>
+    <li><a href="../src/realtime/fast-agent.mjs">fast-agent.mjs</a>收件箱、聊天轮次和消息提交</li>
+    <li><a href="../src/realtime/event-bus.mjs">event-bus.mjs</a>事件优先级、合并和持久化</li>
+    <li><a href="../src/realtime/adaptive-config.mjs">adaptive-config.mjs</a>默认参数与档位选择</li>
+    <li><a href="../src/realtime/interaction-policy.mjs">interaction-policy.mjs</a>模型请求、流解析和截断恢复</li>
+    <li><a href="../src/realtime/tool-trace.mjs">tool-trace.mjs</a>工具调用参数与结果的展示副本</li>
+    <li><a href="../tests/realtime.test.mjs">realtime.test.mjs</a>插话、取消、迟到结果等场景测试</li>
+    <li><a href="realtime-adaptive.md">realtime-adaptive.md</a>模式切换与设置说明</li>
+  </ul>
+</section>
+</main>
+<footer><div class="wrap row"><span>DSH Bots　/　Realtime Bot 运行图解　·　离线演示，不接入实际会话</span><a href="#top">返回顶部 ↑</a></div></footer>
+<script>
+'use strict';
+const byId = id => document.getElementById(id);
+// Each column describes one moment, rather than a measured duration.
+const initial = [
+  ['收到请求','运行中','准备上下文','—','user.message · P0','先认领消息','运行时把消息放入当前会话的收件箱。主模型读取最近对话、任务和可用工具。','用户','帮我检查前后端配置。'],
+  ['选择工具','运行中','推理中','待提交','turn/start','模型决定查哪些资料','暂存正文，等模型选好工具后移入活动记录。这段文字不会发到聊天框。','过程说明 · 仅运行面板','我先核对前端的接口地址，再看后端监听端口。'],
+  ['后台执行','空闲','等待回执','执行中','turn/end → dispatch','这次回复已结束，检查还在继续','工具开始执行时，聊天框已可接收新消息。同一批工具按顺序运行，参数和结果可在运行状态栏查看。','运行状态 · 示例','pwsh　正在读取前端配置，下一步检查后端端口。']
+];
+const ready = ['回执就绪','空闲','等待唤醒','已返回','adaptive.tools_settled · P1','核对这批结果是否仍然有效','运行时核对批次编号和当前工作。只有匹配且尚未消费的批次才能推进。','工具回执 · 示例','前端请求端口 8080，后端监听端口 8081。'];
+const infer = ['整理结果','空闲','推理中','已返回','resume → startInference','等本次推理结束再决定是否发消息','证据已送回主模型。模型整理结果期间，聊天框继续保持空闲。如果只产生工具调用，下一批工具直接进入后台。','运行状态 · 示例','正在对照两个端口，等待本次推理完成。'];
+const report = ['汇报结论','提交结论','已返回','—','assistant/message','有结论时主动告诉你','模型只返回了最终正文。运行时将完整回答一次发出，聊天框和当前工作都回到空闲。','Agent · 示例','前端请求 8080，后端监听 8081。两边端口不一致，建议先核对代理配置。'];
+const scenes = [
+  [...initial,ready,infer,report],
+  [...initial,
+    ['问进度','快速回复','等待回执','执行中','user.message · P0','读状态，原来的工具继续跑','用户单独问「进展如何了？」。运行时从当前工作读取计数、工具名和耗时，直接回一条消息，无需另开模型请求。','运行时 · 示例','1 次工具调用已返回。正在执行 pwsh，本轮已用 6 秒。'],
+    ['继续处理','空闲','推理中','已返回','adaptive.tools_settled · P1','进度回复不会替代原目标','后台工具返回后，模型继续处理先前的配置检查。若进度查询与回执同时到达，先答进度，再消费回执。','运行状态 · 示例','原批次已返回，正在对照结果。'],report],
+  [...initial,
+    ['补充要求','运行中','读取补充','取消旧批','interrupt → cancel','新要求优先','旧批次收到取消信号，尚未发出的调用不再继续。已执行但结果不明的操作要先核实，不能直接重放。','用户','先只看后端，前端暂时不用查。'],
+    ['调整方向','阶段反馈','已返回','待提交','feedbackReminder','只提醒这一次','用户原话照常进入对话。下一次推理提醒模型优先处理最新要求。这里模型用 reply_user 告知调整，再执行新批次。','reply_user · 示例','我会只检查后端监听端口，先确认已有结果。'],
+    ['新批执行','空闲','等待回执','执行中','dispatch · 新批次','按新的范围推进','模型提交符合新要求的调用，聊天轮次再次结束。旧工具即使此时返回，也不能覆盖新工作的结果。','运行状态 · 示例','pwsh　正在检查后端监听端口。']],
+  [...initial,
+    ['收到停止','快速回复','—','请求取消','interrupt → cancel','立即让旧工作失效','明确的停止指令由运行时直接处理。取消信号传到正在执行的工具，后续调用不会再启动。','用户','停止'],
+    ['确认停止','空闲','—','已取消','turn/end','确认收到停止要求','停止后没有新的模型调用。若工具已经造成外部变化，仍需核实实际状态。','运行时','已停止当前处理。已发出的操作请以实际回执为准。'],
+    ['迟到回执','空闲','—','结果忽略','active ≠ job','不再唤醒旧工作','即使外部操作忽略取消并在稍后返回，原工作的结果也不能启动下一次推理。','聊天框','不会追加一条已经过期的结论。']]
+];
+let scenario=0, step=2, timer, paused=false;
+const tabs=[...document.querySelectorAll('.tabs button')];
+const phases=initial.concat([ready,infer,report]).map((_,i)=>{
+  const b=document.createElement('button');
+  b.className='phase';
+  b.addEventListener('click',()=>{show(i);pause()});
+  b.addEventListener('keydown',e=>{
+    if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    show(i+(['ArrowLeft','ArrowUp'].includes(e.key)?-1:1));
+    pause();
+    phases[step].focus();
+  });
+  byId('tracks').appendChild(b);
+  return b;
+});
+function stateClass(value,row) {
+  if(['—','等待回执','待提交','空闲','等待唤醒','已返回'].includes(value)) return 'idle';
+  if(/取消|忽略/.test(value)) return 'stopped';
+  return ['chat','model','tool'][row];
+}
+function draw(index) {
+  scenario=index;
+  tabs.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===index)));
+  phases.forEach((b,i)=>{
+    const [name,chat,model,tool]=scenes[scenario][i];
+    b.replaceChildren();
+    b.setAttribute('aria-label',name+'，聊天框 '+chat+'，主模型 '+model+'，工具 '+tool);
+    const head=document.createElement('span'), n=document.createElement('b');
+    head.className='step';
+    n.textContent='0'+(i+1);
+    head.append(n,name);
+    b.append(head);
+    [chat,model,tool].forEach((value,row)=>{
+      const cell=document.createElement('span');
+      cell.className='cell '+stateClass(value,row);
+      cell.textContent=value;
+      b.appendChild(cell);
+    });
+  });
+  show(index===0?2:3);
+}
+function show(i) {
+  step=Math.max(0,Math.min(i,phases.length-1));
+  phases.forEach((b,j)=>b.setAttribute('aria-pressed',String(j===step)));
+  ['event','title','explain','speaker','speech'].forEach((id,j)=>{
+    byId(id).textContent=scenes[scenario][step][j+4];
+  });
+  byId('index').textContent='0'+(step+1)+' / 06';
+  byId('prev').disabled=step===0;
+  byId('next').disabled=step===5;
+  if(step===5) pause();
+}
+function pause(keepPosition=false){
+  clearInterval(timer);
+  timer=null;
+  paused=keepPosition && step!==5;
+  byId('play').textContent=step===5?'重新播放':paused?'继续播放':'播放流程';
+}
+tabs.forEach((b,i)=>b.onclick=()=>{draw(i);pause()});
+byId('prev').onclick=()=>{show(step-1);pause()};
+byId('next').onclick=()=>{show(step+1);pause()};
+byId('play').onclick=()=>{
+  if(timer) return pause(true);
+  if(!paused) show(0);
+  timer=setInterval(()=>show(step+1),3600);
+  byId('play').textContent='暂停';
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden && timer) pause(true)});
+draw(0);
+
+// Mirror the default rules in src/realtime/adaptive-config.mjs.
+function choose(){
+  const hint=byId('hint').value;
+  if(+byId('failures').value>=2) return ['High','连续工具失败已达 2 次，复核失败原因和下一步。'];
+  if(+byId('stalls').value>=3) return ['High','连续无进展已达 3 轮，复核是否重复了无效操作。'];
+  if(+byId('low').value>=10) return ['High','连续 Low 已达 10 轮，下一次必要推理优先复核。'];
+  if(+byId('elapsed').value>=30) return ['High','累计推理已达 30 秒，下一次必要推理优先复核。'];
+  if(hint==='High') return ['High','模型主动申请深入复核，优先于连续交互。'];
+  if(byId('mode').value==='quick') return ['Low','符合连续交互条件，使用默认的连续交互强度。'];
+  if(hint) return [hint,'未触发复核或连续交互，本轮采纳模型建议。'];
+  return ['Medium',byId('mode').value==='return'?'回执推理不沿用连续交互标记，使用默认强度。':'普通请求使用默认强度。'];
+}
+function update(){
+  document.querySelectorAll('input[type=range]').forEach(range=>{
+    const text=range.value+' '+range.dataset.unit;
+    range.parentElement.querySelector('output').textContent=text;
+    range.setAttribute('aria-valuetext',text);
+  });
+  const [level,reason]=choose();
+  byId('effort').textContent=level;
+  byId('why').textContent=reason;
+  document.querySelectorAll('.meter i').forEach((node,i)=>node.classList.toggle('on',i<={Low:0,Medium:1,High:2}[level]));
+}
+byId('settings').addEventListener('input',update);
+byId('resetSim').onclick=()=>{byId('settings').reset();update()};
+byId('sample').onclick=()=>{
+  byId('settings').reset();
+  byId('mode').value='quick';
+  byId('low').value='10';
+  update();
+};
+update();
+
+// In the sequence view, only the current job may commit a result.
+const actors=['用户','会话调度器','主模型','后台工具'];
+const laneX=[96,384,672,956];
+const seqCases=[
+  {
+    rows:[
+      [1,3,'a','A · 已开始检查前后端配置，聊天框空闲'],
+      [0,1,'b','「改成只看后端」'],
+      [1,3,'stop','① 立即作废 A，向正在执行的工具发出取消信号'],
+      [1,2,'b','② 认领 P0，按新要求启动 B'],
+      [3,1,'drop','A 迟到的回执 · 当前工作已是 B，丢弃'],
+      [2,1,'b','B · 只核对后端配置'],
+      [1,0,'b','提交 B 的回复']
+    ],
+    title:'B 已接手，A 的迟到回执无法再次唤醒模型。',
+    note:'调度器先撤销 A 的提交权，再处理新消息。工具返回时会核对当前工作。即使 A 的完成事件已经入队，消费时还会再核对批次编号。'
+  },
+  {
+    rows:[
+      [2,1,'a','A · 暂存正文，尚未发出'],
+      [0,1,'b','「先只看后端」'],
+      [1,2,'stop','冻结 A 的输出和待提交调用'],
+      [2,1,'drop','A · 晚到的文字和工具草稿'],
+      [1,2,'b','B · 新消息 + 一次性系统提醒'],
+      [2,1,'b','B · 说明调整后的检查范围'],
+      [1,0,'b','提交 B 的回复']
+    ],
+    title:'冻结旧输出立即生效，取消请求有等待上限。',
+    note:'前台推理默认最多再等 500 毫秒，底层流即使继续返回，也不能追加文字或执行草稿。未发送草稿仅供下一轮核对。B 的首轮提示提醒模型优先回应新要求。'
+  },
+  {
+    rows:[
+      [1,3,'a','A · 已交给工具执行，聊天框空闲'],
+      [0,1,'a','「进展如何了？」'],
+      [1,0,'a','直接回答「正在执行 pwsh」'],
+      [3,1,'a','A · 工具完成，投递 P1 事件'],
+      [1,2,'a','核对 A 的批次，唤醒原推理'],
+      [2,1,'a','A · 生成检查结论'],
+      [1,0,'a','提交 A 的结果']
+    ],
+    title:'原工作 A 继续执行，没有创建 B。',
+    note:'工具运行或后台推理期间，纯进度问句直接读取状态。若回执同时到达，调度器先答进度再消费回执。不会额外请求模型，也不会加入插话提醒。'
+  },
+  {
+    rows:[
+      [1,3,'a','A · 同批工具正在按序执行'],
+      [0,1,'stop','「停止」'],
+      [1,3,'stop','立即使 A 失效，撤销等待并取消后续调用'],
+      [1,0,'stop','运行时直接确认停止'],
+      [3,1,'drop','A · 取消后迟到的工具结果，不再唤醒模型']
+    ],
+    title:'当前工作已结束，不会自动开启下一次推理。',
+    note:'取消不能撤销已发生的外部修改。若工具没有及时响应取消信号，要先核实实际执行状态。停止当前循环也不会取消任务板上的独立任务。'
+  }
+];
+const seqColors={a:'#255ace',b:'#087764',stop:'#bf414e',drop:'#bf414e'};
+function svgPart(parent,tag,attrs,label) {
+  const node=document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for(const [name,value] of Object.entries(attrs)) node.setAttribute(name,value);
+  if(label!==undefined) node.textContent=label;
+  parent.append(node);
+  return node;
+}
+const lanes=byId('lane-heads');
+actors.forEach((name,i)=>{
+  const x=laneX[i];
+  svgPart(lanes,'path',{d:'M'+x+' 53V451',stroke:'#b7c7db','stroke-dasharray':'4 5','stroke-width':1.5});
+  svgPart(lanes,'rect',{x:x-78,y:10,width:156,height:42,rx:10,fill:i===1?'#192f50':'#eaf0f8'});
+  svgPart(lanes,'text',{x,y:37,fill:i===1?'white':'#203651','font-size':17,'font-weight':650},name);
+});
+const caseButtons=[...document.querySelectorAll('#handoff .switches button')];
+function renderSequence(idx){
+  const {rows,title,note}=seqCases[idx];
+  caseButtons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===idx)));
+  const target=byId('lane-events'), list=byId('narrow-events');
+  target.replaceChildren();
+  list.replaceChildren();
+  const describe=([from,to,kind])=>actors[from]+(kind==='drop'?' ⇥ ':' → ')+actors[to];
+  rows.forEach((row,i)=>{
+    const [from,to,kind,caption]=row;
+    const x=laneX[from], end=laneX[to], y=99+(rows.length===5?82:56)*i, color=seqColors[kind];
+    const g=svgPart(target,'g',{});
+    if(kind==='drop') svgPart(g,'rect',{x:15,y:y-33,width:1010,height:48,rx:8,fill:'#fff1f1','fill-opacity':.81});
+    svgPart(g,'text',{x:37,y:y+3,fill:'#5d708a','font-size':13,'font-family':'monospace'},String(i+1).padStart(2,'0'));
+    svgPart(g,'path',{d:'M'+x+' '+y+'H'+end,fill:'none',stroke:color,'stroke-width':2.3,
+      'stroke-dasharray':kind==='drop'||kind==='stop'?'7 5':'none','marker-end':'url(#seq-'+kind+')'});
+    svgPart(g,'circle',{cx:x,cy:y,r:4.2,fill:color});
+    svgPart(g,'text',{x:(x+end)/2,y:y-10,fill:color,'font-size':16,'font-weight':600,
+      stroke:kind==='drop'?'#fff1f1':'white','stroke-width':6,'paint-order':'stroke'},caption);
+    const li=document.createElement('li');
+    li.style.color=color;
+    const who=document.createElement('b'), message=document.createElement('span');
+    who.textContent=describe(row);
+    message.textContent=caption;
+    li.append(who,message);
+    list.append(li);
+  });
+  byId('seq-desc').textContent=rows.map(row=>describe(row)+'，'+row[3]).join('。');
+  byId('seq-result').textContent=title;
+  byId('seq-detail').textContent=note;
+}
+caseButtons.forEach((b,i)=>b.onclick=()=>renderSequence(i));
+renderSequence(0);
+
+const links=[...document.querySelectorAll('nav a')];
+function markSection(){
+  const bottom=window.scrollY+innerHeight>=document.documentElement.scrollHeight-3;
+  const active=bottom && links.at(-1).offsetWidth ? links.at(-1) :
+    links.filter(a=>document.querySelector(a.hash).getBoundingClientRect().top<130).pop()||links[0];
+  links.forEach(a=>a===active?a.setAttribute('aria-current','location'):a.removeAttribute('aria-current'));
+}
+window.addEventListener('scroll',markSection,{passive:true});
+markSection();
+let openBeforePrint=[];
+window.addEventListener('beforeprint',()=>{
+  pause();
+  openBeforePrint=[...document.querySelectorAll('details:not([open])')];
+  openBeforePrint.forEach(el=>el.open=true);
+});
+window.addEventListener('afterprint',()=>openBeforePrint.forEach(el=>el.open=false));
+</script>
+</body>
+</html>

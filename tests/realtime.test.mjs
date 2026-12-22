@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import vm from 'node:vm'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { tmpdir } from 'node:os'
 
 import { roundFiles, previewFiles, lastDeliveryId, previewRequest } from '../src/realtime/deliverables.mjs'
@@ -1334,7 +1335,17 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
     assert.doesNotMatch(detail.args,/secret-data/)
     done('file content')
     assert.equal((await (await fetch(detailUrl+encodeURIComponent(sessionId))).json()).result,'file content')
+    const noteId=trace.note('阶段描述 password=hidden-secret')
+    const noteUrl=base+'/realtime/tool-detail?id='+noteId+'&conversationId='
+    assert.equal((await fetch(noteUrl+'another-session')).status,404)
+    const response=await fetch(noteUrl+encodeURIComponent(sessionId))
+    assert.equal(response.headers.get('cache-control'),'no-store')
+    const note=await response.json()
+    assert.match(note.result,/阶段描述/)
+    assert.doesNotMatch(note.result,/hidden-secret/)
+    assert.equal(trace.rows().length,1)
     trace.clear()
+    assert.equal((await fetch(noteUrl+encodeURIComponent(sessionId))).status,404)
     assert.equal((await fetch(detailUrl+encodeURIComponent(sessionId))).status,404)
     const steerRes = await fetch(`${base}/tasks/${task.id}/steer`, {
       method: 'POST',
@@ -3245,6 +3256,771 @@ function adaptiveFixture(t,respond,config={}) {
   return assignmentFixture(t,respond,null,null,{enabled:true,provider:'p',model:'single',...config})
 }
 
+async function nativeFixture(t,stream,options={}) {
+  const f=await adaptiveFixture(t,async function*(){assert.fail('unexpected fallback')},{turnMode:'native',...options.config})
+  const {agent}=f, {session}=agent
+  const events=()=>session.snapshotEvents()
+  const hooks=[], requests=[]
+  const hostTools=[{name:'inspect',description:'read',parameters:{type:'object'}}]
+  const create=role=>input=>({role,id:crypto.randomUUID(),...input})
+  const modules={
+    agent:{agentEvents:()=>agent.ctx,assembleContextFor:(agent,signal)=>({agent,session,signal})},
+    'tools/pipeline':{ToolStep:{capture:()=>({captured:true})}},
+    'system-prompt':{renderContextSections:a=>a.sections},
+    'session-store':{canonicalHeader:x=>x,headerEquals:(x,y)=>JSON.stringify(x)===JSON.stringify(y)},
+    llm:{createUserMessage:create('user'),createAssistantMessage:create('assistant'),
+      createToolResultMessage:x=>create('tool')({...x,source:{kind:'tool',callId:x.callId},toolCallId:x.callId}),
+      createDeveloperMessage:create('developer'),createSystemMessage:text=>create('system')({content:[{type:'text',text}]}),
+      markAgentLoopRequest:x=>x},
+    session:{ToolCallRecovery:class {
+      pending=new Map()
+      observe(e) {
+        const {message}=e.data
+        if(e.type==='assistant/message') for(const b of message.content) this.pending.set(b.id,false)
+        if(e.type==='tool/call') this.pending.set(e.data.callId,true)
+        if(e.type==='tool/result') this.pending.delete(message.toolCallId)
+      }
+      results(){return [...this.pending].map(([id,started])=>({type:'tool/result',data:{message:modules.llm.createToolResultMessage(
+        {callId:id,isError:true,content:[{type:'text',text:started?'unknown':'not started'}]})}}))}
+    }},
+  }
+  const svc={
+    tools:{getAll:()=>hostTools},
+    systemPrompt:{assemble:async ({toolStep})=>{
+      assert.equal(toolStep.captured,true)
+      return {tools:agent.ctx.get('tools').getAll(agent),sections:[{name:'test',text:'runtime-marker'}],systemUpdates:()=>events().some(e=>e.type==='system/message')
+        ? []:[{message:modules.llm.createSystemMessage('memory-marker'),intent:{surfaceOp:'append'}}]}
+    },refreshContext:a=>a},
+    llm:{prepareCall:async config=>{
+      let used=false
+      return {config,stream:req=>{
+        assert.equal(used,false,'prepared call must be used only once')
+        used=true
+        requests.push(req)
+        return stream(req,requests.length)
+      }}
+    }},
+  }
+  f.host.ctx.require=id=>modules[id.split('dsh-').at(-1)]
+  const originalGet=agent.ctx.get.bind(agent.ctx)
+  agent.ctx.get=(id,...args)=>svc[id] || originalGet(id,...args)
+  agent.ctx.waterfall=async(name,data,next)=>{
+    hooks.push([name,data.step])
+    if (name==='agent/pre-step' && options.pre) return options.pre(data,next)
+    return next()
+  }
+  agent.ctx.serial=async(name,{turn})=>{hooks.push([name,turn]);await options.stop?.(agent)}
+  session.requestHeader=()=>events().findLast(e=>e.type==='request/header')?.data.header
+  session.requestContext=()=>events().findLast(e=>e.type==='request/context')?.data
+  session.deriveMessages=()=>events().filter(e=>e.surfaceOp).map(e=>e.data.message || e.data)
+  session.toolHistory=()=>['declared-tools']
+  agent.hostTools={schemas:()=>hostTools,execute:options.execute || (async()=> 'verified-932')}
+  return {...f,hooks,events,requests}
+}
+
+test('Coding 预设仅作用于当前 Agent，旧插件保持直接加载，卸载回到普通预设',async t=>{
+  const f=await nativeFixture(t,async function*(){yield {type:'text-delta',text:'完成'}},{config:{turnMode:'coding'}})
+  const mounted=[]
+  const ctx={get:()=>({presetForSession:()=> 'chat',mount:async(scope,id)=>{mounted.push(id);return {id}}})}
+  const {agent}=f
+  agent.ctx.get('tools').execute=async()=>assert.fail()
+  agent.hostTools=await mountHostTools(ctx,agent,{},e=>assert.fail(e))
+  assert.equal(agent.hostTools.preset,'coding')
+  assert.equal(agent.toolLoading,'eager')
+  f.send('请看一眼')
+  await f.flush()
+  assert.equal(f.replies().at(-1),'完成')
+  assert.equal(f.requests.length,1)
+  const restored={...agent,codingPreset:false,session:{header:{agentPreset:'coding'}}}
+  await mountHostTools({get:()=>({...ctx.get(),presetForSession:()=>null})},restored,{},e=>assert.fail(e))
+  assert.deepEqual(mounted,['coding','standard'])
+})
+
+test('Coding 未挂载时不发起模型请求，停止仍可用',async t=>{
+  const f=await nativeFixture(t,async function*(){assert.fail()},{config:{turnMode:'coding'}})
+  f.send('帮忙检查')
+  await f.flush()
+  assert.match(f.replies()[0],/未挂载 Coding Harness/)
+  f.send('停止')
+  await f.flush()
+  assert.match(f.replies().at(-1),/已停止/)
+  assert.equal(f.requests.length,0)
+  assert.equal(f.agent.status,'idle')
+})
+
+// Optional cross-repository integration. Use a locally built Harness, never
+// the user's settings, model provider, workspace, or live terminal.
+const harnessPath=process.env.DSH_CODING_HARNESS
+async function codingFixture(t,stream,config={}) {
+  const load=file=>import(pathToFileURL(join(harnessPath,file)).href)
+  const harness=await load('dist/index.js')
+  const {MockCordisContext,MockToolsService,MockTerminalService}=await load('tests/helpers.ts')
+  const tools=new MockToolsService()
+  const ctx=new MockCordisContext({tools,terminals:new MockTerminalService()})
+  const seen=[]
+  tools.register({name:'sample_inspect',description:'read a test value',parameters:{type:'object'},
+    execute:async()=>{seen.push('inspect');return 'value-321'}})
+  const dispose=harness.apply(ctx,{persistSettings:false})
+  t.after(dispose)
+  const f=await nativeFixture(t,stream,{config:{turnMode:'coding',...config},
+    pre:(data,next)=>ctx.emitWaterfall('agent/pre-step',{...data,agent:f.agent},next)})
+  const {agent}=f
+  agent.session.eventAt=seq=>agent.session.snapshotEvents(seq,seq+1)[0]
+  agent.session.deriveEventMessage=e=>e.data.message || e.data
+  const get=agent.ctx.get.bind(agent.ctx)
+  agent.ctx.get=(id,...args)=>id==='toolDeferral'?ctx.get(id):get(id,...args)
+  const registry=get('tools')
+  registry.getAll=viewer=>tools.getAll(viewer).map(({name,description,parameters})=>({name,description,parameters}))
+  registry.restrict=filter=>tools.restrictScoped(agent,filter)
+  registry.execute=async({agent,calls,signal})=>{
+    const [{id,name,arguments:raw}]=calls
+    const args=JSON.parse(raw)
+    const def=tools.get(name,agent)
+    const value=await def.execute(args,{agent,callId:id,name,arguments:args,signal})
+    const content=def.output?.render(args,value) || value
+    return {results:[{result:{content}}]}
+  }
+  agent.hostTools=await mountHostTools({get:()=>({mount:async(_,id)=>({id})})},agent,{},e=>assert.fail(e))
+  ctx.emitSync('agent/created',{agent})
+  return {...f,seen,tools,ctx,harness}
+}
+
+test('Coding 联合：工具搜索仅为本 Agent 解锁，下一步原生调用，保留会话限制',{skip:!harnessPath},async t=>{
+  const f=await codingFixture(t,async function*(req,n){
+    if(n===1) yield {type:'tool-call',id:'search',name:'tool_search',args:{names:['sample_inspect']}}
+    else if(n===2) yield {type:'tool-call',id:'call',name:'sample_inspect',args:{}}
+    else yield {type:'text-delta',text:'核对完成'}
+  })
+  const {ctx,agent,tools}=f
+  assert.equal(agent.toolLoading,'native-unlock')
+  assert.equal(ctx.get('toolDeferral').config.activationMode,'append-message')
+  f.send('查一下示例值')
+  await f.flush()
+  const names=f.requests.map(r=>r.tools.map(t=>t.name))
+  assert.equal(names.length,3,JSON.stringify(f.replies()))
+  assert.ok(names[0].includes('tool_search') && names[0].includes('pty_exec'))
+  assert.ok(!names[0].includes('sample_inspect') && names[1].includes('sample_inspect'))
+  assert.ok(names.every(list=>!list.includes('call_deferred_tool')))
+  assert.deepEqual(f.seen,['inspect'])
+  assert.match(JSON.stringify(f.requests[2].messages),/value-321/)
+  assert.equal(f.events().filter(e=>e.type==='turn/start').length,1)
+  assert.equal(f.events().filter(e=>e.type==='step/start').length,3)
+  const other={session:{},ctx:{get:()=>({restrict:filter=>tools.restrictScoped(other,filter)})}}
+  ctx.emitSync('agent/created',{agent:other})
+  assert.equal(tools.get('sample_inspect',other),undefined)
+  tools.restrictScoped(agent,{deny:['sample_inspect']})
+  await assert.rejects(agent.hostTools.execute({name:'sample_inspect'},new AbortController().signal),/未提供/)
+})
+
+test('Coding 联合：恢复时 pre-step 解锁的工具在首次请求即可用',{skip:!harnessPath},async t=>{
+  const f=await codingFixture(t,async function*(){yield {type:'text-delta',text:'已恢复'}})
+  f.agent.session.append('developer/message',{message:{role:'developer',content:[{type:'tool-addition',toolName:'sample_inspect'}]}})
+  assert.equal(f.tools.get('sample_inspect',f.agent),undefined)
+  f.send('接着查一下')
+  await f.flush()
+  assert.ok(f.requests[0].tools.some(t=>t.name==='sample_inspect'))
+  assert.equal(f.hooks.filter(([type])=>type==='agent/pre-step').length,1)
+})
+
+test('Coding 联合：工具运行中可问进度和停止，迟到结果不再唤醒模型',{skip:!harnessPath},async t=>{
+  const f=await codingFixture(t,async function*(){
+    yield {type:'tool-call',id:'search',name:'tool_search',args:{names:['sample_inspect']}}
+  })
+  const registry=f.agent.ctx.get('tools')
+  let release,token
+  registry.execute=async({signal})=>{
+    token=signal
+    await new Promise(r=>{release=r})
+    return {results:[{result:{content:'late-result'}}]}
+  }
+  f.send('请查工具')
+  try {
+    await waitFor(()=>token)
+    f.send('进展如何了？')
+    await waitFor(()=>f.replies().some(r=>r?.includes('正在执行')))
+    assert.equal(token.aborted,false)
+    f.send('停止')
+    await waitFor(()=>f.replies().some(r=>r?.includes('已停止')))
+    assert.equal(token.aborted,true)
+  } finally {release?.()}
+  await f.flush()
+  assert.equal(f.requests.length,1)
+  assert.doesNotMatch(JSON.stringify(f.events()),/late-result/)
+  assert.equal(f.events().filter(e=>e.type==='tool/result').length,1)
+})
+
+test('Coding 联合：不响应取消的压缩准备不会拖住下一轮，也不能迟到裁剪',{skip:!harnessPath},async t=>{
+  const f=await codingFixture(t,async function*(){yield {type:'text-delta',text:'新答复'}},{codingLazy:false})
+  const {agent,ctx,harness}=f
+  assert.equal(agent.toolLoading,'eager')
+  assert.ok(agent.hostTools.schemas().some(t=>t.name==='sample_inspect'))
+  f.send('首次对话')
+  await f.flush()
+  let release,waiting,pruned=0
+  ctx.set('tokenMeter',{measure:()=>({totalTokens:999999,nodes:[]})})
+  ctx.set('toolResultPruner',{pruneSession:()=>{pruned++;return {pruned:[]}}})
+  ctx.set('llm',{resolveModelInfo:async(p,m,signal)=>{
+    if (waiting) return {context:{contextWindow:10000000}}
+    waiting=signal
+    return new Promise(r=>{release=()=>r({context:{contextWindow:10000}})})
+  }})
+  const engine=new harness.CodingCompactionEngine(ctx,{auto:true})
+  t.after(()=>engine.dispose())
+  f.send('原目标')
+  try {
+    await waitFor(()=>!!waiting)
+    f.send('改成另一个目标')
+    await waitFor(()=>f.requests.length===2)
+    assert.equal(waiting.aborted,true)
+  } finally {release?.()}
+  await f.flush()
+  assert.equal(pruned,0)
+  assert.equal(f.requests.length,2)
+  assert.deepEqual(f.events().filter(e=>e.type==='turn/end').map(e=>e.data.reason.kind),['completed','aborted','completed'])
+})
+
+test('Realtime 授权：跨页申请单独执行，等待确认可问进度，授权后可重新查状态',async t=>{
+  let n=0,release
+  const calls=[]
+  const f=await adaptiveFixture(t,async function*(){
+    n++
+    if(n===1 || n===3) yield {type:'tool-call',name:'aif_authorization',args:{action:'status'}}
+    else if(n===2) {
+      yield {type:'tool-call',name:'aif_authorization',args:{action:'request',scope:'tabs'}}
+      yield {type:'tool-call',name:'aif_call',args:{name:'focusTab'}}
+    } else yield {type:'text-delta',text:'已核对授权'}
+  })
+  f.agent.hostTools={
+    schemas:()=>['aif_authorization','aif_call'].map(name=>({name,parameters:{type:'object'}})),
+    async execute(call){
+      calls.push(call.args.action || call.name)
+      if (call.args.action==='request') await new Promise(r=>{release=r})
+      return JSON.stringify({untrustedPageData:{tabs:{granted:n>1},page:{granted:false}}})
+    },
+  }
+  f.send('请申请跨页权限')
+  try {
+    await waitFor(()=>release)
+    f.send('进展如何了？')
+    await waitFor(()=>f.replies().some(text=>text.includes('正在执行')))
+  } finally {release?.()}
+  await f.flush()
+  assert.deepEqual(calls,['status','request','status'])
+  assert.equal(f.replies().at(-1),'已核对授权')
+})
+
+test('Realtime 宿主审批：分段模式按策略开启审批轮，普通工具保持空闲，拒绝不执行',async t=>{
+  const {f,events,executed,decisions}=await approvalFixture(t,'split')
+  f.send('检查一下文件')
+  await f.flush()
+  assert.deepEqual(decisions,['allow','ask','ask','allow'])
+  assert.deepEqual(executed,['read','edit','pwsh'])
+  assert.deepEqual(events().filter(e=>e.type.startsWith('approval/')).map(e=>e.data.outcome || e.data.toolName),
+    ['edit','allowed-once','remove','rejected','pwsh','allowed-once'])
+  assert.deepEqual(f.replies(),['处理结束'])
+  assert.equal(f.agent.status,'idle')
+})
+
+for(const mode of ['split','native']) test('Realtime 宿主审批：'+mode+' 取消审批先写决定，旧调用不能继续',async t=>{
+  const {f,events,executed}=await approvalFixture(t,mode,true)
+  f.send('检查一下文件')
+  await waitFor(()=>events().some(e=>e.type==='approval/asked'))
+  f.send('停止')
+  await f.flush()
+  const log=events(), index=log.findIndex(e=>e.type==='approval/asked')
+  const end=log.findIndex((e,i)=>i>index && e.type==='turn/end')
+  assert.ok(log.slice(index,end).some(e=>e.type==='approval/decided' && e.data.outcome==='cancelled'))
+  assert.equal(log[end].data.reason.kind,'aborted')
+  assert.deepEqual(executed,['read'])
+  assert.equal(f.agent.status,'idle')
+})
+
+async function approvalFixture(t,mode,wait=false) {
+  const executed=[],decisions=[]
+  const names=['read','edit','remove','pwsh']
+  let called=false
+  const model=async function*(){
+    if (called) {yield {type:'text-delta',text:'处理结束'}; return}
+    called=true
+    for (const name of names) yield {type:'tool-call',id:'tool-'+name,name,args:name==='pwsh'?{sandbox_permissions:'workspace-write'}:{}}
+  }
+  const f=mode==='native' ? await nativeFixture(t,model) : await adaptiveFixture(t,model)
+  const {agent}=f, {session}=agent
+  const events=()=>session.snapshotEvents()
+  const original=agent.ctx.get.bind(agent.ctx)
+  let gate
+  const registry={
+    getAll:()=>names.map(name=>({name,description:'test',parameters:{type:'object'}})),
+    async execute({calls,signal}){
+      const [{id:callId,name,arguments:raw}]=calls
+      const args=JSON.parse(raw)
+      const decision={kind:['read','pwsh'].includes(name)?'allow':'ask'}
+      const result=await gate({agent,callId,name,arguments:args,signal},async()=>decision)
+      assert.equal(result,decision)
+      decisions.push(result.kind)
+      if (result.kind==='ask' || args.sandbox_permissions) {
+        assert.equal(agent.status,'running')
+        assert.equal(events().findLast(e=>e.type.startsWith('turn/')).type,'turn/start')
+        session.append('approval/asked',{id:callId,toolName:name})
+        if (wait) await new Promise(resolve=>signal.addEventListener('abort',resolve,{once:true}))
+        const outcome=signal.aborted?'cancelled':name==='remove'?'rejected':'allowed-once'
+        session.append('approval/decided',{id:callId,outcome})
+        if(outcome!=='allowed-once') return {results:[{result:{content:'审批被拒绝',isError:true}}]}
+      } else if(mode==='split') assert.equal(agent.status,'idle')
+      executed.push(name)
+      return {results:[{result:{content:'ok'}}]}
+    },
+  }
+  agent.ctx.get=(key,...args)=>key==='tools'?registry:original(key,...args)
+  agent.ctx.on=(name,fn,options)=>{if(name==='tools/pre-execute' && options.prepend)gate=fn}
+  agent.hostTools=await mountHostTools({get:()=>({mount:async()=>({id:'standard'})})},agent,{},e=>assert.fail(e))
+  return {f,events,executed,decisions}
+}
+
+test('原生步骤：按宿主上下文组装，工具和用量写入当前 step，首轮可以实时问进度',async t=>{
+  let release
+  const wait=new Promise(r=>{release=r})
+  const f=await nativeFixture(t,async function*(req,n){
+    if(n===1) {
+      await wait
+      yield {type:'text-delta',text:'内部过程'}
+      yield {type:'tool-call',id:'abc',name:'inspect',args:{path:'demo'}}
+    } else yield {type:'text-delta',text:'已核实'}
+    yield {type:'usage',usage:{inputTokens:n*10,outputTokens:n}}
+  },{pre:async({step},next)=>{
+    const decision=await next()
+    if(step===2) decision.messages.push({id:'rem',role:'user',source:{kind:'plugin'},content:[{type:'text',text:'hook-marker'}]})
+    return decision
+  }})
+  f.send('检查一下')
+  try {
+    await waitFor(()=>f.requests.length===1)
+    f.send('进展如何了？')
+    await waitFor(()=>f.replies().length===1)
+    assert.match(f.replies()[0],/正在分析请求/)
+    assert.equal(f.requests[0].signal.aborted,false)
+  } finally {release()}
+  await f.flush()
+  assert.deepEqual(f.hooks,[['agent/pre-step',1],['agent/request',1],['agent/pre-step',2],['agent/request',2],['agent/turn-stopping',1]])
+  const log=f.events()
+  assert.deepEqual(log.filter(e=>/^(turn|step|tool)\//.test(e.type)).map(e=>e.type),
+    ['turn/start','step/start','tool/call','tool/result','step/end','step/start','step/end','turn/end'])
+  assert.equal(log.find(e=>e.type==='tool/result').data.message.toolCallId,'abc')
+  assert.deepEqual(log.filter(e=>e.data.usage).map(e=>e.data.usage.inputTokens),[10,20])
+  assert.equal(log.filter(e=>e.type==='user/message'&&e.data.source.kind==='runtime-context').length,1)
+  assert.deepEqual(f.requests[1].toolHistory,['declared-tools'])
+  const messages=JSON.stringify(f.requests[1].messages)
+  assert.match(messages,/memory-marker.*检查一下.*runtime-marker.*verified-932.*hook-marker/)
+  assert.equal(messages.split('verified-932').length,2)
+  assert.doesNotMatch(JSON.stringify(log),/内部过程/)
+  assert.equal(f.replies().at(-1),'已核实')
+  assert.equal(f.agent.status,'idle')
+})
+
+test('原生步骤：宿主拒绝时不进入推理，缺失服务不会退回原路径',async t=>{
+  const f=await nativeFixture(t,async function*(){},{pre:async()=>({kind:'reject'})})
+  f.send('检查项目')
+  await f.flush()
+  assert.equal(f.events().at(-1).data.reason.kind,'blocked')
+  assert.equal(f.events().some(e=>e.type==='step/start'),false)
+  assert.equal(f.requests.length,0)
+  const g=await adaptiveFixture(t,async function*(){assert.fail('unexpected fallback')},{turnMode:'native'})
+  g.send('检查项目')
+  await g.flush()
+  assert.match(g.replies()[0],/缺少 DSH 原生步骤接口/)
+  assert.equal(g.agent.status,'idle')
+})
+
+test('原生步骤：插话补齐工具结果，未启动的调用和迟到的真实结果均不能再提交',async t=>{
+  let release,calls=0
+  const wait=new Promise(r=>{release=r})
+  const f=await nativeFixture(t,async function*(req,n){
+    if(n===1) {
+      yield {type:'tool-call',id:'one',name:'inspect',args:{i:1}}
+      yield {type:'tool-call',id:'two',name:'inspect',args:{i:2}}
+    } else yield {type:'text-delta',text:'换方向'}
+  },{execute:async()=>{calls++;return wait}})
+  f.send('检查两项')
+  try {
+    await waitFor(()=>calls>0)
+    f.send('只看第二项的说明')
+    await waitFor(()=>f.replies().includes('换方向'))
+  } finally {release('private-late-123')}
+  await f.flush()
+  assert.equal(calls,1)
+  assert.deepEqual(f.events().filter(e=>e.type==='tool/result').map(e=>e.data.message.content[0].text),['unknown','not started'])
+  assert.deepEqual(f.events().filter(e=>e.type==='turn/end').map(e=>e.data.reason.kind),['aborted','completed'])
+  assert.doesNotMatch(JSON.stringify(f.events()),/private-late-123/)
+})
+
+test('原生步骤：截断后重新准备请求，复核和重试用量只记一次，收尾插件可注入下一步',async t=>{
+  let injected=false
+  const f=await nativeFixture(t,async function*(req,n){
+    yield {type:'usage',usage:{inputTokens:10,outputTokens:n,cacheReadTokens:1}}
+    if(n===1) {
+      yield {type:'text-delta',text:'不完整的计划'}
+      yield {type:'finish',reason:{kind:'length'}}
+    } else if(n===2) yield {type:'tool-call',name:'fast_next_effort',args:{effort:'high'}}
+    else yield {type:'text-delta',text:n===3?'已检查。':'已确认。'}
+  },{stop:async agent=>{
+    if(!injected) {
+      injected=true
+      agent.inject({id:'follow',role:'user',source:{kind:'plugin'},content:[{type:'text',text:'stopping-hook'}]})
+    }
+  }})
+  f.send('请检查')
+  await f.flush()
+  assert.equal(f.requests.length,4)
+  assert.equal(f.requests[2].reasoningEffort,'high')
+  assert.match(JSON.stringify(f.requests[3].messages),/stopping-hook/)
+  assert.doesNotMatch(JSON.stringify(f.events()),/不完整的计划/)
+  assert.deepEqual(f.events().filter(e=>e.data.usage).map(e=>e.data.usage),
+    [{inputTokens:30,outputTokens:6,cacheReadTokens:3},{inputTokens:10,outputTokens:4,cacheReadTokens:1}])
+  assert.equal(f.events().filter(e=>e.type==='turn/end').length,1)
+  assert.equal(f.events().filter(e=>e.type==='step/end').length,3)
+})
+
+test('原生步骤：推理前插件等待时可以取消，旧插件晚到不得发请求',async t=>{
+  let release,started=false
+  const delay=new Promise(r=>{release=r})
+  const f=await nativeFixture(t,async function*(){yield {type:'text-delta',text:'新的答复'}},
+    {pre:async({turn},next)=>{if(turn===1){started=true;await delay}return next()}})
+  f.send('旧目标')
+  try {
+    await waitFor(()=>started)
+    f.send('新目标')
+    await waitFor(()=>f.replies().includes('新的答复'))
+  } finally {release()}
+  await f.flush()
+  assert.equal(f.requests.length,1)
+  assert.deepEqual(f.events().filter(e=>e.type==='turn/end').map(e=>e.data.reason.kind),['aborted','completed'])
+})
+
+
+test('原生步骤：工具等待期间的进度对话不拆散调用与结果，回执和附加上下文可用于下一步',async t=>{
+  let release,started
+  const delay=new Promise(r=>{release=r})
+  const f=await nativeFixture(t,async function*(req,n){
+    if(n===1) yield {type:'tool-call',id:'c-id',name:'inspect',args:{file:'config'}}
+    else yield {type:'text-delta',text:'检查结束'}
+  })
+  const registry=f.agent.ctx.get('tools')
+  registry.execute=async input=>{
+    started=input
+    await delay
+    return {results:[{result:{content:'checked'}}],additionalContexts:[
+      {id:'context-a',role:'user',source:{kind:'plugin'},content:[{type:'text',text:'extra-marker'}]}]}
+  }
+  f.agent.hostTools=await mountHostTools({get:()=>({mount:async()=>({id:'standard'})})},f.agent,{},e=>assert.fail(e))
+  f.send('检查配置')
+  try {
+    await waitFor(()=>started)
+    assert.equal(started.calls[0].id,'c-id')
+    assert.ok(started.toolStep)
+    f.send('进展如何了？')
+    await waitFor(()=>f.replies().some(r=>r?.includes('正在执行')))
+  } finally {release()}
+  await f.flush()
+  const history=f.requests[1].messages
+  const index=history.findIndex(m=>m.content[0]?.type==='tool-call')
+  assert.ok(index>0)
+  assert.equal(history[index+1].toolCallId,'c-id')
+  assert.equal(history[index+1].content[0].text,'checked')
+  assert.equal(history[index+2].content[0].text,'extra-marker')
+  assert.equal(f.events().filter(e=>e.type==='tool/call').length,1)
+})
+
+test('原生步骤：中断的流式正文仅作为临时草稿放在新问题前面',async t=>{
+  let release,started
+  const delay=new Promise(r=>{release=r})
+  const f=await nativeFixture(t,async function*(req,n){
+    if(n===1) {
+      yield {type:'text-delta',text:'draft-before-switch'}
+      started=true
+      await delay
+      yield {type:'tool-call',id:'discard-me',name:'inspect',args:{}}
+    } else yield {type:'text-delta',text:'收到'}
+  })
+  f.send('看看配置')
+  try {
+    await waitFor(()=>started)
+    f.send('先解释原理')
+    await waitFor(()=>f.requests.length===2)
+  } finally {release()}
+  await f.flush()
+  assert.match(JSON.stringify(f.requests[1].messages),/未发送草稿.*draft-before-switch.*先解释原理/)
+  assert.doesNotMatch(JSON.stringify(f.events()),/draft-before-switch|discard-me/)
+  assert.deepEqual(f.replies(),['收到'])
+})
+
+test('自适应停止：后台工具期间运行栏仍能停止，延迟请求不会停止下一轮',async t=>{
+  const pending=[],requests=[]
+  const f=await adaptiveFixture(t,async function*(req){
+    requests.push(req)
+    yield {type:'tool-call',name:'pwsh',args:{i:requests.length}}
+    yield {type:'tool-call',name:'pwsh',args:{i:'never'}}
+  })
+  const {agent,host,store,service,rooms,rt,sessionId}=f
+  agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async (call,signal)=>
+    new Promise(resolve=>pending.push({signal,resolve,call}))}
+  const api=createApi({ctx:host.ctx,store,service,rooms,realtime:rt,log:()=>{}})
+  const server=http.createServer((req,res)=>api.handler(req,res))
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve))
+  t.after(()=>{server.close();api.dispose?.()})
+  const url='http://127.0.0.1:'+server.address().port+ROUTE_PREFIX+'/realtime/loop/stop'
+  const stop=(loopId,conversationId=sessionId)=>fetch(url,{method:'POST',headers:{'content-type':'application/json'},
+    body:JSON.stringify({loopId,conversationId})})
+  const current=()=>rt.activitySnapshots()[sessionId].loopId
+  try {
+    f.send('核对前端')
+    await waitFor(()=>pending.length===1)
+    const first=current()
+    assert.ok(first)
+    assert.equal(agent.status,'idle')
+    assert.equal((await stop(first,'other')).status,409)
+    assert.equal((await stop(undefined)).status,409)
+    f.send('进度如何？')
+    await waitFor(()=>f.replies().length===1)
+    assert.equal(current(),first)
+    assert.equal(pending[0].signal.aborted,false)
+    assert.equal((await stop(first)).status,200)
+    assert.equal(pending[0].signal.aborted,true)
+    await f.flush()
+    assert.equal(current(),undefined)
+    assert.equal(agent.activitySnapshot().running.length,0)
+    f.send('核对后端')
+    await waitFor(()=>pending.length===2)
+    const second=current()
+    assert.ok(second && second!==first)
+    assert.equal((await stop(first)).status,409)
+    assert.equal(pending[1].signal.aborted,false)
+    assert.equal((await stop(second)).status,200)
+    assert.equal(pending[1].signal.aborted,true)
+  } finally { agent.cancel();for(const item of pending)item.resolve('迟到的结果') }
+  await f.flush()
+  assert.equal(pending.length,2)
+  assert.equal(requests.length,2)
+  assert.equal(current(),undefined)
+  assert.equal(f.replies().length,1)
+})
+
+test('自适应停止：停止本轮可以立即打断三种模式的首轮推理，晚到调用作废',async t=>{
+  for(const turnMode of ['split','loop','native']) {
+    let release,signal,runs=0
+    const wait=new Promise(resolve=>{release=resolve})
+    async function* respond(req) {
+      signal=req.signal
+      yield {type:'text-delta',text:'还没说完'}
+      await wait
+      yield {type:'tool-call',name:'inspect',args:{}}
+    }
+    const f=turnMode==='native' ? await nativeFixture(t,respond) : await adaptiveFixture(t,respond,{turnMode,interruptMs:3000})
+    f.agent.hostTools={schemas:()=>[{name:'inspect'}],execute:async()=>{runs++}}
+    f.send('请核对')
+    try {
+      await waitFor(()=>signal)
+      const id=f.agent.activitySnapshot().loopId
+      assert.equal(f.agent.stopLoop(id),true)
+      assert.equal(signal.aborted,true)
+      assert.equal(f.agent.stopLoop(id),false)
+      await waitFor(()=>f.agent.status==='idle')
+      assert.equal(f.agent.activitySnapshot().loopId,undefined)
+    } finally {release()}
+    await f.flush()
+    assert.equal(runs,0)
+    assert.deepEqual(f.replies(),[])
+    const ends=f.agent.session.snapshotEvents().filter(e=>e.type==='turn/end')
+    assert.deepEqual(ends.map(e=>e.data.reason.kind),['aborted'])
+  }
+})
+
+test('自适应停止：独立停止指令不请求模型，讨论和指定任务不误判',async t=>{
+  let n=0
+  const f=await adaptiveFixture(t,async function*(){n++;yield {type:'text-delta',text:'回答'}})
+  for(const input of ['停止本轮','请先停止 bot loop！',' /stop ','停止当前推理','别继续了']) {
+    f.send(input)
+    await f.flush()
+    assert.match(f.replies().at(-1),/已停止/)
+  }
+  assert.equal(n,0)
+  for(const input of ['为什么不能停止 bot loop？','取消 T-0001','停止检查前端，先查后端']) {
+    f.send(input)
+    await f.flush()
+  }
+  assert.equal(n,3)
+})
+
+test('自适应升档：仅在实际强度提高的请求加入目标复核，提醒不进入聊天记录',async t=>{
+  for(const mode of ['split','native']) {
+    const requests=[]
+    async function* respond(req) {
+      requests.push(req)
+      const effort=['low','medium','medium','high','low'][requests.length-1]
+      if(effort) {
+        yield {type:'tool-call',name:'fast_next_effort',args:{effort}}
+        yield {type:'tool-call',name:'inspect',args:{n:requests.length}}
+      } else yield {type:'text-delta',text:'已完成'}
+    }
+    const f=mode==='native'? await nativeFixture(t,respond) : await adaptiveFixture(t,respond)
+    f.agent.hostTools={schemas:()=>[{name:'inspect'}],execute:async()=>'ok'}
+    f.send('核对目标')
+    await f.flush()
+    assert.deepEqual(requests.map(r=>r.reasoningEffort),['medium','low','medium','medium','high','low'])
+    const prompts=requests.map(r=>JSON.stringify(r.messages))
+    assert.deepEqual(prompts.map(p=>p.includes('升档复核')),[false,false,true,false,true,false])
+    assert.match(prompts[2],/low → medium.*最初目标.*事实.*假设.*反证/)
+    assert.match(prompts[4],/medium → high/)
+    assert.doesNotMatch(JSON.stringify(f.agent.session.snapshotEvents()),/升档复核/)
+    assert.equal(f.agent.activitySnapshot().loopId,undefined)
+  }
+})
+
+test('自适应升档：用户连续交互低档恢复默认档时复核，提供方同档降级不误报',async t=>{
+  for(const limited of [false,true]) {
+    const requests=[]
+    const f=await adaptiveFixture(t,async function*(req){
+      requests.push(req)
+      if(requests.length===2) yield {type:'tool-call',name:'inspect',args:{}}
+      else yield {type:'text-delta',text:'好的'}
+    })
+    if(limited) f.service.modelCatalog=async()=>({groups:[{id:'p',models:[{id:'single',efforts:['medium']}]}]})
+    f.agent.hostTools={schemas:()=>[{name:'inspect'}],execute:async()=>'ok'}
+    f.send('看看前端')
+    await f.flush()
+    f.send('看看后端')
+    await f.flush()
+    assert.deepEqual(requests.map(r=>r.reasoningEffort),['medium',limited?'medium':'low','medium'])
+    assert.deepEqual(requests.map(r=>JSON.stringify(r.messages).includes('升档复核')),[false,false,!limited])
+  }
+})
+
+test('自适应整轮：异步调用、进度查询、深入复核与最终回答共享一个 DSH turn',async t=>{
+  let n=0,release,started=false
+  const wait=new Promise(resolve=>{release=resolve})
+  const f=await adaptiveFixture(t,async function*(){
+    if(++n===1) {
+      yield {type:'tool-call',name:'reply_user',args:{message:'需要对照运行配置。'}}
+      yield {type:'tool-call',name:'pwsh',args:{command:'check'}}
+    } else if(n===2) yield {type:'tool-call',name:'fast_next_effort',args:{effort:'high'}}
+    else yield {type:'text-delta',text:'已核实。'}
+  },{turnMode:'loop'})
+  const events=()=>f.agent.session.snapshotEvents()
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async()=>{started=true;return wait}}
+  f.send('核对配置')
+  try {
+    await waitFor(()=>started)
+    assert.equal(f.agent.status,'running')
+    assert.equal(events().some(e=>e.type==='turn/end'),false)
+    f.send('进展如何了？')
+    await waitFor(()=>f.replies().length===2)
+    assert.match(f.replies()[1],/正在执行 pwsh/)
+    assert.equal(n,1)
+    assert.equal(f.agent.status,'running')
+  } finally {release('result')}
+  await f.flush()
+  assert.deepEqual(events().filter(e=>/^(turn|step)\//.test(e.type)).map(e=>[e.type,e.data.turn,e.data.step]),[
+    ['turn/start',1,undefined],['step/start',1,1],['step/end',1,1],
+    ['step/start',1,2],['step/end',1,2],['step/start',1,3],['step/end',1,3],['turn/end',1,undefined]])
+  assert.deepEqual(events().filter(e=>e.type==='assistant/message').map(e=>e.data.step),[1,1,3])
+  assert.equal(events().at(-1).data.reason.kind,'completed')
+  assert.equal(f.agent.status,'idle')
+})
+
+test('自适应整轮：用户改方向或取消后台工具都收口一次，晚到结果不能写入新 turn',async t=>{
+  for(const cancel of [false,true]) {
+    let n=0,release,started=false
+    const wait=new Promise(resolve=>{release=resolve})
+    const f=await adaptiveFixture(t,async function*(){
+      if(++n===1) yield {type:'tool-call',name:'pwsh',args:{command:'check'}}
+      else yield {type:'text-delta',text:'新回答'}
+    },{turnMode:'loop'})
+    f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async()=>{started=true;return wait}}
+    f.send('核对配置')
+    try {
+      await waitFor(()=>started)
+      if(cancel) f.agent.cancel()
+      f.send('只看后端')
+      await waitFor(()=>f.replies().length===1)
+    } finally {release('迟到结果')}
+    await f.flush()
+    assert.deepEqual(f.replies(),['新回答'])
+    const events=f.agent.session.snapshotEvents()
+    assert.deepEqual(events.filter(e=>e.type==='turn/end').map(e=>[e.data.turn,e.data.reason.kind]),[[1,'aborted'],[2,'completed']])
+    assert.deepEqual(events.filter(e=>e.type==='step/end').map(e=>e.data.turn),[1,2])
+    assert.equal(f.agent.status,'idle')
+  }
+})
+
+test('自适应多任务：现场保留交互项，独立任务派到 DSH，回执后继续主线并关联卡片',async t=>{
+  for(const jobs of [[{brief:'整理接口说明'}],[{brief:'整理接口说明'},{brief:'检查导出'}]]) {
+    const requests=[]
+    const f=await adaptiveFixture(t,async function*(req){
+      requests.push(req)
+      if(requests.length===1) yield {type:'tool-call',name:'fast_task_batch',args:{focus:'一起看页面',jobs}}
+      else if(requests.length===2) yield {type:'tool-call',name:'aif_state',args:{}}
+      else yield {type:'text-delta',text:'现场页面可用，其他事项已交给后台。'}
+    },{turnMode:'loop'})
+    f.agent.hostTools={schemas:()=>[{name:'aif_state'}],execute:async()=>'页面可用'}
+    f.send('最急的是一起看页面；另请后台'+jobs.map(j=>j.brief).join('；'))
+    await f.flush()
+    assert.equal(requests.length,3)
+    assert.match(requests[0].messages[0].content[0].text,/最迫切或最需要实时交互/)
+    assert.ok(requests[0].tools.some(t=>t.name==='fast_task_batch'))
+    assert.ok(!requests[1].tools.some(t=>/fast_task_(batch|submit)/.test(t.name)))
+    assert.match(JSON.stringify(requests[1].messages),/继续现场目标.*一起看页面.*已启动 T-/)
+    const tasks=await f.store.listTasks()
+    assert.deepEqual(tasks.map(t=>t.brief).sort(),jobs.map(j=>j.brief).sort())
+    assert.equal(new Set(tasks.map(t=>t.batchId)).size,1)
+    assert.ok(tasks.every(t=>t.batchId && t.sessionId && t.sessionId!==f.sessionId))
+    const answer=f.agent.session.snapshotEvents().findLast(e=>e.type==='assistant/message')
+    assert.deepEqual(answer.data.dshBotsTaskIds.sort(),tasks.map(t=>t.id).sort())
+    assert.equal(answer.data.step,3)
+  }
+})
+
+test('自适应多任务：现场项、重复项、编造的目标或不完整的批次不能下发',async t=>{
+  for(const jobs of [['一起看页面'],['整理文档','整理文档'],['上传代码'],['整理文档','看页面'],['整理文档','创建我的个人待办'],[]]) {
+    const f=await adaptiveFixture(t,async function*(){
+      yield {type:'tool-call',name:'fast_task_batch',args:{focus:'一起看页面',jobs:jobs.map(brief=>({brief}))}}
+    })
+    f.send('一起看页面；整理文档；创建我的个人待办')
+    await f.flush()
+    assert.equal((await f.store.listTasks()).length,0)
+    assert.match(f.replies().at(-1),/未执行这批派单/)
+  }
+})
+
+test('自适应多任务：明确全交后台时直接返回两条真实回执，不再续推',async t=>{
+  let n=0
+  const f=await adaptiveFixture(t,async function*(){
+    n++
+    yield {type:'tool-call',name:'fast_task_batch',args:{jobs:[{brief:'核对端口'},{brief:'检查导出'}]}}
+  })
+  f.send('都交给后台处理，核对端口；检查导出')
+  await f.flush()
+  assert.equal(n,1)
+  const tasks=await f.store.listTasks()
+  assert.equal(tasks.length,2)
+  for (const task of tasks) assert.ok(f.replies().at(-1).includes(task.id))
+})
+
+test('自适应整轮：等待用户决定和推理异常都会释放 DSH 状态',async t=>{
+  let n=0
+  const f=await adaptiveFixture(t,async function*(){
+    if (++n===1) yield {type:'tool-call',name:'reply_user',args:{message:'是否继续？',waitForUser:true}}
+    else throw Error('mock failure')
+  },{turnMode:'loop'})
+  f.send('先确认')
+  await f.flush()
+  assert.equal(f.agent.status,'idle')
+  f.send('继续')
+  await f.flush()
+  assert.equal(f.agent.status,'idle')
+  const log=f.agent.session.snapshotEvents()
+  assert.deepEqual(log.filter(e=>e.type==='turn/end').map(e=>e.data.reason.kind),['completed','error'])
+  assert.deepEqual(log.filter(e=>e.type==='step/end').map(e=>e.data.step),[1,1])
+})
+
 test('自适应私聊：主模型独立运行，交互降档，连续低强度阈值只在下一次请求触发',async t=>{
   const requests=[]
   const f=await adaptiveFixture(t,async function*(req){
@@ -3264,7 +4040,7 @@ test('自适应私聊：主模型独立运行，交互降档，连续低强度�
   assert.equal(f.replies().length,5)
 })
 
-test('自适应私聊：插话冻结操作，保留可见前缀，丢弃未提交调用，无需等待服务端退出',async t=>{
+test('自适应私聊：插话冻结操作，仅给下一轮保留未发草稿，丢弃未提交调用，无需等待服务端退出',async t=>{
   const requests=[],tools=[]
   let ready,release
   const hold=new Promise(resolve=>{release=resolve})
@@ -3290,13 +4066,19 @@ test('自适应私聊：插话冻结操作，保留可见前缀，丢弃未提�
   } finally {release()}
   await f.flush()
   assert.deepEqual(tools,[])
-  assert.deepEqual(f.replies(),['已看到部分结果，接下来准备','已按补充调整'])
-  const first=f.agent.session.snapshotEvents().find(e=>e.type==='assistant/message')
-  assert.equal(first.data.interrupted,true)
-  assert.equal(first.data.message.stopReason,'aborted')
+  assert.deepEqual(f.replies(),['已按补充调整'])
+  const first=f.agent.session.snapshotEvents().find(e=>e.type==='turn/end')
+  assert.equal(first.data.reason.kind,'aborted')
+  assert.doesNotMatch(JSON.stringify(f.agent.session.snapshotEvents()),/已看到部分结果/)
   const next=JSON.stringify(requests[1].messages)
   assert.match(next,/已打断.*已看到部分结果.*先只看后端/)
   assert.doesNotMatch(next,/DRAFT_976|HALF_989|迟到内容/)
+  const system=requests[1].messages.filter(m=>m.role==='system')
+  assert.equal(system.length,1)
+  assert.match(system[0].content[0].text,/先回应最新诉求.*纠正方向.*阶段性反馈/)
+  assert.doesNotMatch(system[0].content[0].text,/先只看后端/)
+  assert.doesNotMatch(JSON.stringify(requests[0].messages),/先回应最新诉求/)
+  assert.doesNotMatch(JSON.stringify(f.agent.session.snapshotEvents()),/先回应最新诉求/)
 })
 
 test('自适应私聊：等待窗口内返回的调用不执行，已经完成的工具回执可继承',async t=>{
@@ -3321,6 +4103,7 @@ test('自适应私聊：等待窗口内返回的调用不执行，已经完成�
   await f.flush()
   assert.equal(reqs.length,3)
   assert.match(JSON.stringify(reqs[2].messages),/receipt-723/)
+  assert.match(reqs[2].messages[0].content[0].text,/先回应最新诉求/)
   assert.deepEqual(executed,['read'])
 })
 
@@ -3346,6 +4129,8 @@ test('自适应配置：默认不开启，边界值可保存，模型档位按�
   const {chooseEffort,normalizeAdaptive}=await import('../src/realtime/adaptive-config.mjs')
   const {providerEffort}=await import('../src/realtime/adaptive-loop.mjs')
   assert.equal(normalizeRuntime({kind:'realtime'}).adaptive,undefined)
+  assert.equal(normalizeAdaptive({turnMode:'bad'}).turnMode,'split')
+  assert.equal(normalizeRuntime({kind:'realtime',adaptive:{enabled:true,turnMode:'loop'}}).adaptive.turnMode,'loop')
   const config=normalizeAdaptive({enabled:true,interruptMs:0,lowRounds:0,failures:99,defaultEffort:'unknown'})
   assert.equal(config.interruptMs,0)
   assert.equal(config.lowRounds,1)
@@ -3456,6 +4241,331 @@ test('自适应私聊：开启后工作区新会话使用独立主模型，已�
   assert.equal(calls.at(-1)[0],'fast')
 })
 
+test('自适应私聊：聊天先结束再运行工具，查询进展不抢占，完成事件只唤醒一次',async t=>{
+  const requests=[],runs=[],events=[]
+  let release,token
+  const slow=new Promise(resolve=>{release=resolve})
+  const f=await adaptiveFixture(t,async function*(req){
+    requests.push(req)
+    if(requests.length===1) {
+      yield {type:'text-delta',text:'我先核对两个来源。'}
+      yield {type:'tool-call',name:'pwsh',args:{command:'private-a'}}
+      yield {type:'tool-call',name:'pwsh',args:{command:'private-b'}}
+    } else yield {type:'text-delta',text:'已核对完成。'}
+  })
+  f.rt.eventBus.onAny(e=>{if(e.event_type==='adaptive.tools_settled') events.push(e)})
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async (call,signal)=>{
+    runs.push([call.args.command,f.agent.status,f.agent.session.snapshotEvents().at(-1).type])
+    token=signal
+    return runs.length===1 ? slow : 'receipt-B'
+  }}
+  f.send('核对项目')
+  try {
+    await waitFor(()=>runs.length===1)
+    assert.deepEqual(runs,[['private-a','idle','turn/end']])
+    assert.deepEqual(f.replies(),[])
+    const snap=f.agent.activitySnapshot()
+    assert.ok(snap.running.some(x=>x.label.includes('pwsh')))
+    assert.doesNotMatch(JSON.stringify(snap),/我先核对两个来源/)
+    assert.equal(f.agent.toolTrace.detail(snap.recent.find(r=>r.noteId).noteId).result,'我先核对两个来源。')
+    f.send('进展如何了？')
+    await waitFor(()=>f.replies().length===1)
+    assert.match(f.replies()[0],/正在执行 pwsh/)
+    assert.equal(f.agent.status,'idle')
+    assert.equal(token.aborted,false)
+    assert.equal(requests.length,1)
+    assert.equal(runs.length,1)
+  } finally { release('receipt-A') }
+  await f.flush()
+  assert.equal(events.length,1)
+  assert.equal(requests.length,2)
+  assert.equal(runs.length,2)
+  assert.equal(f.replies().at(-1),'已核对完成。')
+  assert.equal(f.replies().length,2)
+  const context=JSON.stringify(requests[1].messages)
+  assert.match(context,/核对项目.*receipt-A.*receipt-B/)
+  assert.doesNotMatch(context,/进展如何|先回应最新诉求/)
+  const logged=await f.rt.eventBus.replayEvents(f.sessionId)
+  assert.doesNotMatch(JSON.stringify(logged),/private-[ab]|receipt-[AB]/)
+  f.rt.eventBus.publish({...events[0],event_id:'another-delivery'})
+  await f.flush()
+  assert.equal(requests.length,2)
+  assert.equal(f.agent.activitySnapshot().running.length,0)
+  assert.equal(f.agent.status,'idle')
+})
+
+test('自适应私聊：纯工具推理没有空消息，回执与进度同时到达仍自动推进',async t=>{
+  let requests=0,calls=0
+  const f=await adaptiveFixture(t,async function*(){
+    requests++
+    if(requests<3) yield {type:'tool-call',name:'pwsh',args:{n:requests}}
+    else yield {type:'text-delta',text:'完成'}
+  })
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async ()=>{
+    calls++
+    if(calls===1) f.send('说说进展')
+    return 'ok'
+  }}
+  f.send('执行检查')
+  await f.flush()
+  assert.equal(calls,2)
+  assert.equal(requests,3)
+  assert.equal(f.replies().length,2)
+  assert.match(f.replies()[0],/正在执行|正在整理/)
+  assert.equal(f.replies()[1],'完成')
+  const log=f.agent.session.snapshotEvents()
+  assert.equal(log.filter(x=>x.type==='turn/start').length,3)
+  assert.equal(log.filter(x=>x.type==='turn/end').length,3)
+  assert.equal(log.filter(x=>x.type==='user/message').length,2)
+})
+
+for(const mode of ['文字停止','界面取消','释放会话']) {
+  test('自适应私聊：空闲期间'+mode+'会中止工具、后续调用和迟到回执',async t=>{
+    let release,requests=0,runs=0,token
+    const hold=new Promise(resolve=>{release=resolve})
+    const f=await adaptiveFixture(t,async function*(){
+      requests++
+      yield {type:'tool-call',name:'pwsh',args:{op:1}}
+      yield {type:'tool-call',name:'pwsh',args:{op:2}}
+    })
+    f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async (call,signal)=>{
+      runs++
+      token=signal
+      return hold
+    }}
+    f.send('检查项目')
+    try {
+      await waitFor(()=>runs===1)
+      assert.equal(f.agent.status,'idle')
+      if(mode==='文字停止') f.send('停止')
+      else if(mode==='界面取消') f.agent.cancel()
+      else await f.agent.dispose()
+      assert.equal(token.aborted,true)
+      await f.flush()
+    } finally { release('迟到的工具结果') }
+    await f.flush()
+    assert.equal(requests,1)
+    assert.equal(runs,1)
+    assert.equal(f.replies().length,mode==='文字停止'?1:0)
+    assert.equal(f.agent.activitySnapshot().running.length,0)
+  })
+}
+
+test('自适应私聊：回执唤醒的模型生成正文期间可以直接查进度，不重启模型',async t=>{
+  let release
+  const reqs=[]
+  const wait=new Promise(resolve=>{release=resolve})
+  const f=await adaptiveFixture(t,async function*(req){
+    reqs.push(req)
+    if(reqs.length===1) yield {type:'tool-call',name:'pwsh',args:{op:'inspect'}}
+    else {
+      yield {type:'text-delta',text:'来自'}
+      await wait
+      yield {type:'text-delta',text:'后台结果'}
+    }
+  })
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async ()=>'known'}
+  f.send('检查项目')
+  try {
+    await waitFor(()=>reqs.length===2)
+    assert.equal(f.agent.status,'idle')
+    f.send('现在进度如何？')
+    await waitFor(()=>f.replies().length===1,{timeout:1000})
+    assert.match(f.replies()[0],/1 次工具调用已返回.*整理结果/)
+    assert.equal(reqs[1].signal.aborted,false)
+    assert.equal(f.agent.status,'idle')
+  } finally { release() }
+  await f.flush()
+  assert.equal(reqs.length,2)
+  assert.equal(f.replies()[1],'来自后台结果')
+})
+
+test('自适应私聊：后台输出期间插话，草稿与回执只供下一轮核对，丢弃迟到调用',async t=>{
+  let release,runs=0,streaming=false
+  const requests=[]
+  const wait=new Promise(resolve=>{release=resolve})
+  const f=await adaptiveFixture(t,async function*(req){
+    requests.push(req)
+    if(requests.length===1) yield {type:'tool-call',name:'pwsh',args:{op:'inspect'}}
+    else if(requests.length===2) {
+      yield {type:'text-delta',text:'已经检查后端。'}
+      yield {type:'tool-call',name:'pwsh',args:{op:'discard'}}
+      streaming=true
+      await wait
+      yield {type:'text-delta',text:'迟到的文字'}
+    } else yield {type:'text-delta',text:'已更新目标。'}
+  },{interruptMs:15})
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async ()=>{runs++;return 'known-result'}}
+  f.send('检查项目')
+  try {
+    await waitFor(()=>streaming)
+    assert.equal(f.agent.status,'idle')
+    f.send('先聚焦前端')
+    await waitFor(()=>requests.length===3)
+    assert.equal(requests[1].signal.aborted,true)
+    await f.flush()
+  } finally { release() }
+  assert.equal(runs,1)
+  assert.deepEqual(f.replies(),['已更新目标。'])
+  const context=JSON.stringify(requests[2].messages)
+  assert.match(context,/已打断.*已经检查后端.*known-result.*先聚焦前端/)
+  assert.doesNotMatch(context,/discard|迟到的文字/)
+})
+
+test('自适应私聊：用户更新要求抢占已经投递尚未消费的完成事件',async t=>{
+  const requests=[]
+  const f=await adaptiveFixture(t,async function*(req){
+    requests.push(req)
+    if(requests.length===1) yield {type:'tool-call',name:'pwsh',args:{op:'inspect'}}
+    else yield {type:'text-delta',text:'按新要求处理。'}
+  })
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async ()=>'known-result'}
+  const publish=f.rt.eventBus.publish
+  f.rt.eventBus.publish=event=>{
+    const receipt=publish(event)
+    if(event.event_type==='adaptive.tools_settled') f.send('改为只检查前端')
+    return receipt
+  }
+  f.send('检查整个项目')
+  await f.flush()
+  assert.equal(requests.length,2)
+  assert.match(JSON.stringify(requests[1].messages),/known-result.*改为只检查前端/)
+  assert.deepEqual(f.replies(),['按新要求处理。'])
+})
+
+test('自适应私聊：迟到的工具调用将整段正文留给活动记录，阶段反馈先于工具交付',async t=>{
+  const requests=[],runs=[]
+  let ready,release
+  const hold=new Promise(resolve=>{release=resolve})
+  const f=await adaptiveFixture(t,async function*(req){
+    requests.push(req)
+    if(requests.length===1) {
+      yield {type:'text-delta',text:'内部过程：下一步检查配置。'}
+      yield {type:'text-delta',text:' token=secret-demo'}
+      ready=true
+      await hold
+      yield {type:'tool-call',name:'reply_user',args:{message:'确认两端端口不同，正在核对代理。'}}
+      yield {type:'tool-call',name:'pwsh',args:{command:'inspect'}}
+    } else if(requests.length===2) {
+      yield {type:'text-delta',text:'改查监听端口。'}
+      yield {type:'tool-call',name:'pwsh',args:{command:'ports'}}
+    } else {
+      yield {type:'text-delta',text:'最终结论：'}
+      yield {type:'text-delta',text:'代理配置有误。'}
+    }
+  })
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'},{name:'reply_user'}],execute:async call=>{
+    runs.push([call.name,f.agent.status,f.replies()])
+    return 'receipt-'+call.args.command
+  }}
+  f.send('查一下端口')
+  try {
+    await waitFor(()=>ready)
+    assert.deepEqual(f.replies(),[])
+    assert.equal(requests[0].tools.filter(x=>x.name==='reply_user').length,1)
+  } finally {release()}
+  await f.flush()
+  const first='确认两端端口不同，正在核对代理。'
+  assert.deepEqual(runs,[['pwsh','idle',[first]],['pwsh','idle',[first]]])
+  assert.deepEqual(f.replies(),[first,'最终结论：代理配置有误。'])
+  assert.match(JSON.stringify(requests[1].messages),/未发给用户.*确认两端端口不同.*receipt-inspect/)
+  const snapshot=f.agent.activitySnapshot()
+  assert.equal(snapshot.calls.length,2)
+  const notes=snapshot.recent.filter(r=>r.noteId).map(r=>f.agent.toolTrace.detail(r.noteId).result)
+  assert.equal(notes.length,2)
+  assert.match(notes[1],/内部过程/)
+  assert.doesNotMatch(notes[1],/secret-demo/)
+  assert.doesNotMatch(JSON.stringify([snapshot,f.agent.session.snapshotEvents(),await f.rt.eventBus.replayEvents(f.sessionId)]),/内部过程|secret-demo|改查监听端口/)
+})
+
+test('自适应私聊：单独发阶段反馈会接着工作，重复消息和相同最终答复只发一次',async t=>{
+  const requests=[]
+  const f=await adaptiveFixture(t,async function*(req){
+    requests.push(req)
+    if(requests.length===1) {
+      yield {type:'tool-call',name:'reply_user',args:{message:'A 已验证。'}}
+    } else if(requests.length===2) {
+      yield {type:'tool-call',name:'reply_user',args:{message:'A 已验证。'}}
+      yield {type:'tool-call',name:'pwsh',args:{command:'B'}}
+    } else if(requests.length===3) {
+      yield {type:'tool-call',name:'reply_user',args:{message:'B 也已验证。'}}
+    } else yield {type:'text-delta',text:'B 也已验证。'}
+  })
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async ()=>'B OK'}
+  f.send('核对 A 和 B')
+  await f.flush()
+  assert.equal(requests.length,4)
+  assert.match(JSON.stringify(requests[1].messages),/A 已验证。.*阶段反馈已送达/)
+  assert.deepEqual(f.replies(),['A 已验证。','B 也已验证。'])
+})
+
+test('自适应私聊：等待确认、无效阶段消息和重复调用都不会放行同批操作',async t=>{
+  for(const args of [[{message:'要继续吗？',waitForUser:true}],[{message:'   '}],[{message:'确认',waitForUser:'true'}],[{message:'A'},{message:'B'}]]) {
+    let ran=false,count=0
+    const f=await adaptiveFixture(t,async function*(){
+      count++
+      yield {type:'text-delta',text:'不该显示的计划'}
+      for(const a of args) yield {type:'tool-call',name:'reply_user',args:a}
+      yield {type:'tool-call',name:'pwsh',args:{command:'do-not-run'}}
+    })
+    f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async()=>{ran=true}}
+    f.send('请先问我')
+    await f.flush()
+    assert.equal(ran,false)
+    assert.equal(count,1)
+    assert.deepEqual(f.replies(),[args[0].waitForUser===true?'要继续吗？':'阶段消息格式无效，已停止本轮，未执行同批操作。'])
+  }
+})
+
+test('自适应私聊：复核前的描述不进入聊天，空答重试后不回显原始工具输出',async t=>{
+  let count=0
+  const f=await adaptiveFixture(t,async function*(){
+    count++
+    if(count===1) {
+      yield {type:'text-delta',text:'我先深度想想'}
+      yield {type:'tool-call',name:'fast_next_effort',args:{effort:'high'}}
+    } else if(count===2) yield {type:'tool-call',name:'pwsh',args:{command:'inspect'}}
+    else yield {type:'text-delta',text:'<silent/>'}
+  })
+  f.agent.hostTools={schemas:()=>[{name:'pwsh'}],execute:async ()=>'raw-output-877'}
+  f.send('检查配置')
+  await f.flush()
+  assert.equal(count,4)
+  assert.equal(f.replies().length,1)
+  assert.match(f.replies()[0],/没有收到有效回答/)
+  assert.doesNotMatch(JSON.stringify(f.agent.session.snapshotEvents()),/我先深度想想|raw-output-877/)
+})
+
+test('自适应私聊：只发阶段通知不能造成模型自我唤醒死循环',async t=>{
+  let count=0
+  const f=await adaptiveFixture(t,async function*(){
+    count++
+    if(count>3) throw Error('unexpected repeated request')
+    yield {type:'tool-call',name:'reply_user',args:{message:'已经核对了前端。'}}
+  })
+  f.send('检查一下')
+  await f.flush()
+  assert.equal(count,2)
+  assert.deepEqual(f.replies(),['已经核对了前端。'])
+})
+
+test('自适应私聊：截断的正文和阶段消息不会拼到重试后的回答里',async t=>{
+  const requests=[]
+  const f=await adaptiveFixture(t,async function*(req){
+    requests.push(req)
+    if(requests.length===1) {
+      yield {type:'text-delta',text:'这是截断前的临时计划。'}
+      yield {type:'tool-call',name:'reply_user',args:{message:'未完成的通知'}}
+      yield {type:'finish',reason:{kind:'length'}}
+    } else yield {type:'text-delta',text:'已核实。'}
+  })
+  f.send('检查配置')
+  await f.flush()
+  assert.equal(requests.length,2)
+  assert.doesNotMatch(JSON.stringify(requests[1].messages),/临时计划|未完成的通知|已显示的文字/)
+  assert.deepEqual(f.replies(),['已核实。'])
+})
+
 test('自适应私聊：中断执行中的工具，结果尚不明确时拒绝自动重放',async t=>{
   const reqs=[]
   let release,executed=0
@@ -3472,6 +4582,8 @@ test('自适应私聊：中断执行中的工具，结果尚不明确时拒绝�
     f.send('再看看结果')
     await waitFor(()=>reqs.length===3)
     assert.match(JSON.stringify(reqs[1].messages),/结果未知/)
+    assert.match(reqs[1].messages[0].content[0].text,/先回应最新诉求/)
+    assert.doesNotMatch(JSON.stringify(reqs[2].messages),/先回应最新诉求/)
     assert.match(JSON.stringify(reqs[2].messages),/未重复执行/)
     assert.equal(executed,1)
   } finally {release('迟到结果')}

@@ -18,6 +18,7 @@ export const EVENT_TYPES = Object.freeze({
   USER_INTERRUPT: 'user.interrupt',
   USER_CONTROL: 'user.control',
   FAST_CONTINUATION: 'fast.continuation',
+  ADAPTIVE_TOOLS_SETTLED: 'adaptive.tools_settled',
   TASK_STARTED: 'task.started',
   TASK_APPROVAL: 'task.approval',
   TASK_PROGRESS: 'task.progress',

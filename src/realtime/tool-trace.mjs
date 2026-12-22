@@ -48,6 +48,7 @@ export async function traceCall(trace, source, call, signal, run, failed) {
 
 export function createToolTrace(publish) {
   const calls = new Map()
+  const notes = new Map()
   function start(source, call, taskId) {
     const id = randomUUID()
     const row = {id, source, taskId, name:String(call.name || 'tool').slice(0,120), startedAt:Date.now(), status:'running'}
@@ -67,13 +68,22 @@ export function createToolTrace(publish) {
   }
   return {
     start,
+    // Model narration is only retrieved on demand by this session's UI.
+    // Keep it separate from tool calls, including their counts and limits.
+    note(text) {
+      const id = randomUUID()
+      if (notes.size>=16) notes.delete(notes.keys().next().value)
+      notes.set(id,display(text))
+      return id
+    },
     rows: () => Array.from(calls.values(), c => c.row).reverse(),
     detail(id) {
+      if (notes.has(id)) return {status:'success',result:notes.get(id)}
       const item = calls.get(id)
       if (!item) return null
       const {args,result,row:{status}} = item
       return {args,result,status}
     },
-    clear: () => calls.clear(),
+    clear() { calls.clear(); notes.clear() },
   }
 }

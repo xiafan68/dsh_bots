@@ -64,7 +64,7 @@ export function discussionOnly(text) {
   return /(?:^|[，。！？、,!?\s])(?:请)?(?:先)?(?:只(?:需|要)?(?:讨论|分析|解释|给建议|给方案)|(?:先别|不要|不用|禁止)(?:动手|执行|派单|建任务|创建任务)(?=$|[，。！？、,!?\s]))/.test(String(text || ''))
 }
 
-export function routeToolCalls(text, calls) {
+export function routeToolCalls(text, calls, {focus} = {}) {
   calls = calls.flatMap(tc => {
     if (tc.name !== 'fast_task_batch') return [tc]
     const jobs = tc.args?.jobs
@@ -72,13 +72,18 @@ export function routeToolCalls(text, calls) {
     // A guessed acceptance criterion must not become an executor instruction.
     const source = String(text || '').trim()
     const invalid = [{ name: 'fast_invalid_batch', args: {} }]
-    if (!Array.isArray(jobs) || jobs.length < 2) return invalid
+    if (!Array.isArray(jobs) || jobs.length < (focus ? 1 : 2)) return invalid
     const { common, count } = sharedRequirement(source)
     const compact = value => value.replace(/\s+/g, '').replace(/[，,。；;]+$/, '')
-    if (count !== undefined && jobs.length !== count) return invalid
+    if (count !== undefined && jobs.length + (focus ? 1 : 0) !== count) return invalid
     const goals = compact(common ? source.slice(0, common.index) : source)
     const shared = common && compact(common[2])
     const seen = new Set()
+    if (focus) {
+      const local = compact(focus)
+      if (!local || !goals.includes(local)) return invalid
+      seen.add(local)
+    }
     const tasks = []
     for (const job of jobs) {
       if (typeof job?.brief !== 'string') return invalid
@@ -95,6 +100,7 @@ export function routeToolCalls(text, calls) {
       }
       const goal = compact(brief)
       if (!goal || !goals.includes(goal) || seen.has(goal)) return invalid
+      if (focus && [...seen].some(s => goal.includes(s) || s.includes(goal))) return invalid
       seen.add(goal)
       tasks.push({
         name: 'fast_task_submit', id: tc.id + '-' + tasks.length,
@@ -174,7 +180,8 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
   const interrupted = new Map()
   // A live read can be abandoned for a supervisor-approved task. Once
   // a potentially effectful operation starts, never run both plans.
-  const readOnly = tc => /^(?:aif_(manifest|state|snapshot|screenshot|annotations)|fast_(task_(get|list)|bot_list|workspace_list|project_info|memory_(list|read)|room_read))$/.test(tc.name)
+  const readOnly = tc => (tc.name==='aif_authorization' && tc.args?.action==='status') ||
+    /^(?:aif_(manifest|state|snapshot|screenshot|annotations)|fast_(task_(get|list)|bot_list|workspace_list|project_info|memory_(list|read)|room_read))$/.test(tc.name)
   const supervisor = createSupervisor({
     eventBus,policy,env,current,
     busy: () => active.size > 0,

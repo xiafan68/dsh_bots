@@ -10,6 +10,7 @@ import { createFastScheduler, discussionOnly } from './fast-budget.mjs'
 import { createActivity, toolFailure, toolReceipt } from './activity.mjs'
 import { traceCall } from './tool-trace.mjs'
 import { createAdaptiveLoop } from './adaptive-loop.mjs'
+import { createNativeStep } from './native-step.mjs'
 
 function extractUserText(message) {
   if (!message) return ''
@@ -319,12 +320,12 @@ export function createRealtimeFastAgent({
     },
   }
 
-  function claimAllPendingUserMessages(turn) {
+  function claimAllPendingUserMessages(turn,stepOnly=false) {
     const claimed = []
     if (inboxState['next-step'].length) {
       claimed.push(...appendInboxSplice('next-step', 0, inboxState['next-step'].length, [], false))
     }
-    if (inboxState['next-turn'].length) {
+    if (!stepOnly && inboxState['next-turn'].length) {
       claimed.push(...appendInboxSplice('next-turn', 0, inboxState['next-turn'].length, [], false))
     }
     for (const msg of claimed) {
@@ -412,6 +413,55 @@ export function createRealtimeFastAgent({
     }
   }
 
+  // In loop mode the job owns the DSH boundary across asynchronous callbacks.
+  // Interleaved status replies and delivery notices share its current step.
+  let currentLoop = null
+  function beginLoop(native=false) {
+    const turn = ++turnCounter
+    let step = 0, started = false, opened = false
+    const loop = {
+      turn, get step() { return step },
+      get nextStep() { return step+1 },
+      openStep() {
+        if (currentLoop!==loop || opened) return
+        session.append('step/start',{turn,step:++step})
+        opened = true
+      },
+      closeStep() {
+        if (!opened) return
+        opened = false
+        session.append('step/end',{turn,step})
+      },
+      inference() {
+        if (currentLoop !== loop) return
+        if (started) loop.closeStep()
+        loop.openStep()
+        started = true
+      },
+      end(reason) {
+        if (currentLoop !== loop) return
+        currentLoop = null
+        try {
+          loop.closeStep()
+          session.append('turn/end', {turn,reason})
+        } finally {
+          setStatus('idle')
+        }
+      },
+    }
+    session.append('turn/start', {turn})
+    currentLoop = loop
+    try {
+      if (!native) loop.openStep()
+    } catch (error) {
+      currentLoop = null
+      session.append('turn/end',{turn,reason:{kind:'error',error:{code:'UNKNOWN',message:'无法开始推理'}}})
+      throw error
+    }
+    setStatus('running')
+    return loop
+  }
+
   /**
    * Commit a visible UI turn to the DSH `Session` (lazily opening the turn only
    * when user messages are claimed OR when a background beat actually produces
@@ -420,7 +470,8 @@ export function createRealtimeFastAgent({
    */
   async function runWithLazyUiTurn({ beatKind = 'user', voiceRequest, voiceKind = 'reply', alwaysOpen = false, taskIds = [], refs, prepareLeadingSurface, runBeat }) {
     let turn = null
-    const step = 1
+    const loop = currentLoop
+    let step = 1
     let attemptId = null
     let accumulator = null
     let chunkIndex = 0
@@ -436,14 +487,16 @@ export function createRealtimeFastAgent({
 
     const ensureTurnOpened = () => {
       if (turn !== null) return
-      turn = ++turnCounter
+      turn = loop?.turn ?? ++turnCounter
       setStatus('running')
       contextManager.updateConversation(sessionId, (d) => {
         d.interaction.streaming = true
         return d
       })
-      session.append('turn/start', { turn })
-      session.append('step/start', { turn, step })
+      if (!loop) {
+        session.append('turn/start', { turn })
+        session.append('step/start', { turn, step })
+      }
       if (typeof prepareLeadingSurface === 'function') {
         prepareLeadingSurface(turn)
       }
@@ -452,6 +505,10 @@ export function createRealtimeFastAgent({
     // should not start a stream or create an empty assistant bubble.
     const ensureAssistantStream = () => {
       if (attemptId !== null) return
+      if (loop) {
+        loop.openStep()
+        step = loop.step
+      }
       attemptId = `${sessionId}:${++attemptCounter}`
       accumulator = dshLlm && typeof dshLlm.AssistantStreamAccumulator === 'function'
         ? new dshLlm.AssistantStreamAccumulator()
@@ -502,12 +559,15 @@ export function createRealtimeFastAgent({
         onTextDelta,
       })
       const interrupted = abort.signal.aborted
+      if (loop && currentLoop !== loop) return {turn,interrupted:true,beatRes}
+      if (loop) step = loop.step
 
       if (turn !== null) {
         const finalText = (beatRes?.reply || streamedText || '').trim()
         if (!blockOpened && !finalText && beatRes?.listening) {
+          if (loop) return {turn,interrupted,beatRes}
           session.append('step/end', { turn, step })
-          // Silent playback decisions never open a message or dispatch a host tool.
+          // Silent decisions and tool-only requests do not need an empty bubble.
           session.append('turn/end', { turn, reason: interrupted
             ? { kind:'aborted', reason:activeTurnCancelCause || { kind:'user' } }
             : { kind:'completed' },
@@ -558,11 +618,11 @@ export function createRealtimeFastAgent({
           index: chunkIndex,
           outcome: { kind: 'committed', eventType: 'assistant/message', seq: committed.seq },
         })
-        session.append('step/end', { turn, step })
-        if (interrupted) {
+        if (!loop) session.append('step/end', { turn, step })
+        if (!loop && interrupted) {
           const cause = activeTurnCancelCause || { kind: 'user' }
           session.append('turn/end', { turn, reason: { kind: 'aborted', reason: cause } })
-        } else {
+        } else if (!loop) {
           session.append('turn/end', { turn, reason: { kind: 'completed' } })
         }
         if (finalText) {
@@ -583,6 +643,10 @@ export function createRealtimeFastAgent({
           index: chunkIndex,
           outcome: { kind: 'abandoned' },
         })
+        if (loop) {
+          log('realtime loop message error', error)
+          return {turn,error}
+        }
         try { session.append('step/end', { turn, step }) } catch { /* ignore */ }
         if (interrupted) {
           const cause = activeTurnCancelCause || { kind: 'user' }
@@ -608,7 +672,7 @@ export function createRealtimeFastAgent({
           d.interaction.streaming = false
           return d
         })
-        setStatus('idle')
+        if (!loop) setStatus('idle')
       }
     }
   }
@@ -642,12 +706,17 @@ export function createRealtimeFastAgent({
   // notices. Their inference loop never enters the dual-model beat scheduler.
   const single = adaptive && createAdaptiveLoop({
     adaptive, policy, session, sessionId, workspaceId, toolEnv, activity, getPeerContext,
-    contextManager, extractUserText, claimAllPendingUserMessages, runWithLazyUiTurn,
+    contextManager, extractUserText, claimAllPendingUserMessages, runWithLazyUiTurn, beginLoop,
+    nativeStep:loop=>createNativeStep(agentRef,ctx,loop),
+    hasStepInput:()=>!disposed && inboxState['next-step'].length>0,
     currentModel: () => model.current(), hostTools: () => agentRef.hostTools,
     projectInfo: () => projectInfo(ctx,agentRef), log,
     abortTurn: () => activeTurnAbort?.abort({kind:'user'}),
     hasInput: () => !disposed && (inbox.nextTurn.length || inbox.nextStep.length),
     background: run => eventBus.background(sessionId,run),
+    toolsSettled: executionId => eventBus.publish(createEventEnvelope({
+      eventType:EVENT_TYPES.ADAPTIVE_TOOLS_SETTLED, conversationId:sessionId, executionId,
+    })),
   })
 
   async function fileDelivery(task, { again = false, signal, summary } = {}) {
@@ -833,6 +902,10 @@ export function createRealtimeFastAgent({
   })
   async function consume(envelope) {
     if (disposed) return
+    if (envelope.event_type === EVENT_TYPES.ADAPTIVE_TOOLS_SETTLED) {
+      if (single) return single.resume(envelope.execution_id)
+      return
+    }
     const bot = await getBot()
     if (!bot) return
 
@@ -1236,9 +1309,14 @@ export function createRealtimeFastAgent({
   const agent = {
     id: sessionId,
     ...(single && {adaptive:true}),
-    // Fast assembles its own model request and does not consume the native
-    // agent/pre-step messages used to deliver deferred tool schemas.
-    toolLoading: 'eager',
+    // Presets are bound to a DSH scope for its lifetime. Never switch the
+    // shared Harness setting, or let the proxy mask hide tools on older builds.
+    ...(single && adaptive.turnMode==='coding' && {codingPreset:true}),
+    get toolLoading() {
+      if (!this.codingPreset || adaptive.codingLazy===false || this.hostTools?.preset!=='coding') return 'eager'
+      const deferral = this.ctx.get('toolDeferral',false)
+      return typeof deferral?.activationModeFor==='function' ? 'native-unlock' : 'eager'
+    },
     options: initialModelSelection ? { ...initialModelSelection } : {},
     session,
     model,
@@ -1268,7 +1346,7 @@ export function createRealtimeFastAgent({
       if (single) {
         userEpoch++
         const text = extractUserText(normalized)
-        single.interrupt(text)
+        single.interrupt(text,normalized)
         eventBus.publish(createEventEnvelope({eventType: EVENT_TYPES.USER_MESSAGE,
           conversationId:sessionId,payload:{text,rawMessage:normalized,target,epoch:userEpoch}}))
         return
@@ -1339,6 +1417,7 @@ export function createRealtimeFastAgent({
     cancel(cause = { kind: 'user' }, options = {}) {
       if (!options?.keepInbox) inbox.clear()
       userEpoch += 1
+      if (single) single.cancel(cause)
       executeAndScheduleFastTools.interrupt()
       for (const pending of pendingReplies) pending.controller.abort(cause)
       if (activeTurnAbort && !activeTurnAbort.signal.aborted) {
@@ -1356,6 +1435,14 @@ export function createRealtimeFastAgent({
     prepareVoice,
     workSnapshot: executeAndScheduleFastTools.work.snapshot,
     activitySnapshot: activity.snapshot,
+    stopLoop(id) {
+      // Compare and cancel synchronously: a delayed click from the previous
+      // loop must never interrupt a new user request in this conversation.
+      if (!single?.matches(id)) return false
+      agent.cancel({kind:'user'})
+      activity.event('已停止本轮')
+      return true
+    },
     toolTrace: activity.trace,
     focusWork: executeAndScheduleFastTools.work.focusWork,
     stopAnalysis: executeAndScheduleFastTools.work.stop,
