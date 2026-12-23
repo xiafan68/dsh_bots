@@ -4,6 +4,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import vm from 'node:vm'
 import { setImmediate as tick } from 'node:timers/promises'
+import { createActivity } from '../src/realtime/activity.mjs'
+import { traceCall } from '../src/realtime/tool-trace.mjs'
 
 const code=fs.readFileSync(new URL('../lib/client.js',import.meta.url),'utf8')
 test('运行栏反复打开新建任务时，语音入口与弹窗的 React key 始终独立',()=>{
@@ -48,6 +50,7 @@ test('实时输入区同时显示 Fast、Slow、工具和耗时，空闲时保�
   const buttons=[]
   const react={
     useSyncExternalStore:(_,snapshot)=>snapshot(),
+    useRef:current=>({current}),useLayoutEffect(){},
     useEffect(){},useMemo:fn=>fn(),useReducer:()=>[0,()=>{}],useState:v=>[v,()=>{}],
     createElement(type,props,...children){
       if (props?.hidden) return ''
@@ -85,6 +88,41 @@ test('实时输入区同时显示 Fast、Slow、工具和耗时，空闲时保�
   const review=mod.strip({workSessionId:'s'})
   assert.match(review,/待验收 5/)
   assert.doesNotMatch(review,/等待处理|等你处理|待处理|空闲/)
+})
+test('运行事件按开始顺序合并过程说明、并行同名调用和回执，保留独立活动',async()=>{
+  let mod
+  const window={__ModuleLoader__:{load(def){mod=def.factory(()=>({}))}}}
+  vm.runInNewContext(code.replace('exports.apply = apply;', 'exports.events=activityEvents; exports.apply = apply;'),{window})
+  const activity=createActivity()
+  const events=()=>Array.from(mod.events(activity.snapshot()))
+  const start=()=> {
+    let resolve
+    const promise=new Promise(done=>{resolve=done})
+    const done=activity.track('工具 · read_file','请求',undefined,
+      id=>traceCall(activity.trace,'实时',{name:'read_file',args:{file:'private-path'}},undefined,()=>promise,undefined,id),
+      value=>value)
+    return {resolve,done}
+  }
+  activity.progress('仅在本会话显示的说明')
+  const first=start()
+  activity.event('已收到补充')
+  const second=start()
+  const before=events()
+  assert.deepEqual(before.map(e=>e.row?.label || e.call.status),['过程说明','running','已收到补充','running'])
+  second.resolve('已返回')
+  await second.done
+  first.resolve('已授权 1 个标签')
+  await first.done
+  const after=events()
+  assert.deepEqual(after.map(e=>e.key),before.map(e=>e.key))
+  assert.equal(after[1].receipt,'已授权 1 个标签')
+  assert.equal(after[3].receipt,undefined)
+  assert.equal(after[1].call.status,'success')
+  assert.doesNotMatch(JSON.stringify(activity.snapshot()),/private-path|仅在本会话/)
+  assert.equal(activity.trace.detail(after[0].row.noteId).result,'仅在本会话显示的说明')
+  const sameTime=mod.events({recent:[{at:1,order:3,label:'结束'},{at:1,order:1,label:'开始'}],
+    calls:[{id:'c',order:2,startedAt:1,name:'pwsh'}]})
+  assert.deepEqual(Array.from(sameTime,e=>e.key),[1,'c',3])
 })
 function client(extra={}) {
   let mod

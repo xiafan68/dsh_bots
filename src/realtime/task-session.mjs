@@ -9,6 +9,11 @@ export function personalTaskRequest(text, messageId, now = new Date()) {
   const verb = /^(?:请|麻烦)?(?:你|让slow)?(?:帮我|给我|替我|为我)?(?:在我的(?:任务|待办)(?:里|中))?(?:添加|增加|新增|加|新建|创建|建|记录|记下|记|把.{1,100}(?:加入|加到|记到|放到))/i
   const owner = /(?:我的(?:个人)?(?:任务|待办)|个人(?:任务|待办)|本人(?:的)?(?:任务|待办)|(?:给我|帮我|替我|为我).{0,10}待办|(?:任务|待办).{0,30}(?:指派给我|负责人[是为：:]我|我自己做|我来做|我(?:下周|下星期|明天|今天)要))/
   if (!verb.test(command) || !owner.test(command)) return null
+  return personalTaskSource(input,messageId,now)
+}
+
+// Date annotation only. This must never decide whether a tool is available.
+export function personalTaskSource(input,messageId,now = new Date()) {
   const request = {text:input,messageId}
   if (/下周|下星期|下礼拜/.test(input) && !/下下(?:周|星期|礼拜)/.test(input)) {
     const monday = new Date(now.getFullYear(),now.getMonth(),now.getDate()+8-(now.getDay()||7))

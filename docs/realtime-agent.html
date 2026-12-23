@@ -302,12 +302,12 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
   <figure class="panel" id="loop-map">
     <div class="map-title">
       <h3>事件驱动循环 · 分段模式</h3>
-      <div class="map-key"><span>新消息</span><span>工具与回执</span><span>中断旧工作</span></div>
+      <div class="map-key"><span>新消息</span><span>工具与回执</span><span>冻结旧步骤</span></div>
     </div>
     <div class="diagram">
       <svg viewBox="0 0 1040 488" role="img" aria-labelledby="loop-name loop-desc">
         <title id="loop-name">事件循环和用户中断的两条入口</title>
-        <desc id="loop-desc">收到用户消息先检查当前工作是否需要中断，再投递 P0。事件总线把消息交给会话，模型选定工具后先关闭聊天轮次，批次完成后投递 P1，回到同一总线。会话校验批次后唤醒模型，直到可直接提交答案。</desc>
+        <desc id="loop-desc">收到用户消息先投递 P0，再同步冻结旧步骤。事件总线把消息交给会话，模型选定工具后先关闭聊天轮次，批次完成后投递 P1，回到同一总线。会话校验批次后唤醒模型，直到可直接提交答案。</desc>
         <defs>
           <marker id="blue-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L6 3.5L0 7Z" fill="#255ace"/></marker>
           <marker id="green-arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0L6 3.5L0 7Z" fill="#087764"/></marker>
@@ -328,9 +328,9 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
           <path stroke="#516783" marker-end="url(#end-arrow)" d="M850 216H916"/>
         </g>
         <g class="labels-svg">
-          <text x="284" y="41" fill="#ad3343">① 先检查</text>
+          <text x="284" y="41" fill="#ad3343">② 再冻结</text>
           <text x="597" y="41" fill="#ad3343">改口或停止</text>
-          <text x="207" y="124" fill="#255ace">② 再投递 P0</text>
+          <text x="207" y="124" fill="#255ace">① 先投递 P0</text>
           <text x="284" y="203">按优先级</text>
           <text x="594" y="203">启动 / 恢复</text>
           <text x="882" y="203" fill="#516783">答完</text>
@@ -345,12 +345,12 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
         </g>
         <g transform="translate(441 56)">
           <rect class="box" x="-100" y="-36" width="200" height="72" rx="12" style="fill:#fff2f2;stroke:#ecadb3"/>
-          <text class="big" y="-5" style="fill:#ad3343">同步判断中断</text><text class="small mono" y="19">interrupt()</text>
+          <text class="big" y="-5" style="fill:#ad3343">冻结当前步骤</text><text class="small mono" y="19">interrupt()</text>
         </g>
         <g transform="translate(832 56)">
           <rect x="-179" y="-36" width="358" height="72" rx="12" fill="#fff2f2" stroke="#ecadb3"/>
-          <text class="big" y="-5" style="fill:#ad3343">旧工作 A 失去提交权</text>
-          <text class="small" y="19">冻结旧输出，取消等待，忽略迟到结果</text>
+          <text class="big" y="-5" style="fill:#ad3343">旧步骤失去提交权</text>
+          <text class="small" y="19">保留 Loop，推理默认最多再等 500 毫秒</text>
         </g>
         <g transform="translate(128 216)">
           <rect x="-100" y="-39" width="200" height="78" rx="12" fill="#2458c8"/>
@@ -382,28 +382,28 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
         <text class="small" x="441" y="338">工具执行时，聊天框空闲，用户仍可插话</text>
       </svg>
       <div class="mobile-flow">
-        <div class="mobile-input"><b>新消息进入收件箱</b><span>① 同步检查是否要中断旧工作<br>② 再投递 P0 用户事件</span></div>
+        <div class="mobile-input"><b>新消息进入收件箱</b><span>① 投递 P0 用户事件<br>② 冻结旧步骤，保留当前 Loop</span></div>
         <div class="mobile-cycle">
           <div>会话事件总线 · P0 优先</div>
           <div>认领输入或校验批次</div>
           <div>模型推理 → 答完则结束</div>
           <div>有工具调用 → 释放聊天框</div>
-          <div>后台依次执行工具</div>
+          <div>按 DSH 声明并行执行</div>
           <div>投递 P1 完成事件</div>
           <span>回到总线 ↑</span>
         </div>
       </div>
     </div>
     <figcaption class="legend">
-      <div><strong><b>P0</b>用户交互</strong>用户消息优先出队。判断是否打断旧工作的动作在消息入队前就已发生。</div>
+      <div><strong><b>P0</b>用户交互</strong>用户消息优先出队。入队后同步冻结旧步骤的输出和待提交调用。</div>
       <div><strong><b>P1</b>执行结果</strong><code>adaptive.tools_settled</code> 回到总线。运行时核对当前工作和批次编号，同一批次只消费一次。</div>
       <div><strong><b>P2</b>后台进度</strong>同一任务、执行和事件类型的待处理进度会合并。更新进度本身不会唤醒主模型。</div>
     </figcaption>
   </figure>
-  <aside><strong>哪些文字会发到聊天框？</strong>每次推理结束后再判断。随工具调用产生的正文放在「运行状态 → 活动记录 → 过程说明」，最终回答整段发到聊天框。模型可以用 <code>reply_user</code> 提前报告重要发现。若同时设置 <code>waitForUser=true</code>，Agent 会停下等你回答，同批操作不会执行。</aside>
+  <aside><strong>哪些文字会发到聊天框？</strong>每次推理结束后再判断。随工具调用产生的正文显示在「运行状态」的事件流中，最终回答整段发到聊天框。模型可以用 <code>reply_user</code> 提前报告重要发现。若同时设置 <code>waitForUser=true</code>，Agent 会停下等你回答，同批操作不会执行。</aside>
   <div class="pair" id="turns">
     <div><h3>分段 · 默认</h3><p><code>Turn 1</code> 选工具 → 释放聊天框 → 后台执行 → <code>Turn 2</code> 提交结论。中途有需要显示的消息时也会开新轮次。</p></div>
-    <div><h3>整轮 · 一个 Turn</h3><p><code>Step 1</code> 选工具并等回执 → <code>Step 2</code> 核对证据 → <code>Step 3</code> 回复。聊天框保持运行，问进度沿用当前步，改方向时中断旧轮次。</p></div>
+    <div><h3>整轮 · 一个 Turn</h3><p><code>Step 1</code> 选工具并等回执 → <code>Step 2</code> 核对证据 → <code>Step 3</code> 回复。聊天框保持运行，问进度或改方向都沿用同一 Loop。</p></div>
   </div>
 </section>
 
@@ -417,11 +417,11 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
     <div><h3>④ 继续或收尾</h3><p>有工具结果时回到①，重新读取宿主上下文。给出答复后运行 <code>agent/turn-stopping</code>，若插件追加了下一步消息，可以继续当前 Turn。</p></div>
   </div>
   <details style="margin-top:20px"><summary>可选增强 · Coding Harness 如何接入？</summary>
-    <p>在「DSH 对话轮次」选择「实验 · Coding Harness + 原生 Hooks」。该 Bot 的私聊和工作区实时会话使用 <code>coding</code> 预设。切换预设或工具加载方式后，新会话直接使用设置，已有会话重启 DSH 后生效。</p>
-    <p><strong>按需加载</strong>　第一步用 <code>tool_search</code> 搜索，第二步直接调用已解锁工具，第三步读取结果。每步都检查当前会话权限。也可以选择直接加载。其他 Agent 继续使用自己的加载方式。</p>
-    <p><strong>压缩期间仍可插话</strong>　压缩可能延后首次回复。问进度时，调度器直接回应。改变目标或停止时，调度器取消旧步骤，迟到的摘要不再写回。已发出的外部操作仍需核实结果。</p>
+    <p>在「设置 → Coding Harness」统一控制。Bot 跟随 Agent 的工具加载配置。旧版 Coding 轮次自动转为原生模式。</p>
+    <p><strong>按需加载</strong>　用 <code>tool_search</code> 搜索后，按设置通过 <code>call_deferred_tool</code> 或原生工具调用。每一步都检查会话权限。</p>
+    <p><strong>原生模式下压缩期间仍可插话</strong>　压缩可能延后首次回复。进度与其他插话都交给主模型。调度器取消旧步骤，迟到的摘要不再写回。已发出的外部操作仍需核实结果。</p>
   </details>
-  <aside><strong>启用前请留意记录范围。</strong>工具参数、结果和截图引用会进入 DSH 会话，已配置的 Hooks 可以读取。普通过程说明仍留在活动记录。切换模式不会清除历史。</aside>
+  <aside><strong>启用前请留意记录范围。</strong>工具参数、结果和截图引用会进入 DSH 会话，已配置的 Hooks 可以读取。普通过程说明仍留在「运行状态」中。切换模式不会清除历史。</aside>
 </section>
 <section id="interrupt">
   <div class="heading"><span class="num">02</span><h2>一句插话，什么时候会改变方向？</h2></div>
@@ -462,19 +462,19 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
       <tbody>
         <tr><td>上一项工作已结束</td><td>正常发起下一次对话。即使两条消息只相隔一秒，也只影响连续交互档位。</td><td><span class="tag idle">不加入</span></td></tr>
         <tr><td>前台正在推理或输出</td><td>用户补充「先只看后端」。立即冻结旧输出和新调用，推理中的旧请求默认最多再等 500 毫秒。已生成的未发送草稿只供下一轮核对。</td><td><span class="tag model">首轮加入</span></td></tr>
-        <tr><td>工具运行中，或后台正在推理</td><td>用户单独问「进展如何了」。识别为纯进度查询时，运行时读取状态直接回答，保留原工作。若结果同时到达，先答进度再继续。</td><td><span class="tag idle">不调用模型</span></td></tr>
-        <tr><td>同一等待阶段，收到其他要求</td><td>取消旧等待和未执行的后续调用，用新输入重新判断。先前已确认的结果仍可参考，结果未知的操作需要先核实。</td><td><span class="tag model">首轮加入</span></td></tr>
+        <tr><td>工具运行中，或后台正在推理</td><td>问「进展如何了」时，主模型根据已有证据回答并继续工作。只剩等待时显示「等待后台结果」，用户可随时再插话。</td><td><span class="tag model">首轮加入</span></td></tr>
+        <tr><td>同一等待阶段，收到其他要求</td><td>立即冻结后续调用。工具立即交回已有结果和后台编号，后台推理默认最多再等 500 毫秒。先前已确认的结果仍可参考，结果未知的操作需要先核实。</td><td><span class="tag model">首轮加入</span></td></tr>
         <tr><td>点击运行栏「停止本轮」或发送「停止」</td><td>聊天框空闲时也能停止后台循环。迟到的工具结果不能唤醒旧工作，已派发的独立任务继续执行。</td><td><span class="tag idle">不加入</span></td></tr>
       </tbody>
     </table>
   </div>
   <div class="note">
     <h3>模型看到的插话提醒 <span class="tag chat">仅一次</span></h3>
-    <p>运行时标记打断旧工作的那条用户消息。认领消息后，把提醒附到新请求的系统提示里，用户原话保留在用户消息中。后续工具回执不会重复添加，聊天记录中也不会出现一条调试消息。</p>
-    <details><summary>查看当前提示词原文</summary><blockquote id="reminder">用户在处理过程中发来了新消息。先回应最新诉求。若用户纠正方向或补充约束，简短说明将如何调整，并按新要求行动。若只是追问进展或已有结论，先依据现有证据回答，说明仍未确认的部分，不要为回答进度而重做调查。若还需较长时间，先给出有用的阶段性反馈，再继续仍获授权的工作。不要复述这条提示。</blockquote></details>
+    <p>运行时标记打断旧步骤的那条用户消息。认领消息后，把提醒附到新请求的系统提示里，用户原话保留在用户消息中。后续工具回执不会重复添加，聊天记录中也不会出现一条调试消息。</p>
+    <details><summary>查看当前提示词原文</summary><blockquote id="reminder">用户在处理过程中发来了新消息。结合原目标、已有回执和最新要求，自行决定是否立即回复、调整方向或继续工作。用户追问进度、问题或要求先回答时，先用 reply_user 根据已知事实说明进展、阻塞和下一步，再继续未完成的原目标。证据不足也先说明已知情况。不要重复已完成的操作。</blockquote></details>
   </div>
   <div class="pair">
-    <div><h3>怎样算只问进度？</h3><p>运行时按短语识别。「进展如何了」可以直接读状态。「后端端口查到了吗」需要判断具体证据，会作为新输入处理。中断时未发出的草稿和可用回执能传给模型，半截参数和迟到文字会丢弃。</p></div>
+    <div><h3>插话会立即收到答复吗？</h3><p>进度问题和普通插话均直接交给下一次主模型推理，由它决定立即回复、调整方向或先查证。不再额外请求模型分类。停止命令立即生效。</p></div>
     <div><h3>什么无法撤销？</h3><p>已发出的命令可能已经修改文件或外部状态。停止只能阻止继续推进。对结果未知的操作，应先检查实际状态，再决定下一步。</p></div>
   </div>
 </section>
@@ -520,7 +520,7 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
   <p class="lead">一次工具批次完成后，Agent 可能继续推理，也可能直接向用户交付结果。实现没有统一的轮数上限，一直有新证据时可以持续工作。</p>
   <div class="panel ends">
     <div><h3>直接回答</h3><p>模型返回文字且没有新的实际工具调用，通常提交回复并结束。单独申请深入复核时可以继续一次 High。普通请求首次完全空答时也可尝试一次 High。</p></div>
-    <div><h3>多任务协作</h3><p>最急或需要你参与的目标留在现场。其余独立工作交给 DSH 任务板，拿到派发回执就继续现场目标，最终回复附上卡片。个人待办走专用入口。</p></div>
+    <div><h3>多任务协作</h3><p>最急或需要你参与的目标留在现场。其余独立工作交给 DSH 任务板，拿到派发回执就继续现场目标。可以先整理文档，再把路径和回执写进本人待办。独立的任务写入可以和普通工具同批执行，派单时尽量保留用户原话，允许概括。工具执行前不再单独请求模型核对范围，宿主工具沿用 DSH 的权限和审批。</p></div>
     <div><h3>重复无进展</h3><p>相同工具和相同参数通常会被拦截，允许刷新的 AIF 查询除外。默认连续 3 批无进展后请求 High，若第 4 批仍无进展则停止。新进展会重置连续尝试计数。</p></div>
     <div><h3>中止或失败</h3><p>用户停止、会话释放会使旧工作失效。模型报告长度截断时会丢弃该次生成的调用并尝试恢复一次。仍被截断时停止，避免执行不完整的参数。</p></div>
   </div>
@@ -554,8 +554,8 @@ const byId = id => document.getElementById(id);
 // Each column describes one moment, rather than a measured duration.
 const initial = [
   ['收到请求','运行中','准备上下文','—','user.message · P0','先认领消息','运行时把消息放入当前会话的收件箱。主模型读取最近对话、任务和可用工具。','用户','帮我检查前后端配置。'],
-  ['选择工具','运行中','推理中','待提交','turn/start','模型决定查哪些资料','暂存正文，等模型选好工具后移入活动记录。这段文字不会发到聊天框。','过程说明 · 仅运行面板','我先核对前端的接口地址，再看后端监听端口。'],
-  ['后台执行','空闲','等待回执','执行中','turn/end → dispatch','这次回复已结束，检查还在继续','工具开始执行时，聊天框已可接收新消息。同一批工具按顺序运行，参数和结果可在运行状态栏查看。','运行状态 · 示例','pwsh　正在读取前端配置，下一步检查后端端口。']
+  ['选择工具','运行中','推理中','待提交','turn/start','模型决定查哪些资料','暂存正文，等模型选好工具后在「运行状态」中显示。这段文字不会发到聊天框。','过程说明 · 仅运行面板','我先核对前端的接口地址，再看后端监听端口。'],
+  ['后台执行','空闲','等待回执','执行中','turn/end → dispatch','这次回复已结束，检查还在继续','工具开始执行时，聊天框已可接收新消息。允许并行的工具同时运行，可转后台的工具默认最多等 10 秒。展开工具记录可刷新输出或停止后台工作。','运行状态 · 示例','pwsh　正在读取前端配置，下一步检查后端端口。']
 ];
 const ready = ['回执就绪','空闲','等待唤醒','已返回','adaptive.tools_settled · P1','核对这批结果是否仍然有效','运行时核对批次编号和当前工作。只有匹配且尚未消费的批次才能推进。','工具回执 · 示例','前端请求端口 8080，后端监听端口 8081。'];
 const infer = ['整理结果','空闲','推理中','已返回','resume → startInference','等本次推理结束再决定是否发消息','证据已送回主模型。模型整理结果期间，聊天框继续保持空闲。如果只产生工具调用，下一批工具直接进入后台。','运行状态 · 示例','正在对照两个端口，等待本次推理完成。'];
@@ -563,11 +563,11 @@ const report = ['汇报结论','提交结论','已返回','—','assistant/messa
 const scenes = [
   [...initial,ready,infer,report],
   [...initial,
-    ['问进度','快速回复','等待回执','执行中','user.message · P0','读状态，原来的工具继续跑','用户单独问「进展如何了？」。运行时从当前工作读取计数、工具名和耗时，直接回一条消息，无需另开模型请求。','运行时 · 示例','1 次工具调用已返回。正在执行 pwsh，本轮已用 6 秒。'],
-    ['继续处理','空闲','推理中','已返回','adaptive.tools_settled · P1','进度回复不会替代原目标','后台工具返回后，模型继续处理先前的配置检查。若进度查询与回执同时到达，先答进度，再消费回执。','运行状态 · 示例','原批次已返回，正在对照结果。'],report],
+    ['问进度','阶段反馈','等待事件','后台执行','user.message · P0','主模型回复后继续等待','模型结合已有回执回答进度，并用 wait_for_jobs 等待任务结束。当前 Loop 保持运行，期间不轮询。默认等 5 分钟后复核进展，单次最长 10 分钟。','reply_user · 示例','配置文件已核对，端口检查还在运行。'],
+    ['继续处理','空闲','推理中','已返回','job settled','进度回复不会替代原目标','后台工具返回后，模型在同一 Loop 继续处理先前的配置检查。','运行状态 · 示例','后台结果已返回，正在核对。'],report],
   [...initial,
-    ['补充要求','运行中','读取补充','取消旧批','interrupt → cancel','新要求优先','旧批次收到取消信号，尚未发出的调用不再继续。已执行但结果不明的操作要先核实，不能直接重放。','用户','先只看后端，前端暂时不用查。'],
-    ['调整方向','阶段反馈','已返回','待提交','feedbackReminder','只提醒这一次','用户原话照常进入对话。下一次推理提醒模型优先处理最新要求。这里模型用 reply_user 告知调整，再执行新批次。','reply_user · 示例','我会只检查后端监听端口，先确认已有结果。'],
+    ['补充要求','运行中','读取补充','取消旧批','P0 → interrupt','新要求优先','旧批次收到取消信号，尚未发出的调用不再继续。已执行但结果不明的操作要先核实，不能直接重放。','用户','先只看后端，前端暂时不用查。'],
+    ['调整方向','阶段反馈','已返回','待提交','feedbackReminder','只提醒这一次','用户原话照常进入对话。下一次推理提醒模型自行决定回复时机。这里模型用 reply_user 告知调整，再执行新批次。','reply_user · 示例','我会只检查后端监听端口，先确认已有结果。'],
     ['新批执行','空闲','等待回执','执行中','dispatch · 新批次','按新的范围推进','模型提交符合新要求的调用，聊天轮次再次结束。旧工具即使此时返回，也不能覆盖新工作的结果。','运行状态 · 示例','pwsh　正在检查后端监听端口。']],
   [...initial,
     ['收到停止','快速回复','—','请求取消','interrupt → cancel','立即让旧工作失效','明确的停止指令由运行时直接处理。取消信号传到正在执行的工具，后续调用不会再启动。','用户','停止'],
@@ -686,14 +686,14 @@ const seqCases=[
     rows:[
       [1,3,'a','A · 已开始检查前后端配置，聊天框空闲'],
       [0,1,'b','「改成只看后端」'],
-      [1,3,'stop','① 立即作废 A，向正在执行的工具发出取消信号'],
+      [1,3,'stop','① 保留结果，支持后台的调用转入后台'],
       [1,2,'b','② 认领 P0，按新要求启动 B'],
-      [3,1,'drop','A 迟到的回执 · 当前工作已是 B，丢弃'],
+      [3,1,'drop','A 的后台结果 · 放入下一步，不打断 B'],
       [2,1,'b','B · 只核对后端配置'],
       [1,0,'b','提交 B 的回复']
     ],
-    title:'B 已接手，A 的迟到回执无法再次唤醒模型。',
-    note:'调度器先撤销 A 的提交权，再处理新消息。工具返回时会核对当前工作。即使 A 的完成事件已经入队，消费时还会再核对批次编号。'
+    title:'B 收到已有结果和后台编号，决定下一步。',
+    note:'工具等待立即结束。已启动且可转入后台的工作不重跑，未启动的操作不再发出。后台工作完成后可合并通知。'
   },
   {
     rows:[
@@ -706,24 +706,24 @@ const seqCases=[
       [1,0,'b','提交 B 的回复']
     ],
     title:'冻结旧输出立即生效，取消请求有等待上限。',
-    note:'前台推理默认最多再等 500 毫秒，底层流即使继续返回，也不能追加文字或执行草稿。未发送草稿仅供下一轮核对。B 的首轮提示提醒模型优先回应新要求。'
+    note:'前后台推理默认最多再等 500 毫秒，底层流即使继续返回，也不能追加文字或执行草稿。未发送草稿仅供下一轮核对。B 的首轮提示提醒模型自行决定回复时机。'
   },
   {
     rows:[
       [1,3,'a','A · 已交给工具执行，聊天框空闲'],
       [0,1,'a','「进展如何了？」'],
-      [1,0,'a','直接回答「正在执行 pwsh」'],
-      [3,1,'a','A · 工具完成，投递 P1 事件'],
+      [1,0,'a','主模型汇报进度，Loop 等待后台结果'],
+      [3,1,'a','A · 工具完成，发出完成通知'],
       [1,2,'a','核对 A 的批次，唤醒原推理'],
       [2,1,'a','A · 生成检查结论'],
       [1,0,'a','提交 A 的结果']
     ],
     title:'原工作 A 继续执行，没有创建 B。',
-    note:'工具运行或后台推理期间，纯进度问句直接读取状态。若回执同时到达，调度器先答进度再消费回执。不会额外请求模型，也不会加入插话提醒。'
+    note:'进度问题交给主模型。等待后台结果时运行栏仍显示处理中，任务完成或用户插话时立即继续。默认等 5 分钟后复核，单次最长 10 分钟，可再次等待。'
   },
   {
     rows:[
-      [1,3,'a','A · 同批工具正在按序执行'],
+      [1,3,'a','A · 同批工具正在执行'],
       [0,1,'stop','「停止」'],
       [1,3,'stop','立即使 A 失效，撤销等待并取消后续调用'],
       [1,0,'stop','运行时直接确认停止'],

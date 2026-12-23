@@ -33,9 +33,9 @@ export function toolContent(message) {
     b?.type === 'image' ? ['[图片]'] : b?.type === 'file' ? ['[文件]'] : []).join('\n')
 }
 
-export async function traceCall(trace, source, call, signal, run, failed) {
+export async function traceCall(trace, source, call, signal, run, failed, id) {
   if (!trace) return run()
-  const finish = trace.start(source, call)
+  const finish = trace.start(source, call, undefined, id)
   try {
     const value = await run()
     finish(value, signal?.aborted ? 'stopped' : failed?.(value) ? 'error' : 'success')
@@ -46,15 +46,15 @@ export async function traceCall(trace, source, call, signal, run, failed) {
   }
 }
 
-export function createToolTrace(publish) {
+export function createToolTrace(publish, nextOrder) {
   const calls = new Map()
   const notes = new Map()
-  function start(source, call, taskId) {
-    const id = randomUUID()
-    const row = {id, source, taskId, name:String(call.name || 'tool').slice(0,120), startedAt:Date.now(), status:'running'}
+  function start(source, call, taskId, id = randomUUID()) {
+    const row = {id, source, taskId, name:String(call.name || 'tool').slice(0,120), startedAt:Date.now(), status:'running',
+      ...(nextOrder && {order:nextOrder()})}
     if (calls.size >= 40) {
-      const oldest = [...calls.values()].find(c => c.row.status !== 'running') || calls.values().next().value
-      calls.delete(oldest.row.id)
+      const oldest = [...calls.values()].find(c => !['running','background'].includes(c.row.status))
+      if (oldest) calls.delete(oldest.row.id)
     }
     calls.set(id, {row, args:display(call.args), result:''})
     publish()
@@ -68,6 +68,21 @@ export function createToolTrace(publish) {
   }
   return {
     start,
+    background(id,jobId,peek) {
+      const item = calls.get(id)
+      if (!item) return
+      item.row = {...item.row,status:'background',jobId}
+      item.peek = peek
+      publish()
+    },
+    settled(id,status) {
+      const item = calls.get(id)
+      if (item?.row.status!=='background') return
+      item.result = display(item.peek())
+      delete item.peek
+      item.row = {...item.row,status,elapsed:Date.now()-item.row.startedAt}
+      publish()
+    },
     // Model narration is only retrieved on demand by this session's UI.
     // Keep it separate from tool calls, including their counts and limits.
     note(text) {
@@ -82,7 +97,7 @@ export function createToolTrace(publish) {
       const item = calls.get(id)
       if (!item) return null
       const {args,result,row:{status}} = item
-      return {args,result,status}
+      return {args,result:item.peek ? display(item.peek()) : result,status}
     },
     clear() { calls.clear(); notes.clear() },
   }

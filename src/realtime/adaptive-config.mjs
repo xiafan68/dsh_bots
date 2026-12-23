@@ -1,8 +1,12 @@
 // Shared by the settings form and the store. Tool execution and queue time
 // are deliberately outside the inference clock.
+export const jobWaitField = { key:'jobWaitSeconds', label:'后台等待复核间隔', unit:'秒', min:1, max:600, initial:300 }
 export const adaptiveFields = [
   { key:'interactiveSeconds', label:'连续交互间隔', unit:'秒', min:0, max:300, initial:8 },
   { key:'interruptMs', label:'插话等待上限', unit:'毫秒', min:0, max:3000, initial:500 },
+  { key:'toolWaitSeconds', label:'工具前台等待上限', unit:'秒', min:1, max:600, initial:10 },
+  jobWaitField,
+  { key:'toolConcurrency', label:'工具最大并发数', unit:'个', min:0, max:64, initial:0 },
   { key:'lowRounds', label:'连续低强度', unit:'轮', min:1, max:100, initial:10 },
   { key:'inferenceSeconds', label:'累计推理时间', unit:'秒', min:1, max:3600, initial:30 },
   { key:'failures', label:'连续工具失败', unit:'次', min:1, max:10, initial:2 },
@@ -12,8 +16,8 @@ const efforts = ['low','medium','high']
 export function normalizeAdaptive(input = {}) {
   const result = {
     enabled:input.enabled === true,
-    turnMode:['loop','native','coding'].includes(input.turnMode) ? input.turnMode : 'split',
-    ...(input.turnMode==='coding' && {codingLazy:input.codingLazy!==false}),
+    // The retired Coding option used native DSH steps. Loading now follows the Agent.
+    turnMode:input.turnMode==='coding' ? 'native' : ['loop','native'].includes(input.turnMode) ? input.turnMode : 'split',
     defaultEffort:efforts.includes(input.defaultEffort) ? input.defaultEffort : 'medium',
     interactiveEffort:efforts.includes(input.interactiveEffort) ? input.interactiveEffort : 'low',
     provider:typeof input.provider === 'string' ? input.provider.trim() : '',

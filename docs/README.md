@@ -4,6 +4,7 @@
 
 | 页面 | 讲什么 | 适合谁读 |
 | --- | --- | --- |
+| [Bots 优化方案](optimization/README.md) | 六个优化方向的现状、目标、边界和验收场景 | 规划、实现或验证 Realtime Bot 与 Coding Harness 改进的人 |
 | [Realtime Bot 运行图解](realtime-agent.html) | 单模型自适应推理的交互时间线、工具回执、插话提醒与强度模拟。下载或在本地用浏览器打开 | 想看懂聊天与后台工作如何协同的人 |
 | [requirements.md](requirements.md) | 需求文档（草案 v0.2）：要解决什么问题、边界在哪、参考了哪个实现 | 想知道「为什么长这样」的人 |
 | [implementation-notes.md](implementation-notes.md) | 实现笔记 v1：这一版怎么搭的、踩过哪些坑、下一轮从哪接 | 接手维护代码的人 |

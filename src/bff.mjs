@@ -381,6 +381,25 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
         return sendJson(res, 200, { ok:true })
       }
 
+      if (path === '/realtime/tool/stop' && method === 'POST') {
+        const {conversationId,jobId,id} = await readBody(req)
+        const rt = realtime || service.realtime?.()
+        if (typeof conversationId!=='string' || conversationId.startsWith('room:') ||
+            typeof jobId!=='string' || typeof id!=='string' ||
+            !rt?.getAgent?.(conversationId)?.backgroundTools?.stop(jobId,id))
+          return sendJson(res,409,{error:'后台工具已结束或不属于本次对话。'})
+        return sendJson(res,200,{ok:true})
+      }
+
+      if (path === '/realtime/loop/queue' && method === 'POST') {
+        const {conversationId,loopId,text,removeId} = await readBody(req)
+        const rt = realtime || service.realtime?.()
+        if (typeof conversationId!=='string' || conversationId.startsWith('room:') ||
+            typeof loopId!=='string' || !rt?.getAgent?.(conversationId)?.queueInput?.(loopId,text,removeId))
+          return sendJson(res,409,{error:'本轮已结束、消息已取走或内容无效。'})
+        return sendJson(res,200,{ok:true})
+      }
+
       if (path === '/realtime/loop/stop' && method === 'POST') {
         const { conversationId, loopId } = await readBody(req)
         const rt = realtime || service.realtime?.()

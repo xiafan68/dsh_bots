@@ -18,7 +18,7 @@ const ORCHESTRATOR_DENY = ['session_list', 'session_get']
 // Presets whose tool catalog strips task_* tools (e.g. chat's allowlist) or
 // omits local shell/filesystem tools. Bot sessions must not inherit them when
 // the user switches the global UI default to a lightweight chat mode.
-const RESTRICTED_PRESETS = new Set(['chat', 'minimal'])
+const RESTRICTED_PRESETS = new Set(['chat', 'minimal', 'coding'])
 
 const ROLE_ORCHESTRATOR = `你是这台 DSH 里的**主控 bot**（私人助理）。用户大多数时候只跟你说话。
 

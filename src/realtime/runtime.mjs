@@ -448,6 +448,7 @@ export function createRealtimeRuntime({
 
       const entry = { sessionId, agent, session, data, detachAgent, detachSession, botId: bot.id, workspaceId, kind }
       liveSessions.set(sessionId, entry)
+      if (restore) agent.backgroundTools?.restore()
       return entry
     } catch (err) {
       // Leave no half-registered session/agent behind when binding fails.

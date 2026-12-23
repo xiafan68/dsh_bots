@@ -44,6 +44,7 @@
     "docs/realtime-experiments.md",
     "docs/realtime-supervisor.md",
     "docs/realtime-adaptive.md",
+    "docs/optimization",
     "scripts/eval-realtime.mjs"
   ],
   "license": "MIT",

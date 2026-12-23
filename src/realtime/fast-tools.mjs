@@ -73,7 +73,7 @@ const catalog = Object.freeze([
           properties: {
             ...JOB.parameters.properties,
             title: { type:'string', description:'可省略。仅用于显示，不添加实施细节。' },
-            brief: { type:'string', description:'必须逐字复制对应任务在用户消息中的原文片段，不改写，不加背景、标准或推测。' },
+            brief: { type:'string', description:'尽可能带上用户原话，可忠实概括，保留明确约束，不添加新要求。' },
           },
         },
       },
@@ -189,6 +189,13 @@ export const PERSONAL_TASK = {
   description:'在当前工作区创建一条由用户本人负责的待办。标题写用户要做的事，时间和原始要求由系统保存。不执行、不派给 Bot。',
   parameters:{type:'object',additionalProperties:false,required:['title'],properties:{title:{type:'string',minLength:1,maxLength:100}}},
 }
+export const ADAPTIVE_PERSONAL_TASK = {
+  ...PERSONAL_TASK,
+  description:'用户明确要求为本人创建一条待办时调用。负责人固定为本人，不启动执行。需要文档时先完成文档，再把真实路径和回执编号写入 brief。原始要求由系统另行保留。',
+  parameters:{...PERSONAL_TASK.parameters,properties:{...PERSONAL_TASK.parameters.properties,
+    brief:{type:'string',minLength:1,maxLength:12000,description:'待办详情和经核实的文档路径、回执、要点，不得编造。'},
+  }},
+}
 export const isTaskWrite = name => /^fast_task_(personal|submit|batch|steer|cancel|revise)$/.test(name)
 export const SLOW_TASK_SCHEMAS = Object.freeze(catalog.filter(t => isTaskWrite(t.name)))
 export const FAST_TOOL_SCHEMAS = Object.freeze(catalog.filter(t => !isTaskWrite(t.name) && t.name !== 'fast_task_session'))
@@ -254,13 +261,14 @@ async function executeTool(name, rawArgs, env) {
         const text = env.userFeedback?.trim()
         const id = args.task_id
         if (!text || typeof id !== 'string' || !/^T-\d+$/.test(id) ||
-            !/(?:留言|评论|备注|反馈)/.test(text) || /(?:查看|看看|读|显示|列出|有没有|什么).{0,12}(?:留言|评论|备注|反馈)/.test(text) ||
-            /(?:不用|不要|别|禁止|无需).{0,8}(?:留言|评论|备注|反馈)/.test(text) ||
+            (!env.adaptive && (!/(?:留言|评论|备注|反馈)/.test(text) || /(?:查看|看看|读|显示|列出|有没有|什么).{0,12}(?:留言|评论|备注|反馈)/.test(text) ||
+            /(?:不用|不要|别|禁止|无需).{0,8}(?:留言|评论|备注|反馈)/.test(text))) ||
             (text.match(/T-\d+/gi) || []).some(value => value.toUpperCase() !== id)) return '没有明确的留言要求，未添加评论。'
         const task = await store.getTask(id)
         if (!task || task.conversationId !== conversationId || env.live?.() === false) return '当前对话无法评论此任务。'
-        const comment = await store.addComment(id, bot.id, text, {kind:'bot',id:bot.id,name:bot.name})
-        if (!comment) return '未能添加评论。'
+        const comment = await store.addComment(id, bot.id, text, {kind:'bot',id:bot.id,name:bot.name},
+          {current:env.live,expectedUpdatedAt:env.expectedUpdatedAt})
+        if (!comment) return '要求或任务已变化，未添加评论。'
         env.onTask?.(id)
         return '已在 ' + id + ' 留下用户原话，未更改执行要求。'
       }
@@ -302,7 +310,8 @@ async function executeTool(name, rawArgs, env) {
         const {task,created} = receipt
         env.onTask?.(task.id,false,task)
         return (created ? '已添加本人待办 ' : '已有本人待办，未重复创建 ') + task.id + '「' + task.title + '」' +
-          (request.week ? '，计划在 ' + request.week + ' 处理' : '') + '。'
+          (request.week ? '，计划在 ' + request.week + ' 处理' : '') + '。' +
+          (created && request.details && request.details!==request.text ? '\n\n'+request.details : '')
       }
 
       case 'fast_task_submit': {

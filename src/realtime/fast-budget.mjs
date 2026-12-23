@@ -6,6 +6,7 @@ import { traceCall } from './tool-trace.mjs'
 import { randomUUID } from 'node:crypto'
 import { inspectRequest, isAttentionQuestion, isGoalQuestion, isProgressQuestion, isToolListQuestion } from './progress.mjs'
 import { createWorkManager, runStep } from './work-manager.mjs'
+import { toolTarget } from './host-tools.mjs'
 import { previewRequest } from './deliverables.mjs'
 import { isDeepStrictEqual } from 'node:util'
 import { createEventEnvelope, EVENT_TYPES } from './envelope.mjs'
@@ -55,60 +56,61 @@ export const DELEGATE = {
   parameters: { type: 'object', properties: { note: { type: 'string', description: '待解决的问题和阶段性发现' } } },
 }
 
-// Enforce explicit discussion-only instructions even if the provider emits
-// a conflicting task call. Never infer permission to execute from keywords.
-export function discussionOnly(text) {
+export function copiedTranscript(text) {
   // A copied chat can start with a verbatim user command followed by the
   // rendered activity log. It is evidence for discussion, not a new order.
-  if (/[\r\n]/.test(text) && /<fast_(?:attention|task_\w+|supervision)\b|已完成[，,]\s*用时\s*\d/i.test(text)) return true
+  return /[\r\n]/.test(text) && /<fast_(?:attention|task_\w+|supervision)\b|已完成[，,]\s*用时\s*\d/i.test(text)
+}
+
+export function discussionOnly(text) {
+  if (copiedTranscript(text)) return true
   return /(?:^|[，。！？、,!?\s])(?:请)?(?:先)?(?:只(?:需|要)?(?:讨论|分析|解释|给建议|给方案)|(?:先别|不要|不用|禁止)(?:动手|执行|派单|建任务|创建任务)(?=$|[，。！？、,!?\s]))/.test(String(text || ''))
 }
 
-export function routeToolCalls(text, calls, {focus} = {}) {
-  calls = calls.flatMap(tc => {
-    if (tc.name !== 'fast_task_batch') return [tc]
-    const jobs = tc.args?.jobs
-    // Keep independently assigned briefs grounded in the user's own words.
-    // A guessed acceptance criterion must not become an executor instruction.
-    const source = String(text || '').trim()
-    const invalid = [{ name: 'fast_invalid_batch', args: {} }]
-    if (!Array.isArray(jobs) || jobs.length < (focus ? 1 : 2)) return invalid
-    const { common, count } = sharedRequirement(source)
-    const compact = value => value.replace(/\s+/g, '').replace(/[，,。；;]+$/, '')
-    if (count !== undefined && jobs.length + (focus ? 1 : 0) !== count) return invalid
-    const goals = compact(common ? source.slice(0, common.index) : source)
-    const shared = common && compact(common[2])
-    const seen = new Set()
-    if (focus) {
-      const local = compact(focus)
-      if (!local || !goals.includes(local)) return invalid
-      seen.add(local)
-    }
-    const tasks = []
-    for (const job of jobs) {
-      if (typeof job?.brief !== 'string') return invalid
-      let brief = job.brief.trim()
-      if (shared) {
-        brief = brief.replace(/[，,。；;]+$/, '')
-        for (const suffix of [common[1] + common[2], shared, '(' + shared + ')', '（' + shared + '）']) {
-          if (!brief.endsWith(suffix)) continue
-          const rest = brief.slice(0, -suffix.length).trimEnd()
-          if (!/^[（(]/.test(suffix) && !/[，,。；;:\n：]$/.test(rest)) continue
-          brief = rest.replace(/[，,。；;:\n：]+$/, '').trim()
-          break
-        }
+export function expandTaskBatch(tc,{focus,common,count,sharedText}={}) {
+  const jobs = tc.args?.jobs
+  // Keep batch shape and duplicate checks independent of the model's wording.
+  const invalid = [{ name: 'fast_invalid_batch', args: {} }]
+  if (!Array.isArray(jobs) || jobs.length < (focus ? 1 : 2)) return invalid
+  const compact = value => value.replace(/\s+/g, '').replace(/[，,。；;]+$/, '')
+  if (count !== undefined && jobs.length + (focus ? 1 : 0) !== count) return invalid
+  if (sharedText!==undefined && (typeof sharedText!=='string' || !sharedText.trim())) return invalid
+  const shared = common && compact(common[2])
+  const constraint = sharedText?.trim() || common?.[2]?.trim()
+  const seen = new Set()
+  if (focus) {
+    const local = compact(focus)
+    if (!local) return invalid
+    seen.add(local)
+  }
+  const tasks = []
+  for (const job of jobs) {
+    if (typeof job?.brief !== 'string') return invalid
+    let brief = job.brief.trim()
+    if (shared) {
+      brief = brief.replace(/[，,。；;]+$/, '')
+      for (const suffix of [common[1] + common[2], shared, '(' + shared + ')', '（' + shared + '）']) {
+        if (!brief.endsWith(suffix)) continue
+        const rest = brief.slice(0, -suffix.length).trimEnd()
+        if (!/^[（(]/.test(suffix) && !/[，,。；;:\n：]$/.test(rest)) continue
+        brief = rest.replace(/[，,。；;:\n：]+$/, '').trim()
+        break
       }
-      const goal = compact(brief)
-      if (!goal || !goals.includes(goal) || seen.has(goal)) return invalid
-      if (focus && [...seen].some(s => goal.includes(s) || s.includes(goal))) return invalid
-      seen.add(goal)
-      tasks.push({
-        name: 'fast_task_submit', id: tc.id + '-' + tasks.length,
-        args: { ...job, title: brief.slice(0, 48), brief: shared ? brief + '\n共同要求：' + common[2].trim() : brief },
-      })
     }
-    return tasks
-  })
+    const goal = compact(brief)
+    if (!goal || seen.has(goal)) return invalid
+    seen.add(goal)
+    tasks.push({
+      name: 'fast_task_submit', id: tc.id + '-' + tasks.length,
+      args: { ...job, title: brief.slice(0, 48), brief: constraint ? brief + '\n共同要求：' + constraint : brief },
+    })
+  }
+  return tasks
+}
+
+export function routeToolCalls(text, calls, {focus} = {}) {
+  calls = calls.flatMap(tc => tc.name==='fast_task_batch' ?
+    expandTaskBatch(tc,{focus,...sharedRequirement(String(text || '').trim())}) : [tc])
   // A transcript lookup never shares a batch with a mutation.
   if (calls.some(tc => tc.name === 'fast_task_session')) return calls.filter(tc => tc.name === 'fast_task_session')
   if (discussionOnly(text) && calls.some(tc => tc.native || isTaskWrite(tc.name))) {
@@ -210,17 +212,18 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
       supervisor.wakeIfIdle()
     }
   }
-  async function invokeNative(tc, op, remaining, onImage) {
+  async function invokeNative(tc, wireCall, op, remaining, onImage) {
+    const traceId = randomUUID()
     try {
       const output = await traceCall(env.monitor?.trace, 'Fast', tc, op.controller.signal,
-        () => runStep(op.controller.signal, token => env.hostTools.execute(tc, token, onImage), remaining),
-        value => toolFailure(tc.name,value))
-      return {output, failed:Boolean(toolFailure(tc.name,output))}
+        () => runStep(op.controller.signal, token => env.hostTools.execute(wireCall, token, onImage), remaining),
+        value => toolFailure(tc.name,value), traceId)
+      return {output, failed:Boolean(toolFailure(tc.name,output)),traceId}
     } catch (error) {
       const timedOut = error === 'timeout'
       const output = timedOut || op.controller.signal.aborted ? '已请求中断，无法确认是否产生了效果。' :
         '工具调用失败：' + String(error?.message || error).slice(0, 1000)
-      return {output, failed:true, exception:true, timedOut}
+      return {output, failed:true, exception:true, timedOut,traceId}
     }
   }
   // Only the explicit chat control supplies a question outside model arguments.
@@ -291,12 +294,12 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
     const stepRecords = [...priorStepRecords]
     if (op) op.records = stepRecords
     // Keep identifiers in the tool receipt, independent of model prose.
-    async function runTool(tc) {
-      const finish = env.monitor?.trace?.start(authorized ? 'Slow' : 'Fast', tc)
+    async function runTool(tc, traceId = randomUUID()) {
+      const finish = env.monitor?.trace?.start(authorized ? 'Slow' : 'Fast', tc, undefined, traceId)
       try {
         const receipt = await dispatchTool(tc)
         finish?.(receipt.output, /^工具 .* 执行异常|^未能|^分工未派发/.test(receipt.output) ? 'error' : 'success')
-        return receipt
+        return {...receipt,traceId}
       } catch (error) {
         finish?.(error?.message || '调用失败', live() ? 'error' : 'stopped')
         throw error
@@ -338,7 +341,9 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
       if (result?.failed) rec.failed = true
       if (result?.taskRefs) rec.taskRefs = result.taskRefs
       stepRecords.push(rec)
-      env.monitor?.event(tc.name + ' · ' + (tc.invalidArguments ? '参数格式错误' : toolReceipt(tc.name,output,result?.exception)),triggerUserText.slice(0,80),op?.toolStartedAt)
+      const receipt = tc.invalidArguments ? '参数格式错误' : toolReceipt(tc.name,output,result?.exception)
+      env.monitor?.event(tc.name + ' · ' + receipt,triggerUserText.slice(0,80),op?.toolStartedAt,
+        result?.traceId ? {id:result.traceId,receipt} : undefined)
       if (op) { work.changed(); return }
       recentToolFacts.push(rec)
       if (recentToolFacts.length > 16) recentToolFacts.shift()
@@ -356,7 +361,7 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
     if (toolCalls.some(tc => tc.name === 'fast_invalid_batch')) {
       eventBus.publish(createEventEnvelope({
         eventType: EVENT_TYPES.FAST_CONTINUATION, conversationId,
-        payload: { epoch, finalResult: { reply: '任务拆分和原话对不上，这批还没派发。请确认各项的范围。', shouldSpeak: true } },
+        payload: { epoch, finalResult: { reply: '批量任务参数无效或目标重复，这批还没派发。', shouldSpeak: true } },
       }))
       return
     }
@@ -399,10 +404,15 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
         }
         if (tc.native) {
           if (!env.hostTools || env.roomId || discussionOnly(triggerUserText)) return
+          let request = tc
+          tc = toolTarget(request)
           // Only complete an omitted ID on a dependent read in this very batch.
           // A supplied ID always reaches the renderer unchanged for stale-tab checks.
-          if (foreground && ['aif_snapshot','aif_screenshot'].includes(tc.name) && tc.args && typeof tc.args === 'object' && !Array.isArray(tc.args) && tc.args.tabId === undefined)
-            tc = {...tc, args:{...tc.args, tabId:foreground}}
+          if (foreground && ['aif_snapshot','aif_screenshot'].includes(tc.name) && tc.args && typeof tc.args === 'object' && !Array.isArray(tc.args) && tc.args.tabId === undefined) {
+            const args = {...tc.args,tabId:foreground}
+            request = tc === request ? {...tc,args} : {...request,args:{...request.args,arguments:args}}
+            tc = {...tc,args}
+          }
           foreground = undefined
           // Re-reading after a page change or a failed step is necessary to
           // verify the new target. Never replay an identical mutation.
@@ -420,7 +430,7 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
             work.changed()
           }
           let image
-          const result = await invokeNative(tc, native, state().remaining, block => { image = block })
+          const result = await invokeNative(tc, request, native, state().remaining, block => { image = block })
           const {output,failed,timedOut} = result
           if (!op) release(native)
           if (native.controller.signal.aborted || !current(native.epoch)) return
@@ -450,7 +460,7 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
         } else {
           const receipt = await runTool(tc)
           const failed = !authorized && /^工具 .* 执行异常/.test(receipt.output)
-          record(tc, receipt.output, receipt.taskIds, receipt.announced,{failed,exception:failed,taskRefs:receipt.taskRefs})
+          record(tc, receipt.output, receipt.taskIds, receipt.announced,{failed,exception:failed,taskRefs:receipt.taskRefs,traceId:receipt.traceId})
           if (!authorized) supervisor.tool({bot,epoch:op?.epoch ?? epoch,triggerUserText,origin,priorStepRecords:stepRecords},
             op,failed)
           if (failed) break
@@ -465,10 +475,10 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
     for (let i = 0; i < jobs.length && !expired() && live(); i += 4) {
       const batch = jobs.slice(i, i + 4)
       const outputs = await Promise.all(batch.map(tc => env.monitor
-        ? env.monitor.track('派发任务',triggerUserText,undefined,()=>runTool(tc),
+        ? env.monitor.track('派发任务',triggerUserText,undefined,id=>runTool(tc,id),
           receipt => receipt.taskIds?.length ? receipt.taskIds.join('、') : '未收到任务编号')
         : runTool(tc)))
-      batch.forEach((tc, index) => record(tc, outputs[index].output, outputs[index].taskIds, outputs[index].announced))
+      batch.forEach((tc, index) => record(tc, outputs[index].output, outputs[index].taskIds, outputs[index].announced,{traceId:outputs[index].traceId}))
     }
     const receipt = stepRecords.slice(priorStepRecords.length).some(r => isTaskWrite(r.name))
     if (!live() && !receipt) return

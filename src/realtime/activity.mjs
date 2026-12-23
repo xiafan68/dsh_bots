@@ -59,11 +59,15 @@ export function toolReceipt(name, output, failed = false) {
 
 export function createActivity(onChange) {
   const pending = new Map()
-  let rows = [], recent = [], updatedAt = 0, loopId
-  const trace = createToolTrace(publish)
-  const snapshot = () => ({updatedAt, running:[...pending.values()], recent, calls:trace.rows(),...(loopId && {loopId})})
-  function setLoop(id) {
-    if (loopId===id) return
+  let queued = [], rows = [], recent = [], updatedAt = 0, loopId, jobReviewAt
+  // Stage changes, narration and calls can all arrive in one millisecond.
+  let order = 0
+  const nextOrder = () => ++order
+  const trace = createToolTrace(publish, nextOrder)
+  const snapshot = () => ({updatedAt,...(queued.length && {queued}), running:[...pending.values()], recent, calls:trace.rows(),...(loopId && {loopId}),...(jobReviewAt && {waitingForJobs:true,jobReviewAt})})
+  function setLoop(id,reviewAt) {
+    if (loopId===id && jobReviewAt===reviewAt) return
+    jobReviewAt = reviewAt
     loopId = id
     publish()
   }
@@ -71,13 +75,13 @@ export function createActivity(onChange) {
     updatedAt = Math.max(Date.now(), updatedAt + 1)
     onChange?.(rows, snapshot())
   }
-  function note(label, title, startedAt, noteId) {
+  function note(label, title, startedAt, metadata) {
     const at = Date.now()
     recent = [{at, label, title, elapsed:startedAt == null ? undefined : Math.max(0,at-startedAt),
-      ...(noteId && {noteId})}, ...recent].slice(0,16)
+      order:metadata?.order ?? nextOrder(), ...metadata}, ...recent].slice(0,16)
   }
   function progress(text) {
-    note('过程说明',undefined,undefined,trace.note(text))
+    note('过程说明',undefined,undefined,{noteId:trace.note(text)})
     publish()
   }
   function update(next) {
@@ -86,7 +90,7 @@ export function createActivity(onChange) {
       if (item.kind === 'analysis' && prev?.revision !== item.revision)
         note('Slow · ' + (prev ? '更新要求' : item.automatic ? '快速处理达到上限，转入分析' : '启动后台分析'),item.title)
       if (item.tool && item.stage !== 'thinking' && (prev?.tool !== item.tool || prev?.stage === 'thinking'))
-        note((item.kind === 'analysis' ? 'Slow' : '工具') + ' · 调用 ' + item.tool,item.title)
+        note((item.kind === 'analysis' ? 'Slow' : '工具') + ' · 调用 ' + item.tool,item.title,undefined,{toolStart:item.tool})
     }
     for (const item of rows) {
       if (next.some(r => r.id === item.id)) continue
@@ -100,18 +104,20 @@ export function createActivity(onChange) {
   async function track(label, request, signal, run, describe) {
     const id = randomUUID(), startedAt = Date.now()
     const title = String(request || '').replace(/\s+/g,' ').slice(0,80)
-    pending.set(id,{id,label,title,startedAt})
+    const order = nextOrder()
+    pending.set(id,{id,label,title,startedAt,order})
     publish()
     let outcome = '失败'
     const end = () => {
       if (!pending.delete(id)) return
-      note(label + ' · ' + (signal?.aborted ? '已中断' : outcome),title,startedAt)
+      const receipt = signal?.aborted ? '已中断' : outcome
+      note(label + ' · ' + receipt,title,startedAt,{id,order,startedAt,receipt})
       publish()
     }
     signal?.addEventListener('abort',end,{once:true})
     try {
       signal?.throwIfAborted()
-      const result = await run()
+      const result = await run(id)
       outcome = describe ? describe(result) : result?.toolCalls?.length ? '已选择 ' + result.toolCalls.map(c => c.name).join('、') :
         result?.reply ? '已返回' : '无需回复'
       return result
@@ -120,9 +126,10 @@ export function createActivity(onChange) {
       end()
     }
   }
-  function event(label,title,startedAt) {
-    note(label,title,startedAt)
+  function event(label,title,startedAt,metadata) {
+    note(label,title,startedAt,metadata)
     publish()
   }
-  return {snapshot,update,track,event,progress,trace,setLoop}
+  function setQueued(items) { queued=items; publish() }
+  return {snapshot,update,track,event,progress,trace,setLoop,setQueued}
 }

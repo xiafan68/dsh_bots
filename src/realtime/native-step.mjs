@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 
 // The desktop loads external plugins from a different node_modules tree. Use
 // the running host's packages (in particular its Cordis scope/dispatch keys).
-function hostPackage(ctx,name) {
+export function hostPackage(ctx,name) {
   const id = '@deepseek-ai/dsh-'+name
   try {
     const api = ctx.require?.(id)
@@ -16,6 +16,22 @@ function hostPackage(ctx,name) {
 const append = {surfaceOp:'append'}
 const position = loop => ({turn:loop.turn,step:loop.step})
 const admitted = new WeakMap()
+
+// V4 protects a system head only if it was the first surface event. Read
+// that event directly: an empty system head can be absent from model input.
+function canPersistSystem(session) {
+  const surface = session.surface
+  const nodes = surface?.nodes
+  if (nodes) {
+    const first = nodes[0]
+    if (first===undefined) return true
+    if (session.eventAt) return session.eventAt(first)?.type==='system/message'
+    const systems = surface.systemNodes
+    if (systems) return systems[0]?.seq===first
+  }
+  const first = session.deriveMessages()[0]
+  return !first || first.role==='system'
+}
 
 // An immediate status question can land between a call and its result.
 // Providers require the result adjacent to its call. Reorder the request
@@ -148,7 +164,13 @@ export function createNativeStep(agent,ctx,loop) {
     const prepared = await llm.prepareCall(config,signal)
     signal.throwIfAborted()
     const refreshed = snapshot(prompt.refreshContext(assembly,context))
-    for (const {message,intent} of assembly.systemUpdates(false)) session.append('system/message',{...pos,message},intent)
+    const updates = assembly.systemUpdates(false)
+    const persist = updates.length>0 && canPersistSystem(session)
+    const requestSystems = []
+    for (const {message,intent} of updates) {
+      if (persist) session.append('system/message',{...pos,message},intent)
+      else requestSystems.push(message)
+    }
     for (const m of decision.messages) {
       if (m.source?.kind!=='runtime-context') session.append('user/message',m,append)
     }
@@ -169,7 +191,7 @@ export function createNativeStep(agent,ctx,loop) {
       if (dispatched) header(call.config,call,tools,false)
       dispatched = true
       const [instruction,...transient] = messages
-      const input = [...history]
+      const input = [...requestSystems,...history]
       if (instruction?.role==='system') {
         const system = createSystemMessage(instruction.content[0].text)
         let index = 0
@@ -216,7 +238,7 @@ export function createNativeStep(agent,ctx,loop) {
   }
   function settle(call,seq,text,image,failed) {
     const message = createToolResultMessage({callId:call.id,isError:failed,
-      content:[{type:'text',text:text.slice(0,12000)},...(image ? [image] : [])]})
+      content:[{type:'text',text},...(image ? [image] : [])]})
     observe('tool/result',{message,...(failed && {error:{name:'ToolError',reason:text.slice(0,1000)}})},
       {...append,sourceEventSeqs:[seq]})
   }

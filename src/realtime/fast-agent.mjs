@@ -705,7 +705,8 @@ export function createRealtimeFastAgent({
   // Private single-model chats share the host inbox, streaming UI and task
   // notices. Their inference loop never enters the dual-model beat scheduler.
   const single = adaptive && createAdaptiveLoop({
-    adaptive, policy, session, sessionId, workspaceId, toolEnv, activity, getPeerContext,
+    adaptive, policy, session, sessionId, workspaceId, toolEnv, activity, getPeerContext, getBot,
+    appendNotice:message=>inbox.append('next-step',message),
     contextManager, extractUserText, claimAllPendingUserMessages, runWithLazyUiTurn, beginLoop,
     nativeStep:loop=>createNativeStep(agentRef,ctx,loop),
     hasStepInput:()=>!disposed && inboxState['next-step'].length>0,
@@ -852,8 +853,8 @@ export function createRealtimeFastAgent({
           let result
           try {
             result=await activity.track('语音工具 · '+name,utterance,toolSignal,
-              () => traceCall(activity.trace,'语音',{name,args},toolSignal,
-                () => runStep(toolSignal,token=>agentRef.hostTools.execute({name,args},token)),output=>toolFailure(name,output)),
+              id => traceCall(activity.trace,'语音',{name,args},toolSignal,
+                () => runStep(toolSignal,token=>agentRef.hostTools.execute({name,args},token)),output=>toolFailure(name,output),id),
               output=>toolReceipt(name,output))
             supervisor.tool(input,op,Boolean(toolFailure(name,result)))
           } catch (error) {
@@ -1309,14 +1310,6 @@ export function createRealtimeFastAgent({
   const agent = {
     id: sessionId,
     ...(single && {adaptive:true}),
-    // Presets are bound to a DSH scope for its lifetime. Never switch the
-    // shared Harness setting, or let the proxy mask hide tools on older builds.
-    ...(single && adaptive.turnMode==='coding' && {codingPreset:true}),
-    get toolLoading() {
-      if (!this.codingPreset || adaptive.codingLazy===false || this.hostTools?.preset!=='coding') return 'eager'
-      const deferral = this.ctx.get('toolDeferral',false)
-      return typeof deferral?.activationModeFor==='function' ? 'native-unlock' : 'eager'
-    },
     options: initialModelSelection ? { ...initialModelSelection } : {},
     session,
     model,
@@ -1341,14 +1334,18 @@ export function createRealtimeFastAgent({
               : [{ type: 'text', text: extractUserText(message) }],
             source: message?.source || { kind: 'user' },
           }
+      if (single && normalized.source?.kind==='tool-jobs') {
+        single.background.notice(normalized)
+        return
+      }
       inbox.append(target === 'next-step' ? 'next-step' : 'next-turn', normalized)
       if (!wakeup) return
       if (single) {
         userEpoch++
         const text = extractUserText(normalized)
-        single.interrupt(text,normalized)
         eventBus.publish(createEventEnvelope({eventType: EVENT_TYPES.USER_MESSAGE,
           conversationId:sessionId,payload:{text,rawMessage:normalized,target,epoch:userEpoch}}))
+        single.interrupt(text)
         return
       }
 
@@ -1435,6 +1432,8 @@ export function createRealtimeFastAgent({
     prepareVoice,
     workSnapshot: executeAndScheduleFastTools.work.snapshot,
     activitySnapshot: activity.snapshot,
+    backgroundTools:single?.background,
+    queueInput:single?.queueInput,
     stopLoop(id) {
       // Compare and cancel synchronously: a delayed click from the previous
       // loop must never interrupt a new user request in this conversation.

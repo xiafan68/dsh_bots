@@ -227,6 +227,13 @@ export class BotsStore {
         for (const key of ['members', 'bots', 'tasks', 'rounds', 'rooms', 'bindings', 'notifications']) {
           if (!Array.isArray(this.db[key])) this.db[key] = []
         }
+        for (const bot of this.db.bots) {
+          const adaptive = bot?.runtime?.adaptive
+          if (bot?.runtime?.kind === 'realtime' && adaptive?.turnMode === 'coding') {
+            adaptive.turnMode = 'native'
+            delete adaptive.codingLazy
+          }
+        }
       } catch (error) {
         if (error && error.code !== 'ENOENT') this.log('bots store: unreadable db, starting fresh', error)
         if (!this.db) this.db = DEFAULT_DB()
@@ -432,16 +439,21 @@ export class BotsStore {
   }
 
   async createPersonalTask({request,title,sourceSessionId,workspaceId}, current) {
-    const brief = (request.week ? '下周（' + request.week + '）\n' : '') + request.text
+    const original = (request.week ? '下周（' + request.week + '）\n' : '') + request.text
+    const brief = request.details && request.details!==request.text
+      ? request.details + '\n\n用户原话：\n' + original : original
     return this.write(db => {
       if (!current?.()) return null
       const existing = db.tasks.find(t=>t.sourceSessionId===sourceSessionId && t.workspaceId===workspaceId &&
         t.assignee?.kind==='human' && t.assignee.id==='me' && t.status==='todo' &&
-        (t.brief===brief || request.messageId && t.sourceMessageIds?.includes(request.messageId)))
+        (!request.multiple || t.title===title) &&
+        (t.brief===brief || (t.personalRequestText ?? t.brief)===original ||
+          request.messageId && t.sourceMessageIds?.includes(request.messageId)))
       if (existing) return {task:clone(existing),created:false}
       const task = appendTask(db,{title,brief,workspaceId,sourceSessionId,
         sourceMessageIds:request.messageId ? [request.messageId] : [],
         status:'todo',assignee:'me',createdBy:{kind:'human',id:'local',name:'我'},humanReview:true})
+      if (brief!==original) task.personalRequestText = original
       return {task:clone(task),created:true}
     })
   }
@@ -562,10 +574,10 @@ export class BotsStore {
     }, { refreshTaskControls:patch.priority !== undefined || patch.status === 'canceled' || patch.status === 'blocked' })
   }
 
-  async addComment(id, author, text, actorInfo) {
+  async addComment(id, author, text, actorInfo, {current,expectedUpdatedAt} = {}) {
     return this.write((db) => {
       const task = db.tasks.find((item) => item.id === id)
-      if (!task) return null
+      if (!task || (current && !current()) || (expectedUpdatedAt!=null && task.updatedAt!==expectedUpdatedAt)) return null
       const actor = actorInfo ? normalizeActor(actorInfo) : null
       const comment = {
         id: `c${nextSeq(db, 'comment')}`,
