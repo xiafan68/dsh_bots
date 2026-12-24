@@ -741,11 +741,15 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
         return sendJson(res, 200, { comment })
       }
 
-      // The destination comes exclusively from the route and current actor.
-      if (path === '/memory/organize' && method === 'POST') {
+      // Memory maintenance is scoped to one Bot. The route itself supplies
+      // the destination so a page cannot accidentally organize another Bot.
+      const botOrganizeMatch = path.match(/^\/bots\/([^/]+)\/memories\/organize$/)
+      if (botOrganizeMatch && method === 'POST') {
+        const botId = decodeURIComponent(botOrganizeMatch[1])
+        if (!(await store.getBot(botId))) return sendJson(res, 404, { error: 'Bot 不存在' })
         const rt = realtime || (typeof service.realtime === 'function' ? service.realtime() : null)
-        if (!rt?.memoryMaintenance?.compactToday) return sendJson(res, 409, { error: '记忆整理服务未启用' })
-        const result = await rt.memoryMaintenance.compactToday(Date.now(), { all: true })
+        if (!rt?.memoryMaintenance?.compactBot) return sendJson(res, 409, { error: '记忆整理服务未启用' })
+        const result = await rt.memoryMaintenance.compactBot(botId, { all: true })
         const inspected = Number(result?.inspected || 0)
         const changed = Number(result?.candidates || 0) + Number(result?.compacted || 0)
         const pending = Number(result?.retained || 0) + Number(result?.failed || 0)

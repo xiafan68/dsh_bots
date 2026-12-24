@@ -55,6 +55,67 @@ test('手动记忆整理会等待范围发现并扫描旧记忆', async t => {
   assert.equal(calls.length, 1)
 })
 
+test('记忆整理按 Bot 隔离，只处理指定 Bot 的轮次和记忆', async t => {
+  const target = { id: 'bot-target', archived: false }
+  const other = { id: 'bot-other', archived: false }
+  const listed = []
+  const reviewed = []
+  const memory = {
+    listBot: async id => {
+      listed.push(id)
+      return [
+        { id: id + '-a', revision: '1', memoryType: 'fact', title: '条目 A', content: '长期内容 A', updatedAt: Date.now() - 3 * 24 * 60 * 60 * 1000 },
+        { id: id + '-b', revision: '1', memoryType: 'fact', title: '条目 B', content: '长期内容 B', updatedAt: Date.now() - 2 * 24 * 60 * 60 * 1000 },
+      ]
+    },
+  }
+  const maintenance = createMemoryMaintenance({
+    memory,
+    store: {
+      async listBots() { return [target, other] },
+      async getBot(id) { return id === target.id ? target : id === other.id ? other : null },
+    },
+    service: { async listWorkspaces() { return [] } },
+    review: async input => {
+      reviewed.push(input.bot.id)
+      return '{"updates":[]}'
+    },
+  })
+  t.after(() => maintenance.dispose())
+
+  await maintenance.observeRound({ bot: target, conversationId: 'target-conversation', userText: '目标 Bot 约定', assistantText: '好的' })
+  await maintenance.observeRound({ bot: other, conversationId: 'other-conversation', userText: '其他 Bot 约定', assistantText: '好的' })
+  const result = await maintenance.compactBot(target.id)
+  assert.deepEqual([...new Set(listed)], [target.id])
+  assert.ok(listed.length >= 1)
+  assert.ok(reviewed.length >= 1)
+  assert.ok(reviewed.every(id => id === target.id))
+  assert.equal(result.reviewed, 1)
+  assert.equal(result.inspected, 2)
+})
+
+test('待整理轮次跨维护实例持久化', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-memory-maintenance-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const bot = { id: 'bot-persisted', archived: false }
+  const create = review => createMemoryMaintenance({
+    memory: { listBot: async () => [] },
+    storageDir: dir,
+    store: { async listBots() { return [bot] }, async getBot() { return bot } },
+    service: { async listWorkspaces() { return [] } },
+    review,
+  })
+  const first = create(async () => null)
+  await first.observeRound({ bot, conversationId: 'persisted-conversation', userText: '跨重启保留的约定', assistantText: '好的' })
+  first.dispose()
+
+  const second = create(async () => '{"entries":[]}')
+  t.after(() => second.dispose())
+  const result = await second.compactBot(bot.id)
+  assert.equal(result.reviewed, 1)
+  assert.equal(result.retained, 0)
+})
+
 test('模型暂不可用时不丢弃待整理轮次', async t => {
   const bot = { id: 'bot-queued', archived: false }
   const memory = { listBot: async () => [] }

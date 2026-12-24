@@ -51,7 +51,7 @@ export function createRealtimeRuntime({
     },
   })
   const memoryMaintenance = createMemoryMaintenance({
-    memory, store, service, log,
+    memory, store, service, storageDir, log,
     review: async ({ bot, systemText, data }) => {
       // A host-provided stream is commonly a deterministic foreground/test
       // transport. Never consume it from an invisible maintenance job.

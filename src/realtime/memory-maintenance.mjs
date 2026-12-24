@@ -1,4 +1,6 @@
 import { MEMORY_TYPES } from '../memory-document.mjs'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 
 const DAY = 24 * 60 * 60 * 1000
 const clamp = (value, max) => String(value ?? '').trim().slice(0, max)
@@ -24,14 +26,68 @@ function dateKey(now = Date.now()) {
  * It only writes conservative, model-reviewed candidates and never exposes a
  * generated maintenance reply to the user conversation.
  */
-export function createMemoryMaintenance({ memory, store, service, review = null, log = () => {} } = {}) {
+export function createMemoryMaintenance({ memory, store, service, storageDir = '', review = null, log = () => {} } = {}) {
   const scopes = new Map()
   const dailyRounds = new Map()
   let timer = null
   let compacting = null
+  const pendingFile = storageDir ? join(storageDir, 'memory-maintenance-rounds.json') : null
+  let loaded = false
+  let loading = null
+  let persistQueue = Promise.resolve()
 
   function register(kind, scope) {
     if (kind && scope) scopes.set(`${kind}:${scope}`, { kind, scope })
+  }
+
+  async function loadPendingRounds() {
+    if (loaded || !pendingFile) {
+      loaded = true
+      return
+    }
+    try {
+      const data = JSON.parse(await readFile(pendingFile, 'utf8'))
+      for (const [day, rows] of Object.entries(data || {})) {
+        if (!Array.isArray(rows)) continue
+        for (const row of rows) {
+          const bot = await store?.getBot?.(row.botId)
+          if (!bot || bot.archived || !row.conversationId) continue
+          const item = { key: row.key || `${row.conversationId}:${row.turn ?? Date.now()}`, bot,
+            conversationId: row.conversationId, workspaceId: row.workspaceId || null,
+            turn: row.turn ?? null, userText: row.userText || '', assistantText: row.assistantText || '', room: !!row.room }
+          const items = dailyRounds.get(day) || []
+          if (!items.some(existing => existing.key === item.key)) items.push(item)
+          dailyRounds.set(day, items)
+          register('bots', bot.id)
+          if (item.workspaceId) register('workspaces', item.workspaceId)
+        }
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') log('memory maintenance pending rounds unreadable', error)
+    }
+    loaded = true
+  }
+
+  function ensureLoaded() {
+    loading ||= loadPendingRounds()
+    return loading
+  }
+
+  async function persistPendingRounds() {
+    if (!pendingFile) return
+    const data = {}
+    for (const [day, items] of dailyRounds) {
+      data[day] = items.map(item => ({ key: item.key, botId: item.bot.id, conversationId: item.conversationId,
+        workspaceId: item.workspaceId, turn: item.turn, userText: item.userText, assistantText: item.assistantText, room: item.room }))
+    }
+    const body = JSON.stringify(data)
+    persistQueue = persistQueue.catch(() => {}).then(async () => {
+      await mkdir(dirname(pendingFile), { recursive: true })
+      const temp = pendingFile + '.tmp'
+      await writeFile(temp, body, { encoding: 'utf8', flag: 'w' })
+      await rename(temp, pendingFile)
+    })
+    return persistQueue
   }
 
   async function primeScopes() {
@@ -52,6 +108,7 @@ export function createMemoryMaintenance({ memory, store, service, review = null,
   async function observeRound({ bot, conversationId, workspaceId = null, session = null, turn = null,
     userText = '', assistantText = '', room = false } = {}) {
     if (!memory || !bot || !conversationId) return
+    await ensureLoaded()
     register('bots', bot.id)
     if (workspaceId) register('workspaces', workspaceId)
     const day = dateKey()
@@ -67,13 +124,15 @@ export function createMemoryMaintenance({ memory, store, service, review = null,
     const key = `${conversationId}:${turn ?? Date.now()}`
     if (!items.some(item => item.key === key)) items.push({ key, bot, conversationId, workspaceId, turn, userText, assistantText, room })
     dailyRounds.set(day, items)
+    await persistPendingRounds()
   }
 
-  async function reviewDailyRounds(day = dateKey()) {
+  async function reviewDailyRounds(day = dateKey(), botId = null) {
     const items = dailyRounds.get(day) || []
-    if (!items.length) return { rounds: 0, reviewed: 0, retained: 0, candidates: 0 }
+    const selected = botId ? items.filter(item => item.bot?.id === botId) : items
+    if (!selected.length) return { rounds: 0, reviewed: 0, retained: 0, candidates: 0 }
     const groups = new Map()
-    for (const item of items) {
+    for (const item of selected) {
       const key = `${item.bot.id}:${item.workspaceId || ''}`
       const group = groups.get(key) || []
       group.push(item)
@@ -82,10 +141,12 @@ export function createMemoryMaintenance({ memory, store, service, review = null,
     let reviewed = 0
     let retained = 0
     let candidates = 0
+    const failedGroups = new Set()
     for (const [key, group] of groups) {
       const result = await reviewGroup(group)
       if (!result.ok) {
         retained += group.length
+        failedGroups.add(key)
         continue
       }
       reviewed += group.length
@@ -93,21 +154,25 @@ export function createMemoryMaintenance({ memory, store, service, review = null,
       groups.delete(key)
     }
     if (retained) {
-      const pending = items.filter(item => groups.has(`${item.bot.id}:${item.workspaceId || ''}`))
+      const pending = items.filter(item =>
+        (botId && item.bot?.id !== botId) || failedGroups.has(`${item.bot.id}:${item.workspaceId || ''}`))
       if (pending.length) dailyRounds.set(day, pending)
       else dailyRounds.delete(day)
     } else {
-      dailyRounds.delete(day)
+      const pending = botId ? items.filter(item => item.bot?.id !== botId) : []
+      if (pending.length) dailyRounds.set(day, pending)
+      else dailyRounds.delete(day)
     }
-    return { rounds: items.length, reviewed, retained, candidates }
+    await persistPendingRounds()
+    return { rounds: selected.length, reviewed, retained, candidates }
   }
 
-  async function reviewAllDailyRounds() {
+  async function reviewAllDailyRounds(botId = null) {
     const total = { rounds: 0, reviewed: 0, retained: 0, candidates: 0 }
     // A round kept from a previous date is still a valid candidate. Manual
     // organization is the recovery path for those missed daily runs.
     for (const day of [...dailyRounds.keys()].sort()) {
-      const result = await reviewDailyRounds(day)
+      const result = await reviewDailyRounds(day, botId)
       for (const key of Object.keys(total)) total[key] += Number(result[key] || 0)
     }
     return total
@@ -125,9 +190,8 @@ export function createMemoryMaintenance({ memory, store, service, review = null,
 不要记录寒暄、一次性任务细节、临时状态、未经验证的猜测、敏感信息或仅仅重复对话的话。可以记录可核实且相对稳定的 fact，也可以记录经过验证、以后能指导决策或操作的 guidance。宁缺毋滥。只返回 JSON，不要 Markdown。
 自动整理只允许写入 workspace 或 bot 范围，不要生成 user 范围记忆。格式：{"entries":[{"scope":"bot|workspace","memory_type":"fact|preference|guidance|decision","title":"短标题","content":"独立可理解的简短正文","tags":["..."],"topic":"可选主题"}]}
 如果没有值得记录的内容，返回 {"entries":[]}。`, transcript)
-    // A missing model or a failed request must leave the round queued for the
-    // next attempt. An empty model response is still a successful review and
-    // may legitimately produce no memory entry.
+    // A missing model, empty response, or failed request must leave the round
+    // queued for the next attempt.
     const parsed = parseJson(result)
     if (!parsed || typeof parsed !== 'object') return { ok: false, candidates: 0 }
     const entries = Array.isArray(parsed?.entries) ? parsed.entries.slice(0, 4) : []
@@ -151,18 +215,20 @@ export function createMemoryMaintenance({ memory, store, service, review = null,
     return { ok: true, candidates: written }
   }
 
-  async function compactToday(now = Date.now(), { all = false } = {}) {
+  async function compactToday(now = Date.now(), { all = false, botId = null } = {}) {
     if (compacting) return compacting
     compacting = (async () => {
+      await ensureLoaded()
       // Startup discovery is asynchronous. Await it here as well so a click
       // immediately after opening the page cannot race an empty scope map.
       await primeScopes()
       const since = dayStart(now)
-      const roundResult = all ? await reviewAllDailyRounds() : await reviewDailyRounds(dateKey(now))
+      const roundResult = all ? await reviewAllDailyRounds(botId) : await reviewDailyRounds(dateKey(now), botId)
       let compacted = 0
       let inspected = 0
       let failed = 0
       for (const { kind, scope } of scopes.values()) {
+        if (botId && (kind !== 'bots' || scope !== botId)) continue
         const list = kind === 'workspaces' ? memory.listWorkspace : memory.listBot
         const rows = await list(scope, kind === 'bots' ? { inWorkspace: null } : {})
         // Manual organization is an explicit recovery entry point. It must
@@ -207,6 +273,12 @@ export function createMemoryMaintenance({ memory, store, service, review = null,
     try { return await compacting } finally { compacting = null }
   }
 
+  async function compactBot(botId, options = {}) {
+    if (!botId) return { rounds: 0, reviewed: 0, retained: 0, candidates: 0, inspected: 0, compacted: 0, failed: 0 }
+    register('bots', botId)
+    return compactToday(options.now ?? Date.now(), { ...options, all: options.all !== false, botId })
+  }
+
   function schedule() {
     const now = new Date()
     const next = new Date(now)
@@ -218,11 +290,12 @@ export function createMemoryMaintenance({ memory, store, service, review = null,
     timer.unref?.()
   }
   schedule()
-  void primeScopes()
+  void ensureLoaded().then(() => primeScopes())
 
   return {
     observeRound,
     compactToday,
+    compactBot,
     register,
     reviewDailyRounds,
     dispose() {
