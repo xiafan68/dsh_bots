@@ -41,10 +41,13 @@ export const taskMemoryFields = {
   action:{type:'string',enum:['list','read','write'],description:'默认 list，写入需提供标题和正文。'},
   id:{type:'string',description:'读取或更新的记忆 ID。'},
   title:{type:'string'}, content:{type:'string'},
+  memory_type:{type:'string',enum:['fact','preference','guidance','decision'],description:'fact 是事实，preference 是偏好，guidance 是可复用经验指导，decision 是已确认决定。'},
 }
 
+export const MEMORY_TYPES = ['fact', 'preference', 'guidance', 'decision']
+
 export function describeEntry(e) {
-  return ['# '+e.title+' ('+e.id+')',e.topic,e.relations?.join(' · '),e.source && '来源 '+e.source].filter(Boolean).join('\n')+'\n\n'+e.content
+  return ['# '+e.title+' ('+e.id+')','类型 '+(e.memoryType || 'fact'),e.topic,e.relations?.join(' · '),e.source && '来源 '+e.source].filter(Boolean).join('\n')+'\n\n'+e.content
 }
 
 export async function runTaskMemory(memory,taskId,args,botId) {
@@ -52,7 +55,7 @@ export async function runTaskMemory(memory,taskId,args,botId) {
   if (args.action==='write') {
     if (!args.title || typeof args.content!=='string') throw new Error('请提供记忆标题和正文。')
     const row = await memory.write('tasks',taskId,{id:args.id,title:args.title,content:args.content,
-      topic:args.topic,relations:args.relations,source:taskId,updatedBy:botId})
+      topic:args.topic,relations:args.relations,memoryType:args.memory_type,source:taskId,updatedBy:botId})
     return '已保存任务记忆 '+row.id
   }
   if (args.action==='read') {
@@ -86,7 +89,8 @@ export function documentFields(input) {
   if (!title || title.length > 140) throw new Error('标题需要 1 到 140 个字符。')
   if (Buffer.byteLength(content) > MAX_CONTENT_BYTES) throw new Error('单条记忆正文超过 128 KiB 上限，请精简或拆分条目。')
   const tags = [...new Set((Array.isArray(input.tags) ? input.tags : []).map(t => String(t).trim().replace(/[\r\n]+/g,' ').slice(0,40)).filter(Boolean))].slice(0,12)
-  return { id: safeId(input.id), title, topic: topicPath(input.topic), tags, relations: relationsOf(input.relations), content }
+  const memoryType = MEMORY_TYPES.includes(input.memoryType) ? input.memoryType : 'fact'
+  return { id: safeId(input.id), title, topic: topicPath(input.topic), tags, relations: relationsOf(input.relations), content, memoryType }
 }
 
 export function record(input) {

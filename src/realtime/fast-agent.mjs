@@ -104,6 +104,7 @@ export function createRealtimeFastAgent({
   onProgressFrame,
   getBot,
   getPeerContext,
+  onRoundEnd = null,
   log = () => {},
 }) {
   const dshLlm = tryRequire(ctx, '@deepseek-ai/dsh-llm')
@@ -629,6 +630,11 @@ export function createRealtimeFastAgent({
           contextManager.recordTurnMessage(sessionId, 'assistant', finalText, beatRes?.routeInfo)
           if (!interrupted && (beatKind==='continuation' || beatKind==='slow_event'))
             voiceFront?.notify(finalText,voiceRequest)
+        }
+        if (!interrupted && beatKind === 'user' && typeof onRoundEnd === 'function') {
+          try { onRoundEnd({ bot: await getBot(), conversationId: sessionId, workspaceId, session, turn, assistantText: finalText }) } catch (error) {
+            log('realtime memory maintenance enqueue failed', error)
+          }
         }
       }
 

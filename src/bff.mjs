@@ -742,6 +742,12 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
       }
 
       // The destination comes exclusively from the route and current actor.
+      if (path === '/memory/organize' && method === 'POST') {
+        const rt = realtime || (typeof service.realtime === 'function' ? service.realtime() : null)
+        if (!rt?.memoryMaintenance?.compactToday) return sendJson(res, 409, { error: '记忆整理服务未启用' })
+        await rt.memoryMaintenance.compactToday(Date.now())
+        return sendJson(res, 200, { ok: true, message: '记忆整理已完成' })
+      }
       const mem = path.match(/^\/(workspaces|bots|tasks|users)\/([^/]+)\/memories(?:\/([^/]+))?(?:\/(export))?$/)
       if (mem) {
         if (!memory) return sendJson(res,409,{ error:'记忆服务未启用' })
@@ -780,7 +786,7 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
             const body = await readBody(req,1024*1024)
             const entry = await memory.write(kind,scope,{
               id:body.id, title:body.title, content:body.content, tags:body.tags, topic:body.topic,
-              relations:body.relations, workspaceId:body.workspaceId, expectedRevision:body.expectedRevision,
+              relations:body.relations, memoryType:body.memoryType, workspaceId:body.workspaceId, expectedRevision:body.expectedRevision,
               updatedBy:actor.name, source:body.source
             })
             notify(entry.id)

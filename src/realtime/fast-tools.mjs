@@ -1,4 +1,4 @@
-import { lookupFields, relationFields, describeEntry } from '../memory-document.mjs'
+import { lookupFields, relationFields, describeEntry, MEMORY_TYPES } from '../memory-document.mjs'
 import { canLinkTask, formatTaskSession } from './task-session.mjs'
 import { planLines } from './task-plan.mjs'
 // Non-blocking Fast Coordinator Toolset (`FAST_TOOLS`) for Fast Runtime's Event Loop.
@@ -135,12 +135,12 @@ const catalog = Object.freeze([
   },
   {
     name: 'fast_memory_list',
-    description: '列出当前工作区公共记忆（scope="workspace"）或当前 Bot 私有长期记忆（scope="bot"）的目录索引。',
+    description: '列出用户长期记忆（scope="user"）、当前项目公共记忆（scope="workspace"）或当前 Bot 私有长期记忆（scope="bot"）的目录索引。',
     parameters: {
       type: 'object',
       properties: {
         ...lookupFields,
-        scope: { type: 'string', enum: ['workspace', 'bot'], description: 'workspace 或 bot' },
+        scope: { type: 'string', enum: ['user', 'workspace', 'bot'], description: 'user、workspace 或 bot' },
       },
       required: ['scope'],
     },
@@ -151,7 +151,7 @@ const catalog = Object.freeze([
     parameters: {
       type: 'object',
       properties: {
-        scope: { type: 'string', enum: ['workspace', 'bot'] },
+        scope: { type: 'string', enum: ['user', 'workspace', 'bot'] },
         id: { type: 'string', description: '记忆条目 ID，如 mem-xxxx' },
       },
       required: ['scope', 'id'],
@@ -159,14 +159,15 @@ const catalog = Object.freeze([
   },
   {
     name: 'fast_memory_write',
-    description: '将用户交代的偏好、架构共识或任务重要结论沉淀到工作区公共记忆（workspace）或个人长期记忆（bot）。',
+    description: '仅在用户明确要求记住或保存时，将内容沉淀到用户长期记忆（user）、项目公共记忆（workspace）或 Bot 私有记忆（bot）。普通聊天和无未来复用价值的内容不要写入。',
     parameters: {
       type: 'object',
       properties: {
-        scope: { type: 'string', enum: ['workspace', 'bot'] },
+        scope: { type: 'string', enum: ['user', 'workspace', 'bot'] },
         id: { type: 'string', description: '更新已有条目时填 ID，新增留空' },
         title: { type: 'string', description: '记忆标题' },
         ...relationFields,
+        memory_type: { type: 'string', enum: MEMORY_TYPES, description: 'fact 是事实，preference 是偏好，guidance 是经验指导，decision 是已确认决定。' },
         content: { type: 'string', description: 'Markdown 内容' },
         tags: { type: 'array', items: { type: 'string' }, description: '可选标签' },
       },
@@ -220,6 +221,7 @@ async function executeTool(name, rawArgs, env) {
     roomId = null,
     bot,
     workspaceId = null,
+    userId = 'local',
     store,
     service,
     memory,
@@ -401,6 +403,12 @@ async function executeTool(name, rawArgs, env) {
 
       case 'fast_memory_list': {
         if (!memory) return '记忆服务未启用。'
+        if (args.scope === 'user') {
+          const list = await memory.listUser(userId,{query:args.query,related_to:args.related_to})
+          return list.length
+            ? list.map((e) => `- ${e.id} · ${e.title} — ${e.summary || ''}`).join('\n')
+            : '当前用户暂无长期记忆。'
+        }
         if (args.scope === 'workspace') {
           if (!workspaceId) return '当前会话未绑定具体工作区，无法读取工作区记忆。'
           const list = await memory.listWorkspace(workspaceId,{query:args.query,related_to:args.related_to})
@@ -417,7 +425,9 @@ async function executeTool(name, rawArgs, env) {
 
       case 'fast_memory_read': {
         if (!memory) return '记忆服务未启用。'
-        const entry = args.scope === 'workspace'
+        const entry = args.scope === 'user'
+          ? await memory.readUser(userId, args.id)
+          : args.scope === 'workspace'
           ? (workspaceId ? await memory.readWorkspace(workspaceId, args.id) : null)
           : (bot?.id ? await memory.readBot(bot.id, args.id, workspaceId) : null)
         if (!entry) return `未找到记忆条目 ${args.id}。`
@@ -426,13 +436,21 @@ async function executeTool(name, rawArgs, env) {
 
       case 'fast_memory_write': {
         if (!memory) return '记忆服务未启用。'
+        if (args.scope === 'user') {
+          const saved = await memory.writeUser(userId, {
+            id: args.id, title: args.title, content: args.content,
+            tags: args.tags, topic: args.topic, relations: args.relations, memoryType: args.memory_type,
+            updatedBy: bot ? `${bot.name}(${bot.id})` : 'realtime-fast', source: conversationId,
+          })
+          return `已写入用户长期记忆 ${saved.id}「${saved.title}」。`
+        }
         if (args.scope === 'workspace') {
           if (!workspaceId) return '当前会话未绑定工作区，无法写入工作区记忆。'
           const saved = await memory.writeWorkspace(workspaceId, {
             id: args.id,
             title: args.title,
             content: args.content,
-            tags: args.tags, topic:args.topic, relations:args.relations,
+            tags: args.tags, topic:args.topic, relations:args.relations, memoryType: args.memory_type,
             updatedBy: bot ? `${bot.name}(${bot.id})` : 'realtime-fast',
             source: conversationId,
           })
@@ -443,7 +461,7 @@ async function executeTool(name, rawArgs, env) {
           id: args.id,
           title: args.title,
           content: args.content,
-          workspaceId, inWorkspace:workspaceId, tags:args.tags, topic:args.topic, relations:args.relations,
+          workspaceId, inWorkspace:workspaceId, tags:args.tags, topic:args.topic, relations:args.relations, memoryType: args.memory_type,
           updatedBy: `${bot.name}(${bot.id})`,
           source: conversationId,
         })

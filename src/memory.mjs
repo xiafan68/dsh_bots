@@ -279,7 +279,8 @@ export function createMemoryStore({ dir, log = () => {}, loadGraph = () => impor
       const fields = merge ? decision.merged : incoming
       const entry = await save(folder,rows,kind,{
         id:incoming.id, title:fields.title, content:fields.content, topic:fields.topic,
-        tags:fields.tags, relations:fields.relations, workspaceId:local ? local.workspaceId : decision.workspaceId,
+        tags:fields.tags, relations:fields.relations, memoryType:fields.memoryType,
+        workspaceId:local ? local.workspaceId : decision.workspaceId,
         updatedBy:decision.updatedBy, source:local?.source || 'import', expectedRevision:decision.expectedRevision
       },incoming)
       return {status:merge?'merged':status,entry}
@@ -309,8 +310,13 @@ export function createMemoryStore({ dir, log = () => {}, loadGraph = () => impor
     readBot:(id,key,ws)=>read('bots',id,key,ws),
     writeBot:(id,input)=>write('bots',id,input),
     deleteBot:(id,key)=>remove('bots',id,key),
+    listUser:(id,options)=>list('users',id,options),
+    readUser:(id,key)=>read('users',id,key),
+    writeUser:(id,input)=>write('users',id,input),
+    deleteUser:(id,key)=>remove('users',id,key),
     workspacePrompt:(id,limit=20)=>prompt('workspaces',id,'【当前工作区公共记忆索引】',{},limit),
     botPrompt:(id,ws=null,limit=15)=>prompt('bots',id,'【你的专属长期记忆索引】',{inWorkspace:ws},limit),
+    userPrompt:(id,limit=15)=>prompt('users',id,'【你的用户长期记忆索引】',{},limit),
     taskPrompt:(id)=>prompt('tasks',id,'【当前任务记忆索引】',{},12),
   }
 }

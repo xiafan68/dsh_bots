@@ -12,6 +12,7 @@ import { createInteractionPolicy } from './interaction-policy.mjs'
 import { createRealtimeFastAgent } from './fast-agent.mjs'
 import { createFastScheduler } from './fast-budget.mjs'
 import { createSlowEventBridge } from './slow-bridge.mjs'
+import { createMemoryMaintenance } from './memory-maintenance.mjs'
 
 /**
  * Top-level Realtime Agent Runtime Coordinator for `dsh-bots`:
@@ -35,6 +36,7 @@ export function createRealtimeRuntime({
   warn = (...args) => {
     try { console.warn('[dsh-bots][realtime]', ...args) } catch { /* ignore */ }
   },
+  userId = 'local',
   llmStream = null,
 }) {
   const eventBus = createRealtimeEventBus({ storageDir, log })
@@ -42,10 +44,23 @@ export function createRealtimeRuntime({
   const thinking = createThinkingAdapter({ ctx, log })
   const liveSessions = new Map() // sessionId -> { agent, session, data, detachSession, detachAgent, botId, workspaceId }
   const policy = createInteractionPolicy({
-    listConversationProgress, thinking, ctx, store, contextManager, memory, log, llmStream,
+    listConversationProgress, thinking, ctx, store, contextManager, memory, userId, log, llmStream,
     skillPromptFor: async ({ conversationId, bot }) => {
       const host = liveSessions.get(conversationId)?.agent?.hostTools
       return typeof host?.skillPrompt === 'function' ? await host.skillPrompt(bot) : ''
+    },
+  })
+  const memoryMaintenance = createMemoryMaintenance({
+    memory, store, service, log,
+    review: async ({ bot, systemText, data }) => {
+      // A host-provided stream is commonly a deterministic foreground/test
+      // transport. Never consume it from an invisible maintenance job.
+      if (llmStream) return ''
+      const result = await policy.streamModel({
+        bot, systemText, tools: [], signal: undefined,
+        messages: [{ role: 'user', content: [{ type: 'text', text: data }] }],
+      })
+      return result?.text || ''
     },
   })
   const slowBridge = createSlowEventBridge({ ctx, store, eventBus, contextManager, log,
@@ -406,11 +421,12 @@ export function createRealtimeRuntime({
         eventBus,
         contextManager,
         policy,
-        toolEnv: { store, service, memory, coordinator, thinking, onWorkChange: (rows, activity) => emit('realtime.work', { sessionId, rows, activity }) },
+        toolEnv: { store, service, memory, coordinator, userId, thinking, onWorkChange: (rows, activity) => emit('realtime.work', { sessionId, rows, activity }) },
         onProgressFrame: recordAndEmitProgress,
         getBot: () => store.getBot(bot.id),
         getPeerContext: buildPeerContext,
         log,
+        onRoundEnd: (info) => memoryMaintenance.observeRound(info),
       })
 
       const hostTools = await mountHostTools(ctx, agent, service, warn, {
@@ -603,7 +619,7 @@ export function createRealtimeRuntime({
     const runRoomFastTools = createFastScheduler({
       eventBus, policy, recentToolFacts,
       current: origin => origin === epoch && roomActors.has(convId),
-      env: { conversationId: convId, roomId, workspaceId, contextManager, store, service, memory, coordinator,
+      env: { conversationId: convId, roomId, workspaceId, userId, contextManager, store, service, memory, coordinator,
         onWorkChange: rows => emit('realtime.work', { sessionId:convId, roomId, botId, rows }) },
     })
 
@@ -784,6 +800,8 @@ export function createRealtimeRuntime({
 
     const replyText = (beatRes?.reply || '').trim() || '收到，我马上跟进。'
     contextManager.recordTurnMessage(actor.convId, 'assistant', replyText, beatRes.routeInfo)
+    void memoryMaintenance.observeRound({ bot, conversationId: actor.convId, workspaceId: room.workspaceId || bot.workspaceId,
+      userText, assistantText: replyText, room: true })
 
     // Schedule Fast Tools asynchronously AFTER returning the immediate Room reply!
     if (!signal?.aborted && beatRes?.toolCalls?.length) {
@@ -824,6 +842,7 @@ export function createRealtimeRuntime({
     }
     roomActors.clear()
     eventBus.dispose()
+    memoryMaintenance.dispose()
   }
 
   return {
@@ -831,6 +850,7 @@ export function createRealtimeRuntime({
     mountThinkingGuard: thinking.mount,
     contextManager,
     policy,
+    memoryMaintenance,
     slowBridge,
     coordinator,
     openPrivate,

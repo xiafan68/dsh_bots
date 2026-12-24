@@ -25,6 +25,13 @@ export const DEFAULT_SLOW_PROMPT = `你当前运行在**后台深度执行通道
    - 仅当缺少关键外部决策信息（且无法从工作区或记忆中自行查明）、或涉及不可逆高危操作时，调用 \`task_ask_user\`（非终态提问）或 \`task_block\` 请求前台向用户确认，说明具体问题与建议选项。
 4. **有据交回**：任务完成后必须调用 \`task_complete\`，清晰写明：① 做了哪些具体改动或核心结论；② 如何验证及真实输出证据；③ 未覆盖的边界或已知风险。阶段性关键发现可用 \`task_comment\` 记录。`
 
+export const MEMORY_POLICY_PROMPT = `## 记忆策略
+- 只有用户明确要求“记住、保存到记忆、以后按此执行”等语义时，才可以在当前回合主动调用记忆写入工具。普通聊天、一次性事实、临时任务细节和没有未来复用价值的内容不要写入。
+- 记忆必须有未来指导意义，并选择正确类型。\`fact\` 是可核实事实，\`preference\` 是偏好，\`guidance\` 是可复用经验，\`decision\` 是已确认决定。不要把猜测、未验证结论或整段对话存进去。
+- 范围要严格区分。\`user\` 保存跨项目的用户偏好，\`workspace\` 保存项目事实和决定，\`bot\` 保存特定 Bot 的经验，任务临时信息留在任务范围。用户范围只在用户明确要求时写入。
+- 每条记忆应简短、可独立理解，写明适用范围或证据来源。发现已有条目能表达同一内容时先读取并更新它，不要制造重复条目。
+- 轮次结束后系统可能在后台独立评估本轮是否产生值得保留的记忆。这个评估不构成当前回合的写入授权，也不要为了触发它而调用记忆工具。`
+
 function resolveTierSection(defaultText, customText, mode = 'append') {
   const clean = typeof customText === 'string' ? customText.trim() : ''
   if (!clean) return defaultText
@@ -37,6 +44,7 @@ export function composeFastSystemPrompt({
   skillsPrompt = '',
   workspaceMemoryPrompt = '',
   botMemoryPrompt = '',
+  userMemoryPrompt = '',
   activeTasksText = '',
   peerBotsText = '',
   workspacesText = '',
@@ -47,11 +55,13 @@ export function composeFastSystemPrompt({
   const parts = []
   if (soul) parts.push(`## 基础 Soul（核心人设与原则）\n${soul}`)
   parts.push(fastRole)
+  parts.push(MEMORY_POLICY_PROMPT)
   if (peerBotsText) parts.push(`## 可协同的其他 Bot\n${peerBotsText}`)
   if (workspacesText) parts.push(`## 可用工作区\n${workspacesText}`)
   if (skillsPrompt) parts.push(skillsPrompt)
   if (workspaceMemoryPrompt) parts.push(workspaceMemoryPrompt)
   if (botMemoryPrompt) parts.push(botMemoryPrompt)
+  if (userMemoryPrompt) parts.push(userMemoryPrompt)
   if (activeTasksText) parts.push(`## 当前关联任务状态快照\n${activeTasksText}`)
   if (bot?.name) parts.push(`你的名字是「${bot.name}」。始终保持统一的人设与语气与用户交流。`)
   return parts.filter(Boolean).join('\n\n')
@@ -62,6 +72,7 @@ export function composeSlowSystemPrompt({
   extraSkillsPrompt = '',
   workspaceMemoryPrompt = '',
   botMemoryPrompt = '',
+  userMemoryPrompt = '',
   recentTasksText = '',
 } = {}) {
   const rt = (bot && bot.runtime && bot.runtime.kind === 'realtime') ? bot.runtime : {}
@@ -70,12 +81,14 @@ export function composeSlowSystemPrompt({
   const parts = []
   if (soul) parts.push(`## 基础 Soul（核心人设与原则）\n${soul}`)
   parts.push(slowRole)
+  parts.push(MEMORY_POLICY_PROMPT)
   if (Array.isArray(bot?.skills) && bot.skills.length) {
     parts.push(`你的技能选择范围：${bot.skills.join('、')}。需要时直接按技能说明使用；项目工作区自带的技能同样可用。`)
   }
   if (extraSkillsPrompt) parts.push(extraSkillsPrompt)
   if (workspaceMemoryPrompt) parts.push(workspaceMemoryPrompt)
   if (botMemoryPrompt) parts.push(botMemoryPrompt)
+  if (userMemoryPrompt) parts.push(userMemoryPrompt)
   if (recentTasksText) parts.push(recentTasksText)
   if (bot?.name) parts.push(`你的名字是「${bot.name}」（后台深度执行引擎）。`)
   return parts.filter(Boolean).join('\n\n')
