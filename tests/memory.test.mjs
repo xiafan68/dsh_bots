@@ -8,6 +8,7 @@ import { createMemoryStore } from '../src/memory.mjs'
 import { createApi, ROUTE_PREFIX } from '../src/bff.mjs'
 import { BotsStore } from '../src/store.mjs'
 import { executeFastTool } from '../src/realtime/fast-tools.mjs'
+import { createMemoryMaintenance } from '../src/realtime/memory-maintenance.mjs'
 import { runTaskMemory } from '../src/memory-document.mjs'
 
 async function fixture(t, options = {}) {
@@ -19,6 +20,60 @@ async function fixture(t, options = {}) {
 const ids = result => result.entries.map(row=>row.id).sort()
 const demo = {id:'slow',title:'延迟',content:'首字延迟复盘',topic:'架构/实时',
   tags:['计时'],relations:['MODULE:调度','FILE:src/loop.js']}
+
+test('手动记忆整理会等待范围发现并扫描旧记忆', async t => {
+  const bot = { id: 'bot-old', archived: false }
+  const calls = []
+  let listed = false
+  const memory = {
+    listBot: async () => [
+      { id: 'old-a', revision: '1', memoryType: 'fact', title: '旧条目 A', content: '长期内容 A', updatedAt: Date.now() - 3 * 24 * 60 * 60 * 1000 },
+      { id: 'old-b', revision: '1', memoryType: 'fact', title: '旧条目 B', content: '长期内容 B', updatedAt: Date.now() - 2 * 24 * 60 * 60 * 1000 },
+    ],
+  }
+  const maintenance = createMemoryMaintenance({
+    memory,
+    store: {
+      async listBots() {
+        await new Promise(resolve => setTimeout(resolve, 15))
+        listed = true
+        return [bot]
+      },
+      async getBot(id) { return id === bot.id ? bot : null },
+    },
+    service: { async listWorkspaces() { return [] } },
+    review: async input => {
+      calls.push(input)
+      return '{"updates":[]}'
+    },
+  })
+  t.after(() => maintenance.dispose())
+
+  const result = await maintenance.compactToday(Date.now(), { all: true })
+  assert.equal(listed, true)
+  assert.equal(result.inspected, 2)
+  assert.equal(calls.length, 1)
+})
+
+test('模型暂不可用时不丢弃待整理轮次', async t => {
+  const bot = { id: 'bot-queued', archived: false }
+  const memory = { listBot: async () => [] }
+  let attempts = 0
+  const maintenance = createMemoryMaintenance({
+    memory,
+    store: { async listBots() { return [bot] }, async getBot() { return bot } },
+    service: { async listWorkspaces() { return [] } },
+    review: async () => (++attempts === 1 ? null : '{"entries":[]}'),
+  })
+  t.after(() => maintenance.dispose())
+
+  await maintenance.observeRound({ bot, conversationId: 'conversation-queued', userText: '保留这个长期约定', assistantText: '好的' })
+  const first = await maintenance.compactToday(Date.now() + 24 * 60 * 60 * 1000, { all: true })
+  assert.equal(first.retained, 1)
+  const second = await maintenance.compactToday(Date.now() + 24 * 60 * 60 * 1000, { all: true })
+  assert.equal(second.reviewed, 1)
+  assert.equal(attempts, 2)
+})
 
 for (const native of [true,false]) {
   test((native?'Grafeo':'Markdown 降级')+' · 文件反查、两跳、跨会话、移动、删除与重建',async t=>{

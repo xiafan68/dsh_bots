@@ -60,7 +60,11 @@ export function createRealtimeRuntime({
         bot, systemText, tools: [], signal: undefined,
         messages: [{ role: 'user', content: [{ type: 'text', text: data }] }],
       })
-      return result?.text || ''
+      // Maintenance requires a complete JSON response. Preserve the round
+      // when the model is unavailable or returns no usable text so a manual
+      // retry can process it later.
+      const text = typeof result?.text === 'string' ? result.text.trim() : ''
+      return text || null
     },
   })
   const slowBridge = createSlowEventBridge({ ctx, store, eventBus, contextManager, log,

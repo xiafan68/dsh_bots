@@ -745,8 +745,16 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
       if (path === '/memory/organize' && method === 'POST') {
         const rt = realtime || (typeof service.realtime === 'function' ? service.realtime() : null)
         if (!rt?.memoryMaintenance?.compactToday) return sendJson(res, 409, { error: '记忆整理服务未启用' })
-        await rt.memoryMaintenance.compactToday(Date.now())
-        return sendJson(res, 200, { ok: true, message: '记忆整理已完成' })
+        const result = await rt.memoryMaintenance.compactToday(Date.now(), { all: true })
+        const inspected = Number(result?.inspected || 0)
+        const changed = Number(result?.candidates || 0) + Number(result?.compacted || 0)
+        const pending = Number(result?.retained || 0) + Number(result?.failed || 0)
+        let message
+        if (pending) message = `记忆整理未完全完成，仍有 ${pending} 条待整理，请稍后重试`
+        else if (changed) message = `记忆整理已完成，检查 ${inspected} 条，处理 ${changed} 条`
+        else if (inspected) message = `记忆整理已完成，检查 ${inspected} 条，没有发现重复或冲突`
+        else message = '没有待整理的记忆'
+        return sendJson(res, 200, { ok: pending === 0, ...result, message })
       }
       const mem = path.match(/^\/(workspaces|bots|tasks|users)\/([^/]+)\/memories(?:\/([^/]+))?(?:\/(export))?$/)
       if (mem) {

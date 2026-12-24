@@ -28,6 +28,7 @@ export function createMemoryMaintenance({ memory, store, service, review = null,
   const scopes = new Map()
   const dailyRounds = new Map()
   let timer = null
+  let compacting = null
 
   function register(kind, scope) {
     if (kind && scope) scopes.set(`${kind}:${scope}`, { kind, scope })
@@ -70,7 +71,7 @@ export function createMemoryMaintenance({ memory, store, service, review = null,
 
   async function reviewDailyRounds(day = dateKey()) {
     const items = dailyRounds.get(day) || []
-    if (!items.length) return
+    if (!items.length) return { rounds: 0, reviewed: 0, retained: 0, candidates: 0 }
     const groups = new Map()
     for (const item of items) {
       const key = `${item.bot.id}:${item.workspaceId || ''}`
@@ -78,8 +79,38 @@ export function createMemoryMaintenance({ memory, store, service, review = null,
       group.push(item)
       groups.set(key, group)
     }
-    for (const group of groups.values()) await reviewGroup(group)
-    dailyRounds.delete(day)
+    let reviewed = 0
+    let retained = 0
+    let candidates = 0
+    for (const [key, group] of groups) {
+      const result = await reviewGroup(group)
+      if (!result.ok) {
+        retained += group.length
+        continue
+      }
+      reviewed += group.length
+      candidates += result.candidates
+      groups.delete(key)
+    }
+    if (retained) {
+      const pending = items.filter(item => groups.has(`${item.bot.id}:${item.workspaceId || ''}`))
+      if (pending.length) dailyRounds.set(day, pending)
+      else dailyRounds.delete(day)
+    } else {
+      dailyRounds.delete(day)
+    }
+    return { rounds: items.length, reviewed, retained, candidates }
+  }
+
+  async function reviewAllDailyRounds() {
+    const total = { rounds: 0, reviewed: 0, retained: 0, candidates: 0 }
+    // A round kept from a previous date is still a valid candidate. Manual
+    // organization is the recovery path for those missed daily runs.
+    for (const day of [...dailyRounds.keys()].sort()) {
+      const result = await reviewDailyRounds(day)
+      for (const key of Object.keys(total)) total[key] += Number(result[key] || 0)
+    }
+    return total
   }
 
   async function reviewGroup(items) {
@@ -89,13 +120,18 @@ export function createMemoryMaintenance({ memory, store, service, review = null,
       item.userText && `用户：${clamp(item.userText, 3500)}`,
       item.assistantText && `助手：${clamp(item.assistantText, 3500)}`,
     ].filter(Boolean).join('\n')).join('\n\n')
-    if (!transcript) return
+    if (!transcript) return { ok: true, candidates: 0 }
     const result = await ask(first.bot, `你是每日长期记忆整理器。只从下面这批当天已结束对话中提炼未来有指导意义的长期记忆候选。
 不要记录寒暄、一次性任务细节、临时状态、未经验证的猜测、敏感信息或仅仅重复对话的话。可以记录可核实且相对稳定的 fact，也可以记录经过验证、以后能指导决策或操作的 guidance。宁缺毋滥。只返回 JSON，不要 Markdown。
 自动整理只允许写入 workspace 或 bot 范围，不要生成 user 范围记忆。格式：{"entries":[{"scope":"bot|workspace","memory_type":"fact|preference|guidance|decision","title":"短标题","content":"独立可理解的简短正文","tags":["..."],"topic":"可选主题"}]}
 如果没有值得记录的内容，返回 {"entries":[]}。`, transcript)
+    // A missing model or a failed request must leave the round queued for the
+    // next attempt. An empty model response is still a successful review and
+    // may legitimately produce no memory entry.
     const parsed = parseJson(result)
+    if (!parsed || typeof parsed !== 'object') return { ok: false, candidates: 0 }
     const entries = Array.isArray(parsed?.entries) ? parsed.entries.slice(0, 4) : []
+    let written = 0
     for (const candidate of entries) {
       const type = MEMORY_TYPES.includes(candidate?.memory_type) ? candidate.memory_type : null
       const scope = candidate?.scope === 'workspace' ? 'workspace' : 'bot'
@@ -110,42 +146,65 @@ export function createMemoryMaintenance({ memory, store, service, review = null,
       if (scope === 'workspace') await writer(target, input)
       else await writer(target, { ...input, workspaceId: first.workspaceId })
       register(scope === 'workspace' ? 'workspaces' : 'bots', target)
+      written += 1
     }
+    return { ok: true, candidates: written }
   }
 
-  async function compactToday(now = Date.now()) {
-    const since = dayStart(now)
-    await reviewDailyRounds(dateKey(now))
-    for (const { kind, scope } of scopes.values()) {
-      const list = kind === 'workspaces' ? memory.listWorkspace : memory.listBot
-      const rows = await list(scope, kind === 'bots' ? { inWorkspace: null } : {})
-      const today = rows.filter(row => Number(row.updatedAt) >= since)
-      if (today.length < 2) continue
-      const bot = kind === 'bots'
-        ? await store?.getBot?.(scope)
-        : (await store?.listBots?.() || []).find(item => !item.archived)
-      if (!bot) continue
-      const data = JSON.stringify(today.map(row => ({ id: row.id, revision: row.revision, memory_type: row.memoryType,
-        title: row.title, content: row.content })))
-      const result = await ask(bot, `你负责整理今天新增的长期记忆。只处理明显重复或直接冲突的条目，保留信息更完整且可验证的一条。不要为了压缩而丢失有用信息，也不要改写无关条目。只返回 JSON，不要 Markdown。
+  async function compactToday(now = Date.now(), { all = false } = {}) {
+    if (compacting) return compacting
+    compacting = (async () => {
+      // Startup discovery is asynchronous. Await it here as well so a click
+      // immediately after opening the page cannot race an empty scope map.
+      await primeScopes()
+      const since = dayStart(now)
+      const roundResult = all ? await reviewAllDailyRounds() : await reviewDailyRounds(dateKey(now))
+      let compacted = 0
+      let inspected = 0
+      let failed = 0
+      for (const { kind, scope } of scopes.values()) {
+        const list = kind === 'workspaces' ? memory.listWorkspace : memory.listBot
+        const rows = await list(scope, kind === 'bots' ? { inWorkspace: null } : {})
+        // Manual organization is an explicit recovery entry point. It must
+        // also find records that were created on an earlier day. The timer
+        // keeps the narrower daily window to avoid repeatedly reviewing the
+        // entire memory store every night.
+        const today = rows.filter(row => all || Number(row.updatedAt) >= since)
+        if (today.length < 2) continue
+        inspected += today.length
+        const bot = kind === 'bots'
+          ? await store?.getBot?.(scope)
+          : (await store?.listBots?.() || []).find(item => !item.archived)
+        if (!bot) continue
+        const data = JSON.stringify(today.map(row => ({ id: row.id, revision: row.revision, memory_type: row.memoryType,
+          title: row.title, content: row.content })))
+        const result = await ask(bot, `你负责整理${all ? '现有' : '今天新增的'}长期记忆。只处理明显重复或直接冲突的条目，保留信息更完整且可验证的一条。不要为了压缩而丢失有用信息，也不要改写无关条目。只返回 JSON，不要 Markdown。
 格式：{"updates":[{"id":"保留条目ID","title":"可选新标题","content":"可选合并正文","memory_type":"fact|guidance","remove_ids":["明确重复或被替代的ID"]}]}
 没有明确重复或冲突时返回 {"updates":[]}。`, data)
-      const parsed = parseJson(result)
-      for (const update of Array.isArray(parsed?.updates) ? parsed.updates.slice(0, 8) : []) {
-        const keep = today.find(row => row.id === update.id)
-        if (!keep) continue
-        const removeIds = Array.isArray(update.remove_ids) ? update.remove_ids.filter(id => today.some(row => row.id === id && row.id !== keep.id)) : []
-        if (update.content || update.title || update.memory_type) {
-          const writer = kind === 'workspaces' ? memory.writeWorkspace : memory.writeBot
-          await writer(scope, { id: keep.id, expectedRevision: keep.revision,
-            title: update.title || keep.title, content: update.content || keep.content,
-            memoryType: MEMORY_TYPES.includes(update.memory_type) ? update.memory_type : keep.memoryType,
-            tags: keep.tags, topic: keep.topic, relations: keep.relations, workspaceId: keep.workspaceId,
-            updatedBy: 'memory-maintenance:daily' })
+        const parsed = parseJson(result)
+        if (!parsed || typeof parsed !== 'object') {
+          failed += today.length
+          continue
         }
-        for (const id of removeIds) await (kind === 'workspaces' ? memory.deleteWorkspace : memory.deleteBot)(scope, id)
+        for (const update of Array.isArray(parsed?.updates) ? parsed.updates.slice(0, 8) : []) {
+          const keep = today.find(row => row.id === update.id)
+          if (!keep) continue
+          const removeIds = Array.isArray(update.remove_ids) ? update.remove_ids.filter(id => today.some(row => row.id === id && row.id !== keep.id)) : []
+          if (update.content || update.title || update.memory_type) {
+            const writer = kind === 'workspaces' ? memory.writeWorkspace : memory.writeBot
+            await writer(scope, { id: keep.id, expectedRevision: keep.revision,
+              title: update.title || keep.title, content: update.content || keep.content,
+              memoryType: MEMORY_TYPES.includes(update.memory_type) ? update.memory_type : keep.memoryType,
+              tags: keep.tags, topic: keep.topic, relations: keep.relations, workspaceId: keep.workspaceId,
+              updatedBy: 'memory-maintenance:daily' })
+          }
+          for (const id of removeIds) await (kind === 'workspaces' ? memory.deleteWorkspace : memory.deleteBot)(scope, id)
+          compacted += 1 + removeIds.length
+        }
       }
-    }
+      return { ...roundResult, inspected, compacted, failed }
+    })()
+    try { return await compacting } finally { compacting = null }
   }
 
   function schedule() {
