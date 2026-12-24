@@ -1,3 +1,4 @@
+import { lookupFields, relationFields, describeEntry } from '../memory-document.mjs'
 import { canLinkTask, formatTaskSession } from './task-session.mjs'
 import { planLines } from './task-plan.mjs'
 // Non-blocking Fast Coordinator Toolset (`FAST_TOOLS`) for Fast Runtime's Event Loop.
@@ -138,6 +139,7 @@ const catalog = Object.freeze([
     parameters: {
       type: 'object',
       properties: {
+        ...lookupFields,
         scope: { type: 'string', enum: ['workspace', 'bot'], description: 'workspace 或 bot' },
       },
       required: ['scope'],
@@ -164,6 +166,7 @@ const catalog = Object.freeze([
         scope: { type: 'string', enum: ['workspace', 'bot'] },
         id: { type: 'string', description: '更新已有条目时填 ID，新增留空' },
         title: { type: 'string', description: '记忆标题' },
+        ...relationFields,
         content: { type: 'string', description: 'Markdown 内容' },
         tags: { type: 'array', items: { type: 'string' }, description: '可选标签' },
       },
@@ -384,7 +387,7 @@ async function executeTool(name, rawArgs, env) {
           const kind = b.runtime?.kind === 'acp'
             ? `外部ACP(${b.runtime.label || b.runtime.agentId || 'cli'})`
             : b.runtime?.kind === 'realtime'
-              ? (b.runtime.adaptive?.enabled ? '实时自适应Bot' : '实时双模Bot')
+              ? (b.runtime.realtimeMode === 'native' ? 'Realtime Bot · DSH Loop' : 'Realtime Bot · Fast + Slow')
               : 'DSH原生Bot'
           return `- ${b.id}「${b.name}」 [${kind}]${b.isOrchestrator ? ' [主控]' : ''}${b.id === bot?.id ? ' [你自己]' : ''}${b.botSkills?.length ? ` · 专属技能:${b.botSkills.join('/')}` : ''}`
         }).join('\n')
@@ -400,13 +403,13 @@ async function executeTool(name, rawArgs, env) {
         if (!memory) return '记忆服务未启用。'
         if (args.scope === 'workspace') {
           if (!workspaceId) return '当前会话未绑定具体工作区，无法读取工作区记忆。'
-          const list = await memory.listWorkspace(workspaceId)
+          const list = await memory.listWorkspace(workspaceId,{query:args.query,related_to:args.related_to})
           return list.length
             ? list.map((e) => `- ${e.id} · ${e.title} — ${e.summary || ''}`).join('\n')
             : '当前工作区暂无公共记忆。'
         }
         if (!bot?.id) return '未绑定 Bot。'
-        const list = await memory.listBot(bot.id)
+        const list = await memory.listBot(bot.id,{query:args.query,related_to:args.related_to,inWorkspace:workspaceId})
         return list.length
           ? list.map((e) => `- ${e.id} · ${e.title} — ${e.summary || ''}`).join('\n')
           : '你暂无私有长期记忆。'
@@ -416,9 +419,9 @@ async function executeTool(name, rawArgs, env) {
         if (!memory) return '记忆服务未启用。'
         const entry = args.scope === 'workspace'
           ? (workspaceId ? await memory.readWorkspace(workspaceId, args.id) : null)
-          : (bot?.id ? await memory.readBot(bot.id, args.id) : null)
+          : (bot?.id ? await memory.readBot(bot.id, args.id, workspaceId) : null)
         if (!entry) return `未找到记忆条目 ${args.id}。`
-        return `# ${entry.title} (${entry.id})\n\n${entry.content}`
+        return describeEntry(entry)
       }
 
       case 'fast_memory_write': {
@@ -429,7 +432,7 @@ async function executeTool(name, rawArgs, env) {
             id: args.id,
             title: args.title,
             content: args.content,
-            tags: args.tags,
+            tags: args.tags, topic:args.topic, relations:args.relations,
             updatedBy: bot ? `${bot.name}(${bot.id})` : 'realtime-fast',
             source: conversationId,
           })
@@ -440,7 +443,7 @@ async function executeTool(name, rawArgs, env) {
           id: args.id,
           title: args.title,
           content: args.content,
-          workspaceId,
+          workspaceId, inWorkspace:workspaceId, tags:args.tags, topic:args.topic, relations:args.relations,
           updatedBy: `${bot.name}(${bot.id})`,
           source: conversationId,
         })

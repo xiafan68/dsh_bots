@@ -227,14 +227,11 @@ export function createToolJobs(env, ready) {
       const ms = target.args?.yield_time_ms ?? (target.name==='pty_exec'?5000:3000)
       return invoke(ms>budget ? withArgs(call,{...target.args,yield_time_ms:budget}) : call,signal)
     }
-    // Reading an existing job does not start new work. DSH owns the wait
-    // timeout. Feedback releases only the waiter, never the producer.
+    // Reading an existing job never waits. Completion notices and
+    // wait_for_jobs are the only paths that resume a loop for background work.
     if (target.name==='job_output') {
-      const id = target.args?.job_id
-      const releaseWait = () => commit('已停止等待 '+id+' 的输出，原任务未被取消。完成时自动通知。')
-      if (target.args?.wait && links.has(id)) batch.handoffs.add(releaseWait)
-      try { return await invoke(call,signal) }
-      finally { batch.handoffs.delete(releaseWait) }
+      const {wait: _wait, timeout_ms: _timeout, ...readArgs} = target.args || {}
+      return invoke(withArgs(call,readArgs),signal)
     }
     if (!registry || !tools.some(t=>t.name==='job_output') || (!shell && !safe))
       return invoke(call,signal)

@@ -61,13 +61,14 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     ]
   }
 
-  async function personaText(bot, workspaceId = null) {
-    const [skills, wsMem, botMem] = await Promise.all([
+  async function personaText(bot, workspaceId, taskId) {
+    const [skills, wsMem, botMem, taskMem] = await Promise.all([
       service.botSkills?.prompt(bot),
       service.memory ? service.memory.workspacePrompt(workspaceId) : Promise.resolve(''),
       service.memory ? service.memory.botPrompt(bot.id, workspaceId) : Promise.resolve(''),
+      taskId && service.memory?.taskPrompt?.(taskId),
     ])
-    const parts = [bot.systemPrompt?.trim(), skills, wsMem, botMem]
+    const parts = [bot.systemPrompt?.trim(), skills, wsMem, botMem, taskMem]
     return parts.filter(Boolean).join('\n\n')
   }
 
@@ -159,7 +160,7 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
         const launch = await resolveLaunch(bot)
         if (!launch) throw new Error(agentLabel(bot.runtime) + ' 不可用，请检查安装和登录状态。')
         if (launch.shell) throw new Error('无法直接执行批处理文件，请指定可执行程序或 Node 脚本。')
-        const persona = await personaText(bot, workspaceId)
+        const persona = await personaText(bot, workspaceId, taskId)
         const delivery = { listed: false, agentId: bot.runtime.agentId, at: Date.now() }
         const roundId = task?.sessionId === id ? task.activeRoundId : null
         await bridge.start()

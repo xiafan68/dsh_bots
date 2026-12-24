@@ -404,7 +404,7 @@ function safeParseJsonArgs(raw) {
   }
 }
 
-export function createInteractionPolicy({ listConversationProgress = () => [], thinking, ctx, store, contextManager, memory = null, log = () => {}, llmStream = null }) {
+export function createInteractionPolicy({ listConversationProgress = () => [], thinking, ctx, store, contextManager, memory = null, log = () => {}, llmStream = null, skillPromptFor = null }) {
   async function resolveFastModelRoute(bot, sessionModelSelection = null) {
     const configured = bot?.runtime?.kind === 'realtime' ? bot.runtime.fastModel : null
     // Leave the output budget to the selected DSH model unless the Bot
@@ -668,14 +668,18 @@ export function createInteractionPolicy({ listConversationProgress = () => [], t
   }
 
   async function buildBaseSystemPrompt({ conversationId, bot, workspaceId, peerBotsText = '', workspacesText = '', peerContext, deferTasks = false }) {
-    const [wsMemPrompt, botMemPrompt, activeTasksText, peers] = await Promise.all([
+    const [wsMemPrompt, botMemPrompt, activeTasksText, peers, skillsPrompt] = await Promise.all([
       memory && workspaceId ? memory.workspacePrompt(workspaceId).catch(() => '') : Promise.resolve(''),
       memory && bot?.id ? memory.botPrompt(bot.id, workspaceId).catch(() => '') : Promise.resolve(''),
       deferTasks ? '' : contextManager.formatActiveTasksSnapshot(conversationId),
       peerContext,
+      typeof skillPromptFor === 'function'
+        ? Promise.resolve(skillPromptFor({ conversationId, bot, workspaceId })).catch(() => '')
+        : Promise.resolve(''),
     ])
     return composeFastSystemPrompt({
       bot,
+      skillsPrompt,
       workspaceMemoryPrompt: wsMemPrompt,
       botMemoryPrompt: botMemPrompt,
       activeTasksText,

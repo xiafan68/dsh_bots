@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 
 const MEMORY_AND_HISTORY_TOOLS = [
   'task_list', 'task_search', 'task_get', 'room_read', 'room_post',
-  'workspace_memory_list', 'workspace_memory_read', 'workspace_memory_write',
+  'task_memory', 'workspace_memory_list', 'workspace_memory_read', 'workspace_memory_write',
   'bot_memory_list', 'bot_memory_read', 'bot_memory_write',
 ]
 const ORCHESTRATOR_TOOLS = ['bot_list', 'task_create', 'task_update', 'task_assign', 'task_dispatch', 'task_new_session', 'task_comment', 'task_ask_user', ...MEMORY_AND_HISTORY_TOOLS]
@@ -617,12 +617,13 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     const taskSession = binding?.kind === 'task'
     const ready = []
     if (taskSession) ready.push(upgradeTaskTitle(agent, binding, bot).catch(e => trace('legacy title: ' + e.message)))
-    const extra = await botSkills?.prompt(bot)
     const wsId = binding?.workspaceId || bot.workspaceId || null
-    const [wsMemPrompt, botMemPrompt] = await Promise.all([
+    const [projectPrompt, botMemPrompt, taskMemPrompt] = await Promise.all([
       memory ? memory.workspacePrompt(wsId) : Promise.resolve(''),
       memory ? memory.botPrompt(bot.id, wsId) : Promise.resolve(''),
+      taskSession && memory?.taskPrompt?.(binding.taskId),
     ])
+    const wsMemPrompt = [projectPrompt,taskMemPrompt].filter(Boolean).join('\n\n')
     const recentTasks = wsId ? store.peek((db) => {
       const list = (db.tasks || []).filter((t) => t.workspaceId === wsId).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 8)
       if (!list.length) return ''
@@ -633,12 +634,11 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     const text = (isRealtimeBot(bot) && taskSession)
       ? composeSlowSystemPrompt({
           bot,
-          extraSkillsPrompt: extra,
           workspaceMemoryPrompt: wsMemPrompt,
           botMemoryPrompt: botMemPrompt,
           recentTasksText: recentTasks,
         })
-      : [botPrompt(bot, binding?.kind), extra, wsMemPrompt, botMemPrompt, recentTasks].filter(Boolean).join('\n\n')
+      : [botPrompt(bot, binding?.kind), wsMemPrompt, botMemPrompt, recentTasks].filter(Boolean).join('\n\n')
     const disposePersona = applyPersona(agent, text)
     const disposeRoster = bot.isOrchestrator ? applyRoster(agent, { ...bot, workspaceId: binding?.workspaceId || bot.workspaceId }) : () => {}
     const disposeTools = restrictTools(agent, bot.isOrchestrator ? ORCHESTRATOR_DENY : WORKER_DENY)

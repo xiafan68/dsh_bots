@@ -317,6 +317,17 @@ test('Phase 2: 三层记忆读写隔离与原生/ACP 完整任务历史工具', 
 
     const acpBotMem = await callBridge('bot_memory_read', { id: 'jwt-note' })
     assert.match(acpBotMem.text, /时钟偏差 30s/)
+    await registered.get('workspace_memory_write').execute({
+      id:'auth',title:'验证',content:'回归测试',topic:'测试/登录',relations:['MODULE:认证'],
+    },execCtx)
+    const created = await callBridge('workspace_memory_write',{
+      id:'client',title:'客户端',content:'登录',relations:['DEPENDS_ON:认证'],
+    })
+    assert.match(created.text,/client/)
+    assert.match((await callBridge('workspace_memory_list',{related_to:'auth'})).text,/client/)
+    assert.match(await registered.get('workspace_memory_list').execute({related_to:'client'},execCtx),/auth/)
+    await registered.get('task_memory').execute({action:'write',id:'review',title:'验收',content:'验证通过'},execCtx)
+    assert.match((await callBridge('task_memory',{action:'read',id:'review'})).text,/验证通过/)
 
     // ACP bot on t2 CANNOT comment/complete/block t1 (write isolation preserved)
     const acpForbidden = await callBridge('board_task_comment', { task_id: t1.id, text: '越权评论' })

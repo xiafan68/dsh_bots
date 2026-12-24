@@ -34,6 +34,7 @@ function resolveTierSection(defaultText, customText, mode = 'append') {
 
 export function composeFastSystemPrompt({
   bot,
+  skillsPrompt = '',
   workspaceMemoryPrompt = '',
   botMemoryPrompt = '',
   activeTasksText = '',
@@ -48,6 +49,7 @@ export function composeFastSystemPrompt({
   parts.push(fastRole)
   if (peerBotsText) parts.push(`## 可协同的其他 Bot\n${peerBotsText}`)
   if (workspacesText) parts.push(`## 可用工作区\n${workspacesText}`)
+  if (skillsPrompt) parts.push(skillsPrompt)
   if (workspaceMemoryPrompt) parts.push(workspaceMemoryPrompt)
   if (botMemoryPrompt) parts.push(botMemoryPrompt)
   if (activeTasksText) parts.push(`## 当前关联任务状态快照\n${activeTasksText}`)

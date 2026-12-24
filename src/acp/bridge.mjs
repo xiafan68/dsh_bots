@@ -1,5 +1,6 @@
 import { createServer } from 'node:http'
 import { randomBytes } from 'node:crypto'
+import { runTaskMemory, describeEntry } from '../memory-document.mjs'
 import { formatTaskDetail } from '../tools.mjs'
 
 const MAX_BODY = 128 * 1024
@@ -178,9 +179,11 @@ export function createBoardBridge({ store, service, log = () => {} }) {
         return toolTaskSearch(grant, args)
       case 'board_task_get':
         return toolTaskGet(grant, args)
+      case 'task_memory':
+        return {text:await runTaskMemory(service.memory,grant.taskId,args,grant.botId)}
       case 'workspace_memory_list': {
         if (!service.memory || !grant.workspaceId) return { text: '当前运行没有可用的工作区记忆。' }
-        const entries = await service.memory.listWorkspace(grant.workspaceId)
+        const entries = await service.memory.listWorkspace(grant.workspaceId,{query:args.query,related_to:args.related_to})
         if (!entries.length) return { text: '当前工作区暂无公共记忆。' }
         return { text: entries.map((e) => `- ${e.id} · ${e.title} — ${e.summary || ''}`).join('\n') }
       }
@@ -188,12 +191,12 @@ export function createBoardBridge({ store, service, log = () => {} }) {
         if (!service.memory || !grant.workspaceId) return { text: '当前运行没有可用的工作区记忆。', isError: true }
         const entry = await service.memory.readWorkspace(grant.workspaceId, args.id)
         if (!entry) return { text: `找不到记忆条目 ${args.id}`, isError: true }
-        return { text: `# ${entry.title} (${entry.id})\n\n${entry.content}` }
+        return { text: describeEntry(entry) }
       }
       case 'workspace_memory_write': {
         if (!service.memory || !grant.workspaceId) return { text: '当前运行没有可用的工作区记忆。', isError: true }
         const saved = await service.memory.writeWorkspace(grant.workspaceId, {
-          id: args.id, title: args.title, content: args.content, tags: args.tags,
+          id: args.id, title: args.title, content: args.content, tags: args.tags, topic:args.topic, relations:args.relations,
           updatedBy: `${grant.label || grant.botId}(${grant.botId})`,
           source: grant.taskId || grant.roomId || grant.runId,
         })
@@ -201,20 +204,21 @@ export function createBoardBridge({ store, service, log = () => {} }) {
       }
       case 'bot_memory_list': {
         if (!service.memory || !grant.botId) return { text: '记忆服务不可用。' }
-        const entries = await service.memory.listBot(grant.botId)
+        const entries = await service.memory.listBot(grant.botId,{query:args.query,related_to:args.related_to,inWorkspace:grant.workspaceId})
         if (!entries.length) return { text: '你还没有私有记忆。' }
         return { text: entries.map((e) => `- ${e.id} · ${e.title} — ${e.summary || ''}`).join('\n') }
       }
       case 'bot_memory_read': {
         if (!service.memory || !grant.botId) return { text: '记忆服务不可用。', isError: true }
-        const entry = await service.memory.readBot(grant.botId, args.id)
+        const entry = await service.memory.readBot(grant.botId, args.id, grant.workspaceId)
         if (!entry) return { text: `找不到私有记忆 ${args.id}`, isError: true }
-        return { text: `# ${entry.title} (${entry.id})\n\n${entry.content}` }
+        return { text: describeEntry(entry) }
       }
       case 'bot_memory_write': {
         if (!service.memory || !grant.botId) return { text: '记忆服务不可用。', isError: true }
         const saved = await service.memory.writeBot(grant.botId, {
-          id: args.id, title: args.title, content: args.content, workspaceId: args.workspace_id || null,
+          id: args.id, title: args.title, content: args.content, workspaceId:grant.workspaceId,
+          inWorkspace:grant.workspaceId, topic:args.topic, relations:args.relations,
           updatedBy: `${grant.label || grant.botId}(${grant.botId})`,
           source: grant.taskId || grant.roomId || grant.runId,
         })

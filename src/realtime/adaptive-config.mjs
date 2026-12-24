@@ -1,6 +1,7 @@
 // Shared by the settings form and the store. Tool execution and queue time
 // are deliberately outside the inference clock.
 export const jobWaitField = { key:'jobWaitSeconds', label:'后台等待复核间隔', unit:'秒', min:1, max:600, initial:300 }
+export const REALTIME_MODES = Object.freeze({ dual: 'dual', native: 'native' })
 export const adaptiveFields = [
   { key:'interactiveSeconds', label:'连续交互间隔', unit:'秒', min:0, max:300, initial:8 },
   { key:'interruptMs', label:'插话等待上限', unit:'毫秒', min:0, max:3000, initial:500 },
@@ -16,7 +17,8 @@ const efforts = ['low','medium','high']
 export function normalizeAdaptive(input = {}) {
   const result = {
     enabled:input.enabled === true,
-    // The retired Coding option used native DSH steps. Loading now follows the Agent.
+    // New Realtime Bot settings write native. Older persisted values remain
+    // readable so an already-mounted legacy session is not rewritten in place.
     turnMode:input.turnMode==='coding' ? 'native' : ['loop','native'].includes(input.turnMode) ? input.turnMode : 'split',
     defaultEffort:efforts.includes(input.defaultEffort) ? input.defaultEffort : 'medium',
     interactiveEffort:efforts.includes(input.interactiveEffort) ? input.interactiveEffort : 'low',

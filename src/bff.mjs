@@ -1,3 +1,4 @@
+import { digest } from './memory-document.mjs'
 import { adaptiveFields } from './realtime/adaptive-config.mjs'
 import { createVoiceRelay } from './realtime/voice-front.mjs'
 import { localSpeaker } from './speaker.mjs'
@@ -10,7 +11,7 @@ import { DEFAULT_FAST_PROMPT, DEFAULT_SLOW_PROMPT } from './realtime/prompts.mjs
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v62-realtime-adaptive'
+export const BUILD = 'v63-realtime-native-loop'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)
@@ -740,71 +741,62 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
         return sendJson(res, 200, { comment })
       }
 
-      // ---------------------------------------------------------------- memories (Workspace & Bot)
-      const wsMemListMatch = path.match(/^\/workspaces\/([^/]+)\/memories$/)
-      if (wsMemListMatch) {
-        if (!memory) return sendJson(res, 409, { error: '记忆服务未启用' })
-        const wsId = decodeURIComponent(wsMemListMatch[1])
-        if (method === 'GET') return sendJson(res, 200, { entries: await memory.listWorkspace(wsId) })
-        if (method === 'POST') {
-          const body = await readBody(req)
-          try {
-            const entry = await memory.writeWorkspace(wsId, {
-              id: body.id, title: body.title, content: body.content, tags: body.tags,
-              updatedBy: actor.name, source: body.source || null,
+      // The destination comes exclusively from the route and current actor.
+      const mem = path.match(/^\/(workspaces|bots|tasks|users)\/([^/]+)\/memories(?:\/([^/]+))?(?:\/(export))?$/)
+      if (mem) {
+        if (!memory) return sendJson(res,409,{ error:'记忆服务未启用' })
+        try {
+          const kind = mem[1]
+          const id = decodeURIComponent(mem[2])
+          const key = mem[3] && decodeURIComponent(mem[3])
+          if (kind === 'users' && id !== 'me') return sendJson(res,403,{error:'只能管理自己的记忆。'})
+          if (kind === 'tasks' && !(await store.getTask(id))) return sendJson(res,404,{error:'任务不存在。'})
+          const scope = kind === 'users' ? digest([actor.source,actor.id]) : id
+          const notify = (entryId,deleted=false) => {
+            if (kind === 'users') return
+            const type = kind.slice(0,-1)
+            emit('memory.updated',{scope:type,[type+'Id']:id,id:entryId,deleted})
+          }
+          if (mem[4] && method === 'GET') {
+            return sendJson(res,200,{document:await memory.exportDocument(kind,scope,key)})
+          }
+          if (key === '~preview' || key === '~import') {
+            if (method !== 'POST') return sendJson(res,405,{error:'需要 POST'})
+            const body = await readBody(req, 2*1024*1024)
+            const preview = key === '~preview'
+            const result = await memory.transfer(kind,scope,body.document,preview ? null : {
+              action:body.action, expectedRevision:body.expectedRevision, incomingRevision:body.incomingRevision,
+              merged:body.merged, workspaceId:body.workspaceId, updatedBy:actor.name
             })
-            emit('memory.updated', { scope: 'workspace', workspaceId: wsId, id: entry.id })
-            return sendJson(res, 201, { entry })
-          } catch (error) { return sendJson(res, 400, { error: error.message }) }
-        }
-      }
-      const wsMemItemMatch = path.match(/^\/workspaces\/([^/]+)\/memories\/([^/]+)$/)
-      if (wsMemItemMatch) {
-        if (!memory) return sendJson(res, 409, { error: '记忆服务未启用' })
-        const wsId = decodeURIComponent(wsMemItemMatch[1])
-        const entryId = decodeURIComponent(wsMemItemMatch[2])
-        if (method === 'GET') {
-          const entry = await memory.readWorkspace(wsId, entryId)
-          return entry ? sendJson(res, 200, { entry }) : sendJson(res, 404, { error: 'memory not found' })
-        }
-        if (method === 'DELETE') {
-          const ok = await memory.deleteWorkspace(wsId, entryId)
-          if (ok) emit('memory.updated', { scope: 'workspace', workspaceId: wsId, id: entryId, deleted: true })
-          return ok ? sendJson(res, 200, { ok }) : sendJson(res, 404, { error: 'memory not found' })
-        }
-      }
-
-      const botMemListMatch = path.match(/^\/bots\/([^/]+)\/memories$/)
-      if (botMemListMatch) {
-        if (!memory) return sendJson(res, 409, { error: '记忆服务未启用' })
-        const botId = decodeURIComponent(botMemListMatch[1])
-        if (method === 'GET') return sendJson(res, 200, { entries: await memory.listBot(botId) })
-        if (method === 'POST') {
-          const body = await readBody(req)
-          try {
-            const entry = await memory.writeBot(botId, {
-              id: body.id, title: body.title, content: body.content, tags: body.tags,
-              workspaceId: body.workspaceId || null, updatedBy: actor.name, source: body.source || null,
+            if (!preview) notify(result.entry.id)
+            return sendJson(res,200,result)
+          }
+          if (!key && (method === 'GET' || (method === 'POST' && url.searchParams.get('rebuild') === '1'))) {
+            return sendJson(res,200,await memory.search(kind,scope,{
+              query:url.searchParams.get('query'), related_to:url.searchParams.get('related_to'), rebuild:method==='POST'
+            }))
+          }
+          if (!key && method === 'POST') {
+            const body = await readBody(req,1024*1024)
+            const entry = await memory.write(kind,scope,{
+              id:body.id, title:body.title, content:body.content, tags:body.tags, topic:body.topic,
+              relations:body.relations, workspaceId:body.workspaceId, expectedRevision:body.expectedRevision,
+              updatedBy:actor.name, source:body.source
             })
-            emit('memory.updated', { scope: 'bot', botId, id: entry.id })
-            return sendJson(res, 201, { entry })
-          } catch (error) { return sendJson(res, 400, { error: error.message }) }
-        }
-      }
-      const botMemItemMatch = path.match(/^\/bots\/([^/]+)\/memories\/([^/]+)$/)
-      if (botMemItemMatch) {
-        if (!memory) return sendJson(res, 409, { error: '记忆服务未启用' })
-        const botId = decodeURIComponent(botMemItemMatch[1])
-        const entryId = decodeURIComponent(botMemItemMatch[2])
-        if (method === 'GET') {
-          const entry = await memory.readBot(botId, entryId)
-          return entry ? sendJson(res, 200, { entry }) : sendJson(res, 404, { error: 'memory not found' })
-        }
-        if (method === 'DELETE') {
-          const ok = await memory.deleteBot(botId, entryId)
-          if (ok) emit('memory.updated', { scope: 'bot', botId, id: entryId, deleted: true })
-          return ok ? sendJson(res, 200, { ok }) : sendJson(res, 404, { error: 'memory not found' })
-        }
+            notify(entry.id)
+            return sendJson(res,201,{entry})
+          }
+          if (key && method === 'GET') {
+            const entry = await memory.read(kind,scope,key)
+            return entry ? sendJson(res,200,{entry}) : sendJson(res,404,{error:'找不到记忆。'})
+          }
+          if (key && method === 'DELETE') {
+            const ok = await memory.remove(kind,scope,key,url.searchParams.get('revision'))
+            if (ok) notify(key,true)
+            return ok ? sendJson(res,200,{ok}) : sendJson(res,404,{error:'找不到记忆。'})
+          }
+          return sendJson(res,405,{error:'不支持的记忆操作。'})
+        } catch (error) { return sendJson(res,400,{error:error.message}) }
       }
 
       // ---------------------------------------------------------------- git worktree

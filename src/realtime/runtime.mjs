@@ -40,8 +40,14 @@ export function createRealtimeRuntime({
   const eventBus = createRealtimeEventBus({ storageDir, log })
   const contextManager = createContextManager({ store, storageDir })
   const thinking = createThinkingAdapter({ ctx, log })
-  const policy = createInteractionPolicy({ listConversationProgress, thinking, ctx, store, contextManager, memory, log, llmStream })
   const liveSessions = new Map() // sessionId -> { agent, session, data, detachSession, detachAgent, botId, workspaceId }
+  const policy = createInteractionPolicy({
+    listConversationProgress, thinking, ctx, store, contextManager, memory, log, llmStream,
+    skillPromptFor: async ({ conversationId, bot }) => {
+      const host = liveSessions.get(conversationId)?.agent?.hostTools
+      return typeof host?.skillPrompt === 'function' ? await host.skillPrompt(bot) : ''
+    },
+  })
   const slowBridge = createSlowEventBridge({ ctx, store, eventBus, contextManager, log,
     traceFor: id => getAgent(id)?.toolTrace })
   const roomActors = new Map()   // convId `room:${roomId}:${botId}` -> { unsubscribe, getEpoch, bumpEpoch, recentToolFacts }
@@ -367,7 +373,11 @@ export function createRealtimeRuntime({
       return liveSessions.get(sessionId)
     }
 
-    const adaptive = ['private','workspace'].includes(kind) && bot.runtime?.adaptive?.enabled ? bot.runtime.adaptive : null
+    const adaptive = ['private','workspace'].includes(kind) && bot.runtime?.realtimeMode === 'native'
+      ? { ...(bot.runtime?.adaptive || {}), enabled:true, turnMode:'native' }
+      : ['private','workspace'].includes(kind) && bot.runtime?.adaptive?.enabled
+      ? bot.runtime.adaptive
+      : null
     const initialModel = adaptive
       ? (adaptive.provider && adaptive.model ? {provider:adaptive.provider,model:adaptive.model} : null)
       : (bot?.runtime?.kind === 'realtime' && bot.runtime.fastModel?.provider && bot.runtime.fastModel?.model)
@@ -403,7 +413,19 @@ export function createRealtimeRuntime({
         log,
       })
 
-      const hostTools = await mountHostTools(ctx, agent, service, warn)
+      const hostTools = await mountHostTools(ctx, agent, service, warn, {
+        bot,
+        getBot: () => store.getBot(bot.id),
+        onSkillsChanged: async (text) => {
+          if (typeof agent.inject !== 'function') return
+          agent.inject({
+            id: randomUUID(),
+            role: 'user',
+            content: [{ type: 'text', text: `【系统事件】\n${text}` }],
+            source: { kind: 'user' },
+          })
+        },
+      })
       if (hostTools) agent.hostTools = hostTools
       if (initialModel) {
         agent.model.select(initialModel)

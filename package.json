@@ -45,11 +45,15 @@
     "docs/realtime-supervisor.md",
     "docs/realtime-adaptive.md",
     "docs/optimization",
-    "scripts/eval-realtime.mjs"
+    "scripts/eval-realtime.mjs",
+    "plugins/dsh-agent-acp"
   ],
   "license": "MIT",
   "engines": {
     "node": ">=20"
+  },
+  "optionalDependencies": {
+    "@grafeo-db/js": "0.6.4"
   },
   "dsh": {
     "bundle": {
@@ -63,7 +67,7 @@
     }
   },
   "scripts": {
-    "test": "node tests/chat-flow.test.mjs && node tests/store.test.mjs && node tests/roster.test.mjs && node tests/notify.test.mjs && node tests/acp.test.mjs && node --test tests/workbench.test.mjs tests/bot-skills.test.mjs tests/bot-mention.test.mjs tests/collab-v2.test.mjs tests/realtime.test.mjs tests/voice.test.mjs tests/speech.test.mjs",
+    "test": "node tests/chat-flow.test.mjs && node tests/store.test.mjs && node tests/roster.test.mjs && node tests/notify.test.mjs && node tests/acp.test.mjs && node --test tests/memory.test.mjs tests/workbench.test.mjs tests/bot-skills.test.mjs tests/bot-mention.test.mjs tests/collab-v2.test.mjs tests/realtime.test.mjs tests/voice.test.mjs tests/speech.test.mjs",
     "test:api": "node tests/e2e-chat-api.mjs",
     "test:ui": "node tests/e2e-ui-chat.mjs",
     "test:matrix": "node tests/e2e-chat-matrix.mjs"

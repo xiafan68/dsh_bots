@@ -1,6 +1,6 @@
 # Realtime Bot 的前台协作与后台主管
 
-本文描述默认的 Fast + Slow 模式。私聊也可选择[单模型自适应推理](realtime-adaptive.md)，两种模式分别保存设置。
+本文描述默认的 Fast + Slow 模式。私聊也可选择 [Realtime Bot · DSH 原生 Loop](realtime-adaptive.md)，两种模式分别保存设置。
 
 同一个 Bot 对用户保持一个对话。Fast 可以持续操作当前界面、读写获准的文件和核对效果。Slow 负责判断是否需要正式任务，DSH Task 执行、保存进度和交付。用写权限避免重复派单，不要求两个模型先判断两段话的语义是否重合。
 

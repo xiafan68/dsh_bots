@@ -1,3 +1,4 @@
+import { lookupFields, relationFields, taskMemoryFields, runTaskMemory, describeEntry } from './memory-document.mjs'
 import { pendingAuthorization } from './realtime/goal-review.mjs'
 import { planLines } from './realtime/task-plan.mjs'
 import { roundFiles } from './realtime/deliverables.mjs'
@@ -168,19 +169,6 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
     }
   }
 
-  for (const name of ['bot_skill_list', 'bot_skill_read']) {
-    const read = name === 'bot_skill_read'
-    register({
-      name,
-      description: read ? '读取当前 Bot 已挂载的专属技能全文。' : '列出当前 Bot 已挂载的专属技能及用途。',
-      parameters: read ? { name: { type: 'string', required: true, description: '专属技能名' } } : {},
-      async run({ args, bot }) {
-        if (bot?.runtime?.kind === 'acp') throw new Error('当前会话未绑定原生 Bot')
-        return service.botSkills.tool(bot, name, args)
-      },
-    })
-  }
-
   // ------------------------------------------------------------ orchestrator
 
   register({
@@ -204,7 +192,7 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
     parameters: {
       name: { type: 'string', required: true, description: 'bot 的名字，例如「前端工程师」' },
       system_prompt: { type: 'string', description: '这个 bot 的额外人格与工作规范（会追加在系统提示里）' },
-      skills: { type: 'string', description: '要启用的用户级技能，逗号分隔；项目工作区自带技能会自动加载' },
+      skills: { type: 'string', description: '可选的用户级技能筛选，逗号分隔；留空跟随 DSH 自动发现，项目工作区自带技能始终可用' },
       is_orchestrator: { type: 'boolean', description: '是否设为主控 bot（全局最多一个）' },
     },
     async run({ args, store }) {
@@ -657,27 +645,37 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
   })
 
   async function resolveCurrentWorkspaceId({ args, sessionId, bot, store, service }) {
+    const binding = sessionId ? await store.bindingFor(sessionId) : null
+    const home = binding?.workspaceId || bot?.workspaceId
     if (args.workspace_id) {
       const norm = await service.normalizeWorkspace(String(args.workspace_id))
-      return norm || String(args.workspace_id)
+      if (!norm || (home && home !== norm)) throw new Error('请在对应工作区操作记忆。')
+      return norm
     }
-    const binding = sessionId ? await store.bindingFor(sessionId) : null
-    if (binding?.workspaceId) return binding.workspaceId
-    if (bot?.workspaceId) return bot.workspaceId
+    if (home) return home
     const list = await service.listWorkspaces()
     return list.find((w) => w.default)?.id || list[0]?.id || null
   }
 
   register({
+    name:'task_memory', description:'查询、读取或写入当前绑定任务的经验笔记，不能访问其他任务。',
+    roles:['orchestrator','worker'], parameters:taskMemoryFields,
+    async run({sessionId,store,service,args,bot}) {
+      const binding = bot && sessionId && await store.bindingFor(sessionId)
+      return runTaskMemory(service.memory,binding?.taskId,args,bot?.id)
+    },
+  })
+
+  register({
     name: 'workspace_memory_list',
     description: '列出当前工作区的公共记忆目录（所有人类成员与 Bot 共享的项目共识、约定与决策）。',
     roles: ['orchestrator', 'worker'],
-    parameters: { workspace_id: { type: 'string', description: '可选：工作区 ID 或路径，默认当前工作区' } },
+    parameters: { ...lookupFields, workspace_id: { type: 'string', description: '可选：当前工作区 ID 或路径' } },
     async run(ctxArg) {
       if (!ctxArg.service.memory) return '记忆服务未启用。'
       const wsId = await resolveCurrentWorkspaceId(ctxArg)
       if (!wsId) return '无法确定当前工作区。'
-      const entries = await ctxArg.service.memory.listWorkspace(wsId)
+      const entries = await ctxArg.service.memory.listWorkspace(wsId,ctxArg.args)
       if (!entries.length) return `工作区 ${wsId} 暂无公共记忆。`
       return entries.map((e) => `- ${e.id} · ${e.title}${e.tags?.length ? ` [${e.tags.join(', ')}]` : ''} — ${e.summary || ''}（更新者：${e.updatedBy}）`).join('\n')
     },
@@ -697,7 +695,7 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
       if (!wsId) return '无法确定当前工作区。'
       const entry = await ctxArg.service.memory.readWorkspace(wsId, ctxArg.args.id)
       if (!entry) return `工作区 ${wsId} 下没有记忆条目 ${ctxArg.args.id}。`
-      return `# ${entry.title} (${entry.id})\n更新者：${entry.updatedBy}${entry.source ? ` · 来源：${entry.source}` : ''}\n\n${entry.content}`
+      return describeEntry(entry)
     },
   })
 
@@ -708,6 +706,7 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
     parameters: {
       id: { type: 'string', description: '可选：更新已有条目时填其 ID，新建留空' },
       title: { type: 'string', required: true, description: '记忆标题' },
+      ...relationFields,
       content: { type: 'string', required: true, description: 'Markdown 格式正文' },
       tags: { type: 'array', items: { type: 'string' }, description: '可选标签列表' },
       workspace_id: { type: 'string', description: '可选：工作区 ID，默认当前工作区' },
@@ -721,7 +720,7 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
         id: ctxArg.args.id,
         title: ctxArg.args.title,
         content: ctxArg.args.content,
-        tags: ctxArg.args.tags,
+        tags: ctxArg.args.tags, topic:ctxArg.args.topic, relations:ctxArg.args.relations,
         updatedBy: ctxArg.bot ? `${ctxArg.bot.name}(${ctxArg.bot.id})` : 'agent',
         source: binding?.taskId || binding?.roomId || ctxArg.sessionId || null,
       })
@@ -733,11 +732,12 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
     name: 'bot_memory_list',
     description: '列出你自己的私有长期记忆目录（跨会话沉淀的个人经验、工作习惯与踩坑记录）。',
     roles: ['orchestrator', 'worker'],
-    parameters: {},
-    async run({ bot, service }) {
+    parameters: lookupFields,
+    async run({ args, bot, service, sessionId, store }) {
       if (!service.memory) return '记忆服务未启用。'
       if (!bot) return '当前会话未绑定 Bot，无私有记忆。'
-      const entries = await service.memory.listBot(bot.id)
+      const inWorkspace = (await store.bindingFor(sessionId))?.workspaceId || bot.workspaceId || null
+      const entries = await service.memory.listBot(bot.id,{...args,inWorkspace})
       if (!entries.length) return '你还没有私有记忆。'
       return entries.map((e) => `- ${e.id} · ${e.title}${e.workspaceId ? ` (ws:${e.workspaceId})` : ''} — ${e.summary || ''}`).join('\n')
     },
@@ -748,12 +748,13 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
     description: '读取你自己某条私有长期记忆的完整正文。',
     roles: ['orchestrator', 'worker'],
     parameters: { id: { type: 'string', required: true, description: '记忆条目 ID' } },
-    async run({ args, bot, service }) {
+    async run({ args, bot, service, sessionId, store }) {
       if (!service.memory) return '记忆服务未启用。'
       if (!bot) return '当前会话未绑定 Bot。'
-      const entry = await service.memory.readBot(bot.id, args.id)
+      const inWorkspace = (await store.bindingFor(sessionId))?.workspaceId || bot.workspaceId || null
+      const entry = await service.memory.readBot(bot.id, args.id,inWorkspace)
       if (!entry) return `没有找到私有记忆 ${args.id}。`
-      return `# ${entry.title} (${entry.id})\n\n${entry.content}`
+      return describeEntry(entry)
     },
   })
 
@@ -764,18 +765,21 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
     parameters: {
       id: { type: 'string', description: '可选：更新已有条目时填其 ID' },
       title: { type: 'string', required: true, description: '记忆标题' },
+      ...relationFields,
       content: { type: 'string', required: true, description: 'Markdown 格式正文' },
-      workspace_id: { type: 'string', description: '可选：关联工作区 ID，通用经验可留空' },
+      workspace_id: { type: 'string', description: '可选：当前工作区 ID，默认限定当前项目' },
     },
     async run({ args, bot, sessionId, store, service }) {
       if (!service.memory) return '记忆服务未启用。'
       if (!bot) return '当前会话未绑定 Bot。'
       const binding = sessionId ? await store.bindingFor(sessionId) : null
+      const inWorkspace = binding?.workspaceId || bot.workspaceId || null
+      if (args.workspace_id && args.workspace_id !== inWorkspace) return '请在对应工作区操作记忆。'
       const saved = await service.memory.writeBot(bot.id, {
         id: args.id,
         title: args.title,
         content: args.content,
-        workspaceId: args.workspace_id || null,
+        workspaceId: inWorkspace, inWorkspace, topic:args.topic, relations:args.relations,
         updatedBy: `${bot.name}(${bot.id})`,
         source: binding?.taskId || binding?.roomId || sessionId || null,
       })

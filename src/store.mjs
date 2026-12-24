@@ -1091,16 +1091,25 @@ function normalizeModelSpec(value, allowMaxTokens = false) {
   }
 }
 
-// A bot runs in one of three modes:
+// A bot runs in one of three host engines:
 //   1. DSH native session (runtime === null)
 //   2. External coding agent over ACP (runtime.kind === 'acp')
-//   3. Realtime dual-runtime Bot: Fast Event Loop + Slow DSH/Task Dispatch (runtime.kind === 'realtime')
+//   3. Realtime Bot, with two private-chat implementations selected by
+//      runtime.realtimeMode: dual Fast+Slow or native DSH Agent Loop.
 export function normalizeRuntime(value) {
   if (!value || typeof value !== 'object') return null
   if (value.kind === 'realtime') {
+    const realtimeMode = value.realtimeMode === 'native' ? 'native' : 'dual'
+    const adaptive = value.adaptive || realtimeMode === 'native'
+      ? normalizeAdaptive({
+          ...(value.adaptive || {}),
+          ...(realtimeMode === 'native' ? { enabled: true, turnMode: 'native' } : {}),
+        })
+      : undefined
     return {
       kind: 'realtime',
-      ...(value.adaptive && {adaptive:normalizeAdaptive(value.adaptive)}),
+      realtimeMode,
+      ...(adaptive && { adaptive }),
       fastBudget: normalizeFastBudget(value.fastBudget),
       slowExecution: value.slowExecution === 'subagent' ? 'subagent' : 'local',
       fastModel: normalizeModelSpec(value.fastModel, true),

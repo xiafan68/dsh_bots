@@ -3,3 +3,5 @@
       name: '@dsh-external/dsh-bots'
       config:
         storageDir: ''
+    - id: dsh-agent-acp
+      name: './plugins/dsh-agent-acp/index.mjs'

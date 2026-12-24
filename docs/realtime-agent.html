@@ -267,10 +267,10 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
 </div></header>
 <main class="wrap">
 <div class="hero">
-  <div class="eyebrow">REALTIME BOT &nbsp; / &nbsp; 单模型 · 自适应推理</div>
+  <div class="eyebrow">REALTIME BOT &nbsp; / &nbsp; DSH 原生 Agent Loop</div>
   <h1>Realtime Bot 如何工作？</h1>
-  <p class="intro"><strong>工具在后台执行，结果回来后再唤醒模型。</strong>下图演示默认的分段模式。你也可以在「DSH 对话轮次」中选择整轮，让一次请求的多个推理步骤归入同一个 Turn。</p>
-  <p class="sub">单模型模式 · 私聊和工作区对话　／　<a href="#dispatch">查看事件循环图</a>　<a href="#interrupt">查看中断时序图</a></p>
+  <p class="intro"><strong>工具在后台执行，结果回来后再唤醒模型。</strong>下图演示 Realtime Bot 的事件驱动流程。Realtime Bot 固定复用 DSH 原生 Agent Loop，用户可以在同一个 Loop 中插话、等待后台结果或停止当前轮次。</p>
+  <p class="sub">Realtime Bot 模式 · 私聊和工作区对话　／　<a href="#dispatch">查看事件循环图</a>　<a href="#interrupt">查看中断时序图</a></p>
 </div>
 <figure id="replay" class="panel" aria-labelledby="chart-title">
   <div class="row replay-head">
@@ -301,7 +301,7 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
   <p class="lead">从左上角的用户消息开始，沿箭头顺时针走一圈。用户可以随时插话，工具完成也能独立触发下一轮推理。没有待处理的事件时，会话等待下一次唤醒。</p>
   <figure class="panel" id="loop-map">
     <div class="map-title">
-      <h3>事件驱动循环 · 分段模式</h3>
+      <h3>事件驱动循环 · Realtime Bot</h3>
       <div class="map-key"><span>新消息</span><span>工具与回执</span><span>冻结旧步骤</span></div>
     </div>
     <div class="diagram">
@@ -403,13 +403,13 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
   <aside><strong>哪些文字会发到聊天框？</strong>每次推理结束后再判断。随工具调用产生的正文显示在「运行状态」的事件流中，最终回答整段发到聊天框。模型可以用 <code>reply_user</code> 提前报告重要发现。若同时设置 <code>waitForUser=true</code>，Agent 会停下等你回答，同批操作不会执行。</aside>
   <div class="pair" id="turns">
     <div><h3>分段 · 默认</h3><p><code>Turn 1</code> 选工具 → 释放聊天框 → 后台执行 → <code>Turn 2</code> 提交结论。中途有需要显示的消息时也会开新轮次。</p></div>
-    <div><h3>整轮 · 一个 Turn</h3><p><code>Step 1</code> 选工具并等回执 → <code>Step 2</code> 核对证据 → <code>Step 3</code> 回复。聊天框保持运行，问进度或改方向都沿用同一 Loop。</p></div>
+    <div><h3>一个原生 Agent Loop</h3><p><code>Step 1</code> 选工具并等回执 → <code>Step 2</code> 核对证据 → <code>Step 3</code> 回复。聊天框保持运行，问进度或改方向都沿用同一 Loop。</p></div>
   </div>
 </section>
 
 <section id="native">
-  <div class="heading"><span class="num">＋</span><h2>实验模式如何与 DSH 协作？</h2></div>
-  <p class="lead">在「DSH 对话轮次」选择「实验 · DSH 原生上下文与 Hooks」。一个 Turn 可以包含多个 Step。从第一步开始，等待推理和工具的时间都留给用户插话。</p>
+  <div class="heading"><span class="num">＋</span><h2>Realtime Bot 如何与 DSH 协作？</h2></div>
+  <p class="lead">Realtime Bot 固定使用 DSH 原生上下文、工具管线与 Hooks。一个 Turn 可以包含多个 Step。从第一步开始，等待推理和工具的时间都留给用户插话。</p>
   <div class="panel ends">
     <div><h3>① 请求进入</h3><p>调度器认领消息，后台组装 DSH 提示和工具。<code>agent/pre-step</code> 可以补充上下文或拒绝本次请求。</p></div>
     <div><h3>② 开始 Step</h3><p>宿主处理 <code>agent/request</code>。模型读取 DSH 维护的会话上下文和工具历史，Realtime 选择思考强度并接收插话。</p></div>
@@ -511,8 +511,8 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
     <blockquote>重新核对最初目标和用户最新要求，以最新要求为准。先梳理现状，区分已验证的事实、未证实的假设、已完成的操作和仍未解决的问题。检查是否只顾局部、沿用了错误前提或在重复无效尝试。主动寻找反证，必要时换方向。</blockquote>
   </details>
   <details style="margin-top:23px"><summary>在哪里配置？</summary>
-    <p>在「编辑 Bot → 执行方式 → 实时对话 → 私聊运行模式」选择「单模型 · 自适应推理」。可以指定主模型，或沿用会话与 DSH 的模型选择。已挂载的会话保留原模式，新建会话或重启 DSH 可加载新模式。已经启用单模型的会话在下一次用户请求读取调度参数。</p>
-    <p>默认模式仍为 Fast + Slow。单模型路径无需常驻主管，群聊、原生语音通话和独立派发的任务另有执行流程。</p>
+    <p>在「编辑 Bot → 执行方式 → 实时对话 → 私聊运行模式」选择「Realtime Bot · DSH 原生 Loop」。可以指定主模型，或沿用会话与 DSH 的模型选择。已挂载的会话保留原模式，新建会话或重启 DSH 可加载新模式。</p>
+    <p>默认模式仍为 Fast + Slow。Realtime Bot 路径复用 DSH Agent Loop，群聊、原生语音通话和独立派发的任务另有执行流程。</p>
   </details>
 </section>
 <section id="finish">
@@ -524,11 +524,11 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
     <div><h3>重复无进展</h3><p>相同工具和相同参数通常会被拦截，允许刷新的 AIF 查询除外。默认连续 3 批无进展后请求 High，若第 4 批仍无进展则停止。新进展会重置连续尝试计数。</p></div>
     <div><h3>中止或失败</h3><p>用户停止、会话释放会使旧工作失效。模型报告长度截断时会丢弃该次生成的调用并尝试恢复一次。仍被截断时停止，避免执行不完整的参数。</p></div>
   </div>
-  <details style="margin-top:23px"><summary>选择整轮后，哪些插件会受影响？</summary>
-    <p>按 Turn 或 Step 统计和通知的插件可以看到整轮边界。Shell 和 AIF 等工具仍需在当前会话注册并通过权限检查。主会话自行组装模型请求，依赖原生推理前后钩子、动态提示注入、原生工具日志的插件可能只部分生效。详见<a href="realtime-adaptive.md">插件兼容范围</a>。</p>
+  <details style="margin-top:23px"><summary>Realtime Bot 会怎样影响插件？</summary>
+    <p>按 Turn 或 Step 统计和通知的插件可以看到原生 Loop 边界。Shell 和 AIF 等工具仍需在当前会话注册并通过权限检查。系统提示、原生推理前后钩子、动态提示注入和原生工具日志沿用 DSH。详见<a href="realtime-adaptive.md">插件兼容范围</a>。</p>
   </details>
   <details style="margin-top:23px"><summary>重启后还能继续吗？哪些数据会保留？</summary>
-    <p>对话消息由 DSH 保存。实验模式读取宿主保留的上下文和工具历史。分段和整轮模式读取最近 16 条对话消息，中断衔接最多保留 12 条现场回执。退出 DSH 后，内存中的工具批次不会从事件日志自动恢复。</p>
+    <p>对话消息、工具历史和上下文由 DSH 保存。Realtime Bot 使用宿主的 compact 与恢复机制。退出 DSH 后，内存中的工具批次不会从事件日志自动恢复。</p>
     <p>正式委派的任务由独立执行会话处理。停止当前聊天循环和取消任务板上的任务是两项不同操作。</p>
   </details>
 </section>

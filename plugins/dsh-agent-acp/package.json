@@ -1,0 +1,20 @@
+{
+  "name": "@dsh-platform/agent-acp",
+  "version": "0.2.3",
+  "private": true,
+  "type": "module",
+  "main": "index.mjs",
+  "files": ["*.mjs", "client.js", "cordis.patch.yml"],
+  "exports": { ".": "./index.mjs", "./client": "./client.js", "./package.json": "./package.json" },
+  "engines": { "node": ">=24", "dsh": ">=0.3.0-rc.2 <0.4.0-0" },
+  "dsh": { "client": { "inject": ["slots"], "platform": "web" }, "bundle": { "patch": "./cordis.patch.yml" } },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.2 <0.4.0-0",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.2 <0.4.0-0",
+    "@deepseek-ai/dsh-scope": ">=0.3.0-rc.2 <0.4.0-0"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "test:host": "node tests/host.mjs"
+  }
+}

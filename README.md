@@ -121,9 +121,9 @@ Fast 可持续处理现场工作、查看任务状态和记录用户留言。需
 
 ### 选择私聊运行模式
 
-编辑 Bot，在「执行方式 → 实时对话 → 私聊运行模式」中选择默认的 Fast + Slow 或[单模型自适应推理](docs/realtime-adaptive.md)。单模型模式可独立设置主模型、连续交互强度、插话等待上限和深度复核阈值。保存后新建私聊或工作区对话即可试用，已有会话在下次启动 DSH 时加载保存的模式。
+编辑 Bot，在「执行方式 → 实时对话 → 私聊运行模式」中选择 Fast + Slow 或 [Realtime Bot · DSH 原生 Loop](docs/realtime-adaptive.md)。Realtime Bot 模式使用 DSH 原生会话、上下文和工具管线，同时保留实时插话和后台事件处理。保存后新建私聊或工作区对话即可试用，已有会话在下次启动 DSH 时加载保存的模式。
 
-以下快慢模型的分工适用于默认双模型模式。单模型私聊仍可派发独立后台任务。
+以下快慢模型的分工适用于 Fast + Slow 模式。Realtime Bot 模式仍可派发独立后台任务。
 
 ### 分别设置快慢模型
 
@@ -259,7 +259,7 @@ Fast 不维护一份固定的原生工具白名单。私聊加载当前会话的
 
 - **多人 + 多 AI 协同（v58）**：
   - **群聊 Rooms**：侧栏新增「群聊」入口，支持多成员与多个原生/ACP Bot 在同一房间讨论；普通发言不打扰 AI，直接回复 Bot 可继续交流，`@Bot` 支持顺序接力或并行回复及 `maxHops` 熔断；支持一键转任务、任务状态卡片回流、消息沉淀到工作区记忆，以及点击「查看执行会话」透明下钻。
-  - **三层记忆 + 完整任务历史**：新增工作区公共记忆（`memory/workspaces/`）与 Bot 私有记忆（`memory/bots/`），并向原生与 ACP Bot 对称开放 `task_list / task_search / task_get`（完整评论/轮次/群聊摘录）及记忆读写工具。
+  - **[四层记忆与跨机交换](docs/workbench.md#四层记忆与跨机交换)**　个人、工作区、Bot 和任务笔记使用 Markdown 保存。可按主题、正文和 Grafeo 关联查询，逐条导出或预览合并其他设备的经验。
   - **纯 Git Worktree 任务隔离**：Git 工作区任务可勾选独立 Worktree 执行，自动分配 `dsh-task/<taskId>` 分支与独立目录，协作台提供状态/Diff 预览、一键合并清理与冲突安全回滚。
   - **实时 SSE 与轻量成员身份**：`GET /dsh-bots/api/events` 实时同步看板与群聊，任务区分发起人/验收人/关注者并支持「与我相关」筛选。详见 [协作台、群聊与多 AI 协同](docs/workbench.md)。
 - **工作区 Bot 对话（v54）**。在「新会话」页选好工作区后点「选择 Bot」，或右键工作区选「新建 Bot 对话」。同一个原生 Bot 可以有多段独立对话，固定私聊照常保留。[操作说明和 API](docs/workbench.md#在工作区指定-bot)
@@ -267,7 +267,7 @@ Fast 不维护一份固定的原生工具白名单。私聊加载当前会话的
 - 侧栏「**Bots**」按人看职责和在办任务。原生 Bot 首次私聊和重置私聊使用 DSH 默认工作区，已有绑定继续复用。外部 ACP Bot 也在 DSH 的会话页中对话。
 - 在对话里点「建任务」可记录来源。从固定私聊发起时须另选执行工作区，对话内容不自动复制。会话内点 Bot 或任务标识可打开右侧协作台。
 - 新版用法和验证步骤见 [协作台与交付验收](docs/workbench.md)。
-- Bot 管理：名字、线性图标（12 个内置）、额外 system prompt、用户级技能白名单、主控标记。全局最多一个主控。
+- Bot 管理：名字、线性图标（12 个内置）、额外 system prompt、可选的用户级技能筛选、主控标记。全局最多一个主控。
 - **旧会话的边界**：如果某个 bot 的历史会话属于当前实例里不存在的工作区，点「私聊」会打开一个空的中转视图（DSH 找不到归属工作区时的默认态），不会自动新建——数据一致性优先，删掉该 bot 的会话或重建即可。
 - **私聊复用**（v30）：一个 bot 只有一个私聊会话。点「私聊」先问宿主有没有，有就直接打开，没有才新建；重复点击不会再产生新会话。
 - **回归用例**：`npm test`（决策表 4 条 + 存储层 3 条 + 主控提示 3 条 + 轮次通知 5 条）、`npm run test:api`（真实宿主 8 条）、`npm run test:matrix`（场景矩阵 25 条检查）。
@@ -289,33 +289,32 @@ Fast 不维护一份固定的原生工具白名单。私聊加载当前会话的
   - 主控：`bot_list / bot_create / task_create / task_list / task_get / task_update / task_assign / task_dispatch / task_new_session / task_comment / task_complete / task_block / session_list / session_get`
   - 执行 bot：`task_get / task_comment / task_complete / task_block / session_list / session_get`
 - 完成闭环：执行 bot 调 `task_complete`（强制写证据）→ 任务进入待验收 → 主控立刻收到一条「任务板通知」（v46；任务级选「静默」则只落库，等主控用 `inbox_list` 拉）→ 主控 `task_get` 看证据，验收 `status=done` 或补说明后 `task_dispatch` 打回重跑。受阻、被停止、看门狗超时同样会通知。
-- 在「Bots → 新建 / 编辑 → 专属技能」导入并挂载 SKILL.md，DSH 和 ACP Bot 都能按需读取。展开「DSH 原生技能」可搜索或限制宿主技能，默认继承。详见[技能与引擎配置](docs/workbench.md#在-bot-配置里找技能)。
+- 在「Bots → 新建 / 编辑 → 专属技能」导入并挂载 SKILL.md，ACP Bot 可按需读取。DSH 原生 Bot 自动使用宿主 DSH Skills，并在上下文中注入名称、描述和路径。展开「DSH 原生技能」可搜索或限制宿主技能，默认继承。详见[技能与引擎配置](docs/workbench.md#在-bot-配置里找技能)。
 - 右侧栏协作台（v44，接替 v18/v19 的 Bots 标签页）：会话右侧栏里一页完整的协作台（任务 + Bots 两个页签），点行即开私聊、点「+ 任务」即建任务；不再需要从面板头部顶出侧栏。
 - **主控的 bot 名单**：主控 bot 每次请求前都会在系统提示末尾拿到「当前可用的其他 bots」（名字 · id · 主控标记 · 在办/空闲 · 技能 · 是否已有会话）。名单走 system-prompt 变量，每一步重新求值，新建/删除 bot 不需要重启或新会话。
 
 ## 外部 Agent 与模型
 
-在同一个 DSH Web profile 中先启用 `@dsh-platform/agent-acp`，再启用本插件。已在 DSH 0.3.0-rc.2、Node 24 上验证。查看已登录的 `/dsh-bots/api/state`，应有 `build = v58-rooms-memory-worktree` 和 `acp.ready = true`。缺少驱动时仍可使用普通 DSH Bot。
+ACP 驱动已随本插件放在 `plugins/dsh-agent-acp`，安装本插件 bundle 时会一起加载。已在 DSH 0.3.0-rc.2、Node 24 上验证。查看已登录的 `/dsh-bots/api/state`，应有 `build = v58-rooms-memory-worktree` 和 `acp.ready = true`。缺少外部 CLI 时仍可使用普通 DSH Bot。
 
 1. 在本机安装并登录要使用的 CLI。进入「Bots → 编辑 → 本机外部 agent」，重新扫描并选择 Codex、Claude Code 等引擎。Codex 和 Claude Code 默认经 npx 运行 ACP 适配器，首次启动可能要下载依赖。也能指定可信的 stdio 程序和参数。
 2. 选私聊工作区。模型 ID、推理强度 ID 可留空，使用引擎默认设置。进入私聊点输入框的「ACP 模型」查看该引擎的实际选项。切换只作用于这条会话。要让新任务采用相同设置，把 ID 填回 Bot 配置。不要在参数里存密钥。
 3. 私聊按 Bot 和工作区复用，重置会保留历史。工作区菜单可新开多条独立会话。任务派发使用独立会话，每轮都能从任务详情打开。首次派发可使用手动预建的执行会话。任务结束进入待验收，失败或取消标为受阻。旧执行记录只读。
-4. Bot 负责角色、专属技能、目录、任务上下文和任务板 MCP。驱动负责会话历史、外部进程、流式响应、审批、取消和恢复。外部引擎只有在支持并加载 MCP 时才能使用这些工具。修改角色、技能或引擎后请新开会话。
+4. Bot 负责角色、目录、任务上下文和任务板 MCP。ACP Bot 另外保留专属技能挂载。驱动负责会话历史、外部进程、流式响应、审批、取消和恢复。外部引擎只有在支持并加载 MCP 时才能使用这些工具。修改角色、技能或引擎后请新开会话。
 
 ACP 请求授权时默认交给 DSH 确认，也可设置全部拒绝。引擎自身仍拥有其本机账号和进程权限。仅在可信单用户环境使用。支持 `session/load` 的引擎空闲 20 分钟后释放进程，下一次操作按外部 ID 恢复。不支持恢复的引擎重启后可查看历史，继续工作需新会话。插件不会导入外部 CLI 单独创建的会话。
 
 ## 本地开发安装
 
-在 DSH 插件管理器中依次安装两个本地 bundle。根据实际检出位置调整路径，升级已有插件时先备份存储并按管理器提示重新加载。
+在 DSH 插件管理器中安装 `dsh_bots` 这一个本地 bundle。ACP 驱动会从同一目录自动加载，无需再单独安装第二个 bundle。根据实际检出位置调整路径，升级已有插件时先备份存储并按管理器提示重新加载。
 
 ```text
-plugin_manager install_bundle target=D:\codes\dsh_server\plugins\dsh-agent-acp
 plugin_manager install_bundle target=D:\codes\dsh_bots
 ```
 
 ## 数据
 
-`$DSH_HOME/storages/dsh-bots/` 下保存 `db.json`（原子写）、`rooms/<roomId>.jsonl`（群聊时间线）、`memory/{workspaces,bots}/`（Markdown 记忆与索引）、`skills/`（Bot 专属技能）与 `worktrees/`（按需创建的 Git Worktree）。
+`$DSH_HOME/storages/dsh-bots/` 下保存 `db.json`（原子写）、`rooms/<roomId>.jsonl`（群聊时间线）、`memory/{users,workspaces,bots,tasks}/`（Markdown 正文、目录和可重建的 Grafeo 关系索引）、`skills/`（Bot 专属技能）与 `worktrees/`（按需创建的 Git Worktree）。
 
 ## 已验证（真实宿主 + 独立 CLI 实例，2026-11-21）
 
@@ -330,7 +329,7 @@ plugin_manager install_bundle target=D:\codes\dsh_bots
 
 - 快速入口有两处（v44）：左侧「协作台」行（完整看板）与会话右侧栏的「协作台」页签（不离开当前对话）；右侧栏只在有会话时存在。
 - 会话行上的 bot 图标：已接（`sidebar.session.row.trailing`，v15），只对已有绑定的会话显示。
-- 选择限制后，`skill` 调用只允许所选技能和 DSH 在当前执行工作区识别的项目技能。原生会话的权限和能力开关仍然有效。
+- Realtime 会话会自动注入当前 DSH skills 的名称、描述和目录路径，正文通过 `skill({name})` 按需读取。`bot.skills` 非空时只展示并允许选中的用户级技能，项目技能始终可用；为空时跟随 DSH 自动发现结果。技能目录变化会通过同一 Loop 投递增量通知。
 - 派发优先使用任务工作区，未归类时沿用 Bot 与宿主的工作区回退规则。
 - 未做排队：一个任务同时只有一轮；轮次进行中再次派发返回 409。
 - 宿主代码改动需要重启应用（Client 改刷新页面即可）。

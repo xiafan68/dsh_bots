@@ -1467,6 +1467,7 @@ export function createRealtimeFastAgent({
       unsubscribeBus()
       this.cancel({ kind: 'disposed' }, { keepInbox: true })
       await this.whenIdle()
+      try { agentRef?.hostTools?.dispose?.() } catch { /* ignore */ }
       if (scope && typeof scope.dispose === 'function') {
         try { await scope.dispose() } catch { /* ignore */ }
       }

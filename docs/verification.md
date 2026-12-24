@@ -126,7 +126,9 @@ Start-Process -FilePath $node -ArgumentList @($bin,'--profile','bottest','--port
 
 实现（`src/service.mjs`）：
 
-- `guardSkills(agent, bot)` 在 `attach` 里注册 `agent.ctx.tools.guard(...)`，只拦 `skill` 工具的调用；白名单为空时整体不注册（不限制）。
+- `guardSkills(agent, bot)` 在 `attach` 里注册 `agent.ctx.tools.guard(...)`，只拦 `skill` 工具的调用；`bot.skills` 为空时整体不注册（跟随 DSH 的技能发现结果）。
+- Realtime Fast 的系统提示会自动附带当前可用技能的名称、描述和 `resourceBase.path`。正文仍由 `skill({name})` 按需读取。
+- `skills/change` 会计算当前会话有效目录的增量，并通过同一 Loop 投递新增、删除或更新通知；初始系统技能目录保持稳定，避免每轮重写大段技能正文并保留模型缓存命中。
 - 白名单来自 `bot.skills`；项目技能集合在 attach 时用 `skills.list({ cwd: bot.workspaceId })` 拉一次，按 `resourceBase.path` 是否落在 workspace 路径下判定，缓存到闭包里。
 - 命中集合外返回 `{ reason: "「x」不在「名字」启用的技能里…", info: { code: 'SKILL_NOT_ALLOWED' } }`，模型看到的是一条失败结果而不是异常。
 - 顺带修了一个更基础的 bug：任务会话是「先建 agent、后写 session→bot 绑定」，attach 跑在绑定之前会报 `no bot binding`，人格 / 角色工具集 / 技能 guard 全都没挂上。`dispatchTask` 里在 `ensureTaskAgent` 之后补 `await rebind(sessionId)`，把三者重新挂上。

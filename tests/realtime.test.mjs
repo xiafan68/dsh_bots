@@ -1534,7 +1534,7 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
     // restoring defaults, and preserving the original dual-model budget.
     proto.useEffect = fn=>fn()
     assert.equal(field('私聊运行模式').props.value,'dual')
-    field('私聊运行模式').props.onChange({target:{value:'adaptive'}})
+    field('私聊运行模式').props.onChange({target:{value:'native'}})
     await waitFor(()=>fields.some(v=>v?.adaptiveFields?.length))
     assert.equal(field('委派策略'),undefined)
     assert.equal(field('工具前台等待上限').props.value,10)
@@ -1555,7 +1555,7 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
       field(label).props.onChange({target:{value}})
     field('私聊运行模式').props.onChange({target:{value:'dual'}})
     assert.equal(field('委派策略').props.value,'force')
-    field('私聊运行模式').props.onChange({target:{value:'adaptive'}})
+    field('私聊运行模式').props.onChange({target:{value:'native'}})
     renderEditor().find(n=>n.tag==='button' && n.children.includes('保存')).props.onClick()
     assert.equal(savedBot.runtime.adaptive.enabled,true)
     assert.equal(savedBot.runtime.adaptive.lowRounds,7)
@@ -1565,6 +1565,7 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
     assert.equal(savedBot.runtime.adaptive.jobWaitSeconds,420)
     assert.equal(savedBot.runtime.adaptive.defaultEffort,'high')
     assert.equal(savedBot.runtime.adaptive.model,'one')
+    assert.equal(savedBot.runtime.realtimeMode,'native')
     assert.equal(savedBot.runtime.fastBudget.mode,'force')
 
   } finally {
@@ -4808,6 +4809,8 @@ test('自适应配置：默认不开启，边界值可保存，模型档位按�
   assert.equal(normalizeAdaptive({}).jobWaitSeconds,300)
   assert.equal(normalizeAdaptive({jobWaitSeconds:900}).jobWaitSeconds,600)
   assert.equal(normalizeRuntime({kind:'realtime',adaptive:{enabled:true,turnMode:'loop'}}).adaptive.turnMode,'loop')
+  assert.equal(normalizeRuntime({kind:'realtime',realtimeMode:'native'}).realtimeMode,'native')
+  assert.equal(normalizeRuntime({kind:'realtime',realtimeMode:'native'}).adaptive.turnMode,'native')
   const config=normalizeAdaptive({enabled:true,interruptMs:0,lowRounds:0,failures:99,defaultEffort:'unknown'})
   assert.equal(config.interruptMs,0)
   assert.equal(config.lowRounds,1)
@@ -8237,29 +8240,25 @@ test('等待后台事件保持同一 Loop，进度由主模型回答，空闲不
   assert.ok(!state().loopId && !state().waitingForJobs)
 })
 
-test('job_output 保留 90 秒等待参数，插话只打断读取，原任务继续',async t=>{
+test('job_output 只读取结果，不等待后台任务',async t=>{
   const f=await backgroundFixture(t,async function*(_,n){
     if(n===1) yield {type:'tool-call',id:'bg',name:'pwsh',args:{command:'build',run_in_background:true}}
     else if(n===2) yield {type:'tool-call',id:'query',name:'job_output',args:{job_id:'pwsh-1',wait:true,timeout_ms:90000}}
     else yield {type:'text-delta',text:'正在构建'}
   },{toolWaitSeconds:10})
   const registry=f.agent.ctx.get('tools'), execute=registry.execute
-  let waiting
+  let observed
   registry.execute=async o=>{
     if(o.calls[0].name!=='job_output') return execute(o)
-    waiting=o
-    await new Promise(resolve=>o.signal.addEventListener('abort',resolve,{once:true}))
-    throw o.signal.reason
+    observed=o
+    return execute(o)
   }
   f.send('构建')
-  await waitFor(()=>waiting)
-  assert.equal(JSON.parse(waiting.calls[0].arguments).timeout_ms,90000)
-  f.send('进展如何')
   await f.flush()
-  assert.equal(waiting.signal.aborted,true)
+  assert.ok(observed)
+  assert.deepEqual(JSON.parse(observed.calls[0].arguments),{job_id:'pwsh-1'})
   assert.deepEqual(f.kills,[])
   assert.equal(f.records.get('pwsh-1').view.status,'running')
-  assert.match(JSON.stringify(f.requests[2].messages),/已停止等待 pwsh-1/)
 })
 
 test('用户插话保留未发送长正文和可复用推理块，丢弃未提交的调用',async t=>{

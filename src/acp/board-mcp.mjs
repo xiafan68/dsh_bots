@@ -5,6 +5,8 @@
 // It is intentionally tiny: all state lives in the DSH process, reached over a
 // loopback HTTP bridge with a per-run bearer token. Stdout is reserved for
 // JSON-RPC only; diagnostics go to stderr.
+import { lookupFields, relationFields, taskMemoryFields } from '../memory-document.mjs'
+
 const BRIDGE_URL = process.env.DSH_BOTS_BRIDGE_URL || ''
 const BRIDGE_TOKEN = process.env.DSH_BOTS_BRIDGE_TOKEN || ''
 const SERVER_NAME = 'dsh-bots-board'
@@ -60,9 +62,14 @@ const TOOLS = [
     },
   },
   {
+    name:'task_memory',
+    description:'查询、读取或写入当前任务的经验笔记。',
+    inputSchema:{type:'object',properties:taskMemoryFields},
+  },
+  {
     name: 'workspace_memory_list',
     description: '列出当前工作区的公共记忆目录（团队成员与 Bot 共享）。',
-    inputSchema: { type: 'object', properties: {} },
+    inputSchema: { type: 'object', properties: lookupFields },
   },
   {
     name: 'workspace_memory_read',
@@ -81,6 +88,7 @@ const TOOLS = [
       properties: {
         id: { type: 'string', description: '可选：更新已有条目 ID' },
         title: { type: 'string', description: '记忆标题' },
+        ...relationFields,
         content: { type: 'string', description: 'Markdown 正文' },
         tags: { type: 'array', items: { type: 'string' }, description: '可选标签' },
       },
@@ -90,7 +98,7 @@ const TOOLS = [
   {
     name: 'bot_memory_list',
     description: '列出你自己的私有长期记忆目录。',
-    inputSchema: { type: 'object', properties: {} },
+    inputSchema: { type: 'object', properties: lookupFields },
   },
   {
     name: 'bot_memory_read',
@@ -109,8 +117,8 @@ const TOOLS = [
       properties: {
         id: { type: 'string', description: '可选：更新已有条目 ID' },
         title: { type: 'string', description: '记忆标题' },
+        ...relationFields,
         content: { type: 'string', description: 'Markdown 正文' },
-        workspace_id: { type: 'string', description: '可选关联工作区 ID' },
       },
       required: ['title', 'content'],
     },

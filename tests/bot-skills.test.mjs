@@ -42,7 +42,7 @@ test('技能库只读合法目录，拒绝重复导入、路径穿越、硬链�
   assert.doesNotMatch(await library.prompt(bot), /内部测试规程/)
 })
 
-test('DSH 私聊按绑定提供专属技能，切换 Bot 和撤销后不可读取', async t => {
+test('DSH 私聊不再注册专属技能工具或注入专属技能正文', async t => {
   const { store, bot, library } = await setup(t)
   const tools = new Map()
   const ctx = { get: name => name === 'tools' ? { register: tool => tools.set(tool.name, tool) } : null }
@@ -53,14 +53,9 @@ test('DSH 私聊按绑定提供专属技能，切换 Bot 和撤销后不可读�
   let system
   const agent = { session:{ id:'s1' }, ctx:{ get: name => name === 'systemPrompt' ? { section: s => { system = s.text } } : null } }
   await service.attach(agent)
-  assert.match(system, /核对发布清单/)
-  const read = id => tools.get('bot_skill_read').execute({ name:'review' }, {agent:{session:{id}}})
-  assert.equal(await read('s1'), skill)
-  assert.doesNotMatch(await read('other'), /内部测试规程/)
-  await store.updateBot(bot.id, { botSkills:[] })
-  await service.refreshBot(bot.id)
   assert.doesNotMatch(system, /核对发布清单/)
-  assert.doesNotMatch(await read('s1'), /内部测试规程/)
+  assert.equal(tools.has('bot_skill_list'), false)
+  assert.equal(tools.has('bot_skill_read'), false)
   await service.dispose()
 })
 
