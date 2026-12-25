@@ -3,6 +3,8 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 const DAY = 24 * 60 * 60 * 1000
+const MAX_REVIEW_ROUNDS = 12
+const MAX_REVIEW_CHARS = 32000
 const clamp = (value, max) => String(value ?? '').trim().slice(0, max)
 
 function parseJson(text) {
@@ -21,12 +23,83 @@ function dateKey(now = Date.now()) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
+function textContent(value) {
+  if (typeof value === 'string') return value.trim()
+  if (!Array.isArray(value)) return ''
+  return value.filter(part => part?.type === 'text' && typeof part.text === 'string')
+    .map(part => part.text.trim()).filter(Boolean).join('\n')
+}
+
+function eventText(event) {
+  const data = event?.data || {}
+  return textContent(data.content) || textContent(data.message?.content)
+}
+
+function isUserMessage(event) {
+  if (event?.type !== 'user/message') return false
+  const kind = event?.data?.source?.kind
+  return !kind || kind === 'user'
+}
+
+// DSH user/message events do not carry the UI turn number. Prefer explicit
+// turn tags when present, then use the turn boundary and the last assistant
+// message as a structural fallback. This keeps the original user request in
+// maintenance records without copying system notices or tool receipts.
+function snapshotUserText(session, turn) {
+  if (typeof session?.snapshotEvents !== 'function') return ''
+  let events
+  try { events = session.snapshotEvents() } catch { return '' }
+  if (!Array.isArray(events) || !events.length) return ''
+
+  const tagged = turn == null ? [] : events.filter(event =>
+    Number(event?.data?.turn) === Number(turn) && isUserMessage(event))
+  if (tagged.length) return tagged.map(eventText).filter(Boolean).join('\n')
+
+  let start = -1
+  if (turn != null) start = events.findLastIndex(event =>
+    event?.type === 'turn/start' && Number(event?.data?.turn) === Number(turn))
+  const end = turn == null ? -1 : events.findLastIndex(event =>
+    event?.type === 'assistant/message' && Number(event?.data?.turn) === Number(turn))
+  if (start < 0 && end >= 0) {
+    start = events.findLastIndex((event, index) => index < end && event?.type === 'assistant/message')
+  }
+  if (start >= 0) {
+    const range = events.slice(start + 1, end >= 0 ? end + 1 : undefined)
+    const messages = range.filter(isUserMessage).map(eventText).filter(Boolean)
+    if (messages.length) return messages.join('\n')
+  }
+
+  const lastAssistant = events.findLastIndex(event => event?.type === 'assistant/message')
+  const previousAssistant = lastAssistant < 0 ? -1 : events.findLastIndex((event, index) =>
+    index < lastAssistant && event?.type === 'assistant/message')
+  return events.slice(previousAssistant + 1, lastAssistant < 0 ? undefined : lastAssistant + 1)
+    .filter(isUserMessage).map(eventText).filter(Boolean).join('\n')
+}
+
+function reviewBatches(items) {
+  const batches = []
+  let batch = []
+  let chars = 0
+  for (const item of items) {
+    const size = clamp(item.userText, 3500).length + clamp(item.assistantText, 3500).length + 24
+    if (batch.length && (batch.length >= MAX_REVIEW_ROUNDS || chars + size > MAX_REVIEW_CHARS)) {
+      batches.push(batch)
+      batch = []
+      chars = 0
+    }
+    batch.push(item)
+    chars += size
+  }
+  if (batch.length) batches.push(batch)
+  return batches
+}
+
 /**
  * Memory maintenance deliberately runs outside the interactive event loop.
  * It only writes conservative, model-reviewed candidates and never exposes a
  * generated maintenance reply to the user conversation.
  */
-export function createMemoryMaintenance({ memory, store, service, storageDir = '', review = null, log = () => {} } = {}) {
+export function createMemoryMaintenance({ memory, store, service, storageDir = '', review = null, currentLogicFor = null, log = () => {} } = {}) {
   const scopes = new Map()
   const dailyRounds = new Map()
   let timer = null
@@ -105,6 +178,25 @@ export function createMemoryMaintenance({ memory, store, service, storageDir = '
     }
   }
 
+  async function currentBot(bot) {
+    if (!bot?.id) return bot
+    try {
+      const latest = await store?.getBot?.(bot.id)
+      if (latest && !latest.archived) return latest
+    } catch (error) { log('memory maintenance current bot lookup failed', error) }
+    return bot
+  }
+
+  async function currentLogic(bot, workspaceId = null) {
+    if (typeof currentLogicFor !== 'function') return ''
+    try {
+      return clamp(await currentLogicFor({ bot, workspaceId }), 12000)
+    } catch (error) {
+      log('memory maintenance current bot logic lookup failed', error)
+      return ''
+    }
+  }
+
   async function observeRound({ bot, conversationId, workspaceId = null, session = null, turn = null,
     userText = '', assistantText = '', room = false } = {}) {
     if (!memory || !bot || !conversationId) return
@@ -112,14 +204,7 @@ export function createMemoryMaintenance({ memory, store, service, storageDir = '
     register('bots', bot.id)
     if (workspaceId) register('workspaces', workspaceId)
     const day = dateKey()
-    if (!userText && session?.snapshotEvents) {
-      const events = session.snapshotEvents()
-      const current = turn == null ? events : events.filter(event => event.data?.turn === turn)
-      userText = current.filter(event => event.type === 'user/message').map(event => {
-        const content = event.data?.content
-        return typeof content === 'string' ? content : Array.isArray(content) ? content.filter(part => part?.type === 'text').map(part => part.text).join('\n') : ''
-      }).filter(Boolean).join('\n')
-    }
+    if (!userText) userText = snapshotUserText(session, turn)
     const items = dailyRounds.get(day) || []
     const key = `${conversationId}:${turn ?? Date.now()}`
     if (!items.some(item => item.key === key)) items.push({ key, bot, conversationId, workspaceId, turn, userText, assistantText, room })
@@ -141,28 +226,23 @@ export function createMemoryMaintenance({ memory, store, service, storageDir = '
     let reviewed = 0
     let retained = 0
     let candidates = 0
-    const failedGroups = new Set()
-    for (const [key, group] of groups) {
-      const result = await reviewGroup(group)
-      if (!result.ok) {
-        retained += group.length
-        failedGroups.add(key)
-        continue
+    const selectedKeys = new Set(selected.map(item => item.key))
+    const failedItems = new Set()
+    for (const group of groups.values()) {
+      for (const batch of reviewBatches(group)) {
+        const result = await reviewGroup(batch)
+        if (!result.ok) {
+          retained += batch.length
+          for (const item of batch) failedItems.add(item.key)
+          continue
+        }
+        reviewed += batch.length
+        candidates += result.candidates
       }
-      reviewed += group.length
-      candidates += result.candidates
-      groups.delete(key)
     }
-    if (retained) {
-      const pending = items.filter(item =>
-        (botId && item.bot?.id !== botId) || failedGroups.has(`${item.bot.id}:${item.workspaceId || ''}`))
-      if (pending.length) dailyRounds.set(day, pending)
-      else dailyRounds.delete(day)
-    } else {
-      const pending = botId ? items.filter(item => item.bot?.id !== botId) : []
-      if (pending.length) dailyRounds.set(day, pending)
-      else dailyRounds.delete(day)
-    }
+    const pending = items.filter(item => !selectedKeys.has(item.key) || failedItems.has(item.key))
+    if (pending.length) dailyRounds.set(day, pending)
+    else dailyRounds.delete(day)
     await persistPendingRounds()
     return { rounds: selected.length, reviewed, retained, candidates }
   }
@@ -180,16 +260,23 @@ export function createMemoryMaintenance({ memory, store, service, storageDir = '
 
   async function reviewGroup(items) {
     const first = items[0]
+    const bot = await currentBot(first.bot)
     const transcript = items.map((item, index) => [
-      `## 轮次 ${index + 1}`,
-      item.userText && `用户：${clamp(item.userText, 3500)}`,
-      item.assistantText && `助手：${clamp(item.assistantText, 3500)}`,
+      `## Round ${index + 1}`,
+      item.userText && `User: ${clamp(item.userText, 3500)}`,
+      item.assistantText && `Assistant: ${clamp(item.assistantText, 3500)}`,
     ].filter(Boolean).join('\n')).join('\n\n')
     if (!transcript) return { ok: true, candidates: 0 }
-    const result = await ask(first.bot, `你是每日长期记忆整理器。只从下面这批当天已结束对话中提炼未来有指导意义的长期记忆候选。
-不要记录寒暄、一次性任务细节、临时状态、未经验证的猜测、敏感信息或仅仅重复对话的话。可以记录可核实且相对稳定的 fact，也可以记录经过验证、以后能指导决策或操作的 guidance。宁缺毋滥。只返回 JSON，不要 Markdown。
-自动整理只允许写入 workspace 或 bot 范围，不要生成 user 范围记忆。格式：{"entries":[{"scope":"bot|workspace","memory_type":"fact|preference|guidance|decision","title":"短标题","content":"独立可理解的简短正文","tags":["..."],"topic":"可选主题"}]}
-如果没有值得记录的内容，返回 {"entries":[]}。`, transcript)
+    const logic = await currentLogic(bot, first.workspaceId)
+    const systemText = [
+      'You are the daily long-term memory curator. Extract only durable memories with future guidance value from these completed conversations.',
+      logic && `The following is the current Bot logic generated from the latest configuration and runtime rules. It has higher priority than historical conversation.\n--- Current Bot logic ---\n${logic}\n--- End current Bot logic ---`,
+      'History is evidence only. Do not turn an old Bot response or old workflow into current guidance. Keep a candidate only when it remains compatible with the current Bot logic and is reusable in the future. If applicability is unclear or history conflicts with current logic, omit it. For workspace facts, do not discard an explicit project fact solely because the Bot role changed. Apply the compatibility check most strongly to guidance, preference, decision, and Bot-scoped records.',
+      'Each candidate must be independently understandable and explain why it will help later. fact needs explicit factual evidence in the conversation. preference requires an explicit user preference that may recur. guidance requires a validated result or reusable operating experience. decision requires an explicitly settled plan. Without strong evidence, do not record it.',
+      'Exclude greetings, one-off task details, temporary status, unverified guesses, sensitive data, tool-call mechanics, file paths, and content that merely repeats the dialogue. Do not record a one-off delivery result as a long-term memory. Prefer no entry over a weak entry.',
+      'Return JSON only, without Markdown. Automatic organization may write only workspace or bot scope, never user scope. Format: {"entries":[{"scope":"bot|workspace","memory_type":"fact|preference|guidance|decision","title":"short title","content":"short standalone content","tags":["..."],"topic":"optional topic"}]}. Return {"entries":[]} when nothing is worth keeping.',
+    ].filter(Boolean).join('\n\n')
+    const result = await ask(bot, systemText, transcript)
     // A missing model, empty response, or failed request must leave the round
     // queued for the next attempt.
     const parsed = parseJson(result)
@@ -202,11 +289,11 @@ export function createMemoryMaintenance({ memory, store, service, storageDir = '
       const title = clamp(candidate?.title, 140)
       const content = clamp(candidate?.content, 12000)
       if (!type || !title || !content || content.length < 12) continue
-      const target = scope === 'workspace' ? first.workspaceId : first.bot.id
+      const target = scope === 'workspace' ? first.workspaceId : bot.id
       if (!target) continue
       const writer = scope === 'workspace' ? memory.writeWorkspace : memory.writeBot
       const input = { title, content, memoryType: type, tags: Array.isArray(candidate.tags) ? candidate.tags : [],
-        topic: candidate.topic, source: `${first.conversationId}#batch`, updatedBy: `memory-maintenance(${first.bot.id})` }
+        topic: candidate.topic, source: `${first.conversationId}#batch`, updatedBy: `memory-maintenance(${bot.id})` }
       if (scope === 'workspace') await writer(target, input)
       else await writer(target, { ...input, workspaceId: first.workspaceId })
       register(scope === 'workspace' ? 'workspaces' : 'bots', target)
@@ -244,9 +331,14 @@ export function createMemoryMaintenance({ memory, store, service, storageDir = '
         if (!bot) continue
         const data = JSON.stringify(today.map(row => ({ id: row.id, revision: row.revision, memory_type: row.memoryType,
           title: row.title, content: row.content })))
-        const result = await ask(bot, `你负责整理${all ? '现有' : '今天新增的'}长期记忆。只处理明显重复或直接冲突的条目，保留信息更完整且可验证的一条。不要为了压缩而丢失有用信息，也不要改写无关条目。只返回 JSON，不要 Markdown。
-格式：{"updates":[{"id":"保留条目ID","title":"可选新标题","content":"可选合并正文","memory_type":"fact|guidance","remove_ids":["明确重复或被替代的ID"]}]}
-没有明确重复或冲突时返回 {"updates":[]}。`, data)
+        const logic = await currentLogic(bot, kind === 'workspaces' ? scope : bot.workspaceId)
+        const systemText = [
+          `You are organizing ${all ? 'existing' : 'today\'s new'} long-term memory records. Only change records that are clearly redundant or directly conflicting. Preserve the entry with more complete evidence and future guidance value.`,
+          logic && `The current Bot logic below is authoritative over historical memory. Do not preserve an old workflow merely because it appears in an older record. If a record conflicts with current logic or its applicability is unclear, leave it unchanged for manual review. For workspace facts, do not remove an explicit project fact solely because the Bot role changed.\n--- Current Bot logic ---\n${logic}\n--- End current Bot logic ---`,
+          'Keep fact, preference, guidance, and decision as separate types when their meanings differ. Only rewrite an entry when the merged text remains independently understandable. Do not modify unrelated records.',
+          'Return JSON only, without Markdown. Format: {"updates":[{"id":"kept record id","title":"optional title","content":"optional merged content","memory_type":"fact|preference|guidance|decision","remove_ids":["clearly redundant or superseded ids"]}]}. Return {"updates":[]} when there is no clear redundancy or conflict.',
+        ].filter(Boolean).join('\n\n')
+        const result = await ask(bot, systemText, data)
         const parsed = parseJson(result)
         if (!parsed || typeof parsed !== 'object') {
           failed += today.length

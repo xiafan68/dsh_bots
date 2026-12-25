@@ -55,6 +55,87 @@ test('手动记忆整理会等待范围发现并扫描旧记忆', async t => {
   assert.equal(calls.length, 1)
 })
 
+test('整理轮次从 DSH 事件边界提取用户消息，不能只依赖 data.turn', async t => {
+  const bot = { id: 'bot-round-events', archived: false }
+  const prompts = []
+  const memory = { listBot: async () => [] }
+  const session = {
+    snapshotEvents: () => [
+      { type: 'turn/start', data: { turn: 7 } },
+      { type: 'user/message', data: { content: [{ type: 'text', text: '用户明确要求保留这个项目约定' }], source: { kind: 'user' } } },
+      { type: 'assistant/message', data: { turn: 7, message: { content: [{ type: 'text', text: '已确认并执行' }] } } },
+      { type: 'turn/end', data: { turn: 7 } },
+    ],
+  }
+  const maintenance = createMemoryMaintenance({
+    memory,
+    store: { async listBots() { return [bot] }, async getBot() { return bot } },
+    service: { async listWorkspaces() { return [] } },
+    review: async ({ data }) => { prompts.push(data); return '{"entries":[]}' },
+  })
+  t.after(() => maintenance.dispose())
+
+  await maintenance.observeRound({ bot, conversationId: 'round-events', session, turn: 7, assistantText: '已确认并执行' })
+  const result = await maintenance.compactToday(Date.now(), { all: true })
+  assert.equal(result.reviewed, 1)
+  assert.match(prompts[0], /用户明确要求保留这个项目约定/)
+})
+
+test('大量本地轮次按批次整理，避免单个请求吞掉整天上下文', async t => {
+  const bot = { id: 'bot-batched', archived: false }
+  const prompts = []
+  const maintenance = createMemoryMaintenance({
+    memory: { listBot: async () => [] },
+    store: { async listBots() { return [bot] }, async getBot() { return bot } },
+    service: { async listWorkspaces() { return [] } },
+    review: async ({ data }) => { prompts.push(data); return '{"entries":[]}' },
+  })
+  t.after(() => maintenance.dispose())
+
+  for (let i = 0; i < 25; i++) {
+    await maintenance.observeRound({ bot, conversationId: `batched-${i}`, turn: i,
+      userText: `用户长期约定 ${i}`, assistantText: `助手确认 ${i}` })
+  }
+  const result = await maintenance.compactToday(Date.now(), { all: true })
+  assert.equal(result.reviewed, 25)
+  assert.equal(prompts.length, 3)
+  assert.ok(prompts.every(prompt => prompt.length <= 32000))
+  assert.ok(prompts.some(prompt => prompt.includes('用户长期约定 24')))
+})
+
+test('整理前重新读取最新 Bot 逻辑，并把它作为历史解释的优先上下文', async t => {
+  const queuedBot = { id: 'bot-current-logic', archived: false, systemPrompt: '旧逻辑' }
+  const currentBot = { id: queuedBot.id, archived: false, systemPrompt: '新逻辑：只按最新配置判断' }
+  const prompts = []
+  const maintenance = createMemoryMaintenance({
+    memory: {
+      listBot: async () => [
+        { id: 'memory-a', revision: '1', memoryType: 'fact', title: '旧事实 A', content: '旧事实内容 A', updatedAt: Date.now() },
+        { id: 'memory-b', revision: '1', memoryType: 'fact', title: '旧事实 B', content: '旧事实内容 B', updatedAt: Date.now() },
+      ],
+    },
+    store: {
+      async listBots() { return [currentBot] },
+      async getBot(id) { return id === currentBot.id ? currentBot : null },
+    },
+    service: { async listWorkspaces() { return [] } },
+    currentLogicFor: ({ bot }) => `SYSTEM=${bot.systemPrompt}`,
+    review: async ({ systemText }) => { prompts.push(systemText); return '{"entries":[]}' },
+  })
+  t.after(() => maintenance.dispose())
+
+  await maintenance.observeRound({ bot: queuedBot, conversationId: 'current-logic',
+    userText: '用户之前确认过一个旧流程', assistantText: '旧流程已经完成' })
+  const result = await maintenance.compactToday(Date.now(), { all: true })
+  assert.equal(result.reviewed, 1)
+  assert.equal(prompts.length, 2)
+  assert.match(prompts[0], /SYSTEM=新逻辑：只按最新配置判断/)
+  assert.match(prompts[0], /History is evidence only/)
+  assert.match(prompts[0], /conflicts with current logic/)
+  assert.match(prompts[1], /SYSTEM=新逻辑：只按最新配置判断/)
+  assert.match(prompts[1], /historical memory/)
+})
+
 test('记忆整理按 Bot 隔离，只处理指定 Bot 的轮次和记忆', async t => {
   const target = { id: 'bot-target', archived: false }
   const other = { id: 'bot-other', archived: false }

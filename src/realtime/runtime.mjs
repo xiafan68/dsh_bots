@@ -13,6 +13,7 @@ import { createRealtimeFastAgent } from './fast-agent.mjs'
 import { createFastScheduler } from './fast-budget.mjs'
 import { createSlowEventBridge } from './slow-bridge.mjs'
 import { createMemoryMaintenance } from './memory-maintenance.mjs'
+import { composeFastSystemPrompt, composeSlowSystemPrompt } from './prompts.mjs'
 
 /**
  * Top-level Realtime Agent Runtime Coordinator for `dsh-bots`:
@@ -52,6 +53,12 @@ export function createRealtimeRuntime({
   })
   const memoryMaintenance = createMemoryMaintenance({
     memory, store, service, storageDir, log,
+    currentLogicFor: ({ bot }) => [
+      'Fast Runtime system prompt:',
+      composeFastSystemPrompt({ bot }),
+      'Slow Runtime system prompt:',
+      composeSlowSystemPrompt({ bot }),
+    ].join('\n\n'),
     review: async ({ bot, systemText, data }) => {
       // A host-provided stream is commonly a deterministic foreground/test
       // transport. Never consume it from an invisible maintenance job.
