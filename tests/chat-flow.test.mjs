@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 
 const body = {}
 const layouts = []
+let roomHooks
 const module_ = await loadClient()
 const chatFlow = module_.__chatFlow
 assert.equal(typeof chatFlow, 'function', 'client exposes __chatFlow for tests')
@@ -107,6 +108,103 @@ for(const path of ['../oops.docx','C:/repo/a.pdf','javascript:report.pdf','data:
   assert.equal(documentPath(path,'D:/work'),null)
 console.log('room: PASS GenUI lifecycle, session and attachment paths')
 
+// A Markdown filename is a reference, not permission to open an arbitrary URL or workspace.
+{
+  const {roomPath,sameRoomFile,roomFileAddress,nativeRoomSession}=module_.__room
+  const ordered=module_.__room.mergeRoomMessage([{seq:1,id:'a'},{seq:3,id:'c'}],{seq:2,id:'b'})
+  assert.equal(ordered.map(m=>m.id).join(','),'a,b,c')
+  assert.equal(module_.__room.mergeRoomMessage(ordered,{seq:2,id:'b'}),ordered)
+  const root='D:/work'
+  assert.equal(roomPath('d:\\work\\docs\\demo%20file.pdf',root),'docs/demo file.pdf')
+  assert.equal(roomPath('./src/index.ts',root),'src/index.ts')
+  assert.equal(roomPath('/repo/demo.svg','/repo'),'demo.svg')
+  for(const unsafe of ['../x.json','%2e%2e/result.md','..%5csecret.txt','../docs/../a.pdf',
+    'D:/work-other/test.md','/tmp/a.md','file:///D:/work/foo.md','https://example.org/test.js',
+    'doc%00.pdf','cmd.exe','link.lnk','dsh-resource://file/session/s2/foo.md','%252e%252e/test.pdf']) {
+    assert.equal(roomPath(unsafe,root),null,unsafe)
+  }
+  assert.ok(sameRoomFile('D:\\Work\\A.md',root,'a.md'))
+  assert.ok(!sameRoomFile('D:/work/other.md',root,'a.md'))
+  assert.ok(!sameRoomFile('../a.md',root,'a.md'))
+  assert.ok(!sameRoomFile('D:/other/a.md',root,'a.md'))
+  assert.equal(roomFileAddress('s+1','D:\\work\\报告 1.pdf'),'dsh-resource://file/session/s%2B1/D:/work/%E6%8A%A5%E5%91%8A%201.pdf')
+  assert.equal(roomFileAddress('s','/tmp/a.md'),'dsh-resource://file/session/s//tmp/a.md')
+  const room={id:'r',workspaceId:'w',botCursors:{one:{sessionId:'room:r:one'}}}
+  const unrelated=[{sourceRoomId:'another',sessionId:'s1'},{workspaceId:'other',sourceRoomId:'r',sessionId:'s2'}]
+  assert.equal(nativeRoomSession(room,unrelated),undefined)
+  assert.equal(nativeRoomSession(room,[...unrelated,{sourceRoomId:'r',workspaceId:'w',sessionId:'s3'}]),'s3')
+  assert.equal(nativeRoomSession({...room,botCursors:{two:{sessionId:'s4'}}},[]),'s4')
+  module_.__publishDirectory({workspaces:[{id:'w',path:root}],bots:[]})
+  const media=roomMedia(room,{sender:{kind:'bot'},backingSessionId:'s4'})
+  const md='[报告](docs/report.pdf) 和 `src/main.ts` 还有 data/file.csv\n\n[越界](../outside.md)\n\n```txt\nsecret.txt\n```'
+  const refs=[]
+  function collect(node) {
+    if(Array.isArray(node)) return node.forEach(collect)
+    if(node?.tag?.name==='RoomFile') refs.push(node.props.href)
+    if(node?.children) collect(node.children)
+  }
+  collect(renderTokens(lexer(md),media))
+  assert.deepEqual(refs,['docs/report.pdf','src/main.ts','data/file.csv'])
+  refs.length=0
+  collect(renderTokens(lexer(md),{sessionId:'s4',workspaceId:'w'}))
+  assert.deepEqual(refs,[])
+  console.log('room: PASS file links, workspace boundaries and native session routing')
+}
+
+// Exercise the real room entry points with state retained between renders.
+{
+  const first={id:'task-1',title:'准备',status:'todo',conversationId:'c'}
+  const next={id:'task-2',title:'实施',sourceRoomId:'r',status:'in_progress',conversationId:'c',
+    previousTaskId:first.id,waitingUser:{id:'q',question:'如何实施？'}}
+  const other={...next,id:'task-3',sourceRoomId:'other'}
+  const state={rooms:[{id:'r',title:'项目组',taskId:first.id},{id:'other',title:'其他'}],
+    bots:[],workspaces:[],tasks:[first,next,other]}
+  const values=[]
+  function render(selectedRoomId='r',dialogOpen=false) {
+    let index=0
+    roomHooks=initial=>{
+      const i=index++
+      if (!(i in values)) values[i]=initial
+      return [values[i],v=>{values[i]=v}]
+    }
+    try { return module_.__room.RoomsView({state,actions:{},selectedRoomId,dialogOpen}) }
+    finally { roomHooks=null }
+  }
+  function find(node,match) {
+    if (Array.isArray(node)) {
+      for (const child of node) { const found=find(child,match); if (found) return found }
+    } else if (node?.tag) return match(node)?node:find(node.children,match)
+  }
+  const click=(node,label)=>find(node,n=>n.children.includes(label)).props.onClick()
+  const drawer=node=>find(node,n=>n.tag?.name==='RoomTasks')
+  const expand=node=>node.tag(node.props)
+  click(render(),'关联任务 (2)')
+  const list=drawer(render())
+  assert.equal(list.props.taskId,null)
+  assert.equal(list.props.tasks.map(t=>t.id).join(','),'task-1,task-2')
+  expand(find(expand(list),n=>n.props?.task===next)).props.onClick()
+  const detail=expand(drawer(render()))
+  const summary=expand(find(detail,n=>n.tag?.name==='TaskSummary'))
+  assert.ok(find(summary,n=>n.children.includes('如何实施？')))
+  assert.equal(find(summary,n=>n.children.includes('打开关联群聊')),undefined)
+  click(summary,'task-1 · 准备 ›')
+  assert.equal(drawer(render()).props.taskId,first.id)
+  click(expand(drawer(render())),'‹ 任务列表')
+  click(expand(drawer(render())),'返回群聊')
+  assert.equal(drawer(render()),undefined)
+  click(render(),'task-2 · 实施')
+  assert.equal(drawer(render()).props.taskId,next.id)
+  const esc={key:'Escape',stopPropagation(){}}
+  expand(drawer(render('r',true))).props.onKeyDown(esc)
+  assert.ok(drawer(render()),'Escape should dismiss the top dialog first')
+  expand(drawer(render())).props.onKeyDown(esc)
+  assert.equal(drawer(render()),undefined)
+  click(render('other'),'关联任务 (1)')
+  assert.equal(drawer(render('other')).props.taskId,other.id)
+  assert.equal(drawer(render()),undefined)
+  console.log('room: PASS scoped task drawer, navigation and return to chat')
+}
+
 const children = module_.__executionChildren({
   a:{id:'a',origin:'subagent',parentId:'main'},
   b:{id:'b',origin:'subagent',parentId:'a'},
@@ -138,7 +236,7 @@ async function loadClient() {
   const vm = await import('node:vm')
   const code = fs.readFileSync(new URL('../lib/client.js', import.meta.url), 'utf8')
   let exported = null
-  const proto = { jsx() {}, jsxs() {}, Fragment: 'fragment', createElement(tag,props,...children) { return {tag,props,children} }, useState(v) { return [v, () => {}] }, useCallback(f) { return f }, useEffect() {}, useLayoutEffect(fn) { layouts.push(fn) }, useRef(v) { return { current: v } } }
+  const proto = { jsx() {}, jsxs() {}, Fragment: 'fragment', createElement(tag,props,...children) { return {tag,props,children} }, useState(v) { return roomHooks ? roomHooks(v) : [v, () => {}] }, useMemo(f) { return f() }, useCallback(f) { return f }, useEffect() {}, useLayoutEffect(fn) { layouts.push(fn) }, useRef(v) { return { current: v } } }
   const require = (name) => {
     if (name === 'react-dom') return {createPortal: (node, target) => ({node,target})}
     if (name === 'react') return proto

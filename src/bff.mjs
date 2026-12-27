@@ -11,7 +11,7 @@ import { DEFAULT_FAST_PROMPT, DEFAULT_SLOW_PROMPT } from './realtime/prompts.mjs
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v63-realtime-native-loop'
+export const BUILD = 'v64-room-workspace'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)
@@ -276,7 +276,7 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
         return res.end(source)
       }
 
-      if (actor.source !== 'default' || method !== 'GET') {
+      if (path !== '/members/me' && (actor.source !== 'default' || method !== 'GET')) {
         void store.touchMember(actor).catch(() => {})
       }
 
@@ -303,7 +303,7 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
           id: asString(body.id, actor.id).trim() || actor.id,
           name: asString(body.name, actor.name).trim() || actor.name,
         }
-        const member = await store.touchMember(next)
+        const member = await store.touchMember(actor.source === 'gateway' ? actor : next)
         return sendJson(res, 200, { member, members: await store.listMembers() })
       }
 

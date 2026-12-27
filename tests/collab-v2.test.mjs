@@ -728,3 +728,31 @@ test('群聊同轮接力去重，组件事件只回原作者，详情和历史�
   await store.updateRoom(room.id,{botIds:[b.id]})
   await assert.rejects(send('[genui-action] select {}',{replyTo:first.id,action:true}),/已不在本群/)
 })
+
+test('真人同名不串人，群内提及不唤醒同名 Bot，添加成员不覆盖并发发言者', async t=>{
+  const dir=await makeTempDir()
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const store=new BotsStore({dir})
+  const a={id:'a',name:'林',kind:'human'}, b={...a,id:'b'}, c={...a,id:'c'}
+  for(const user of [a,b,c])await store.touchMember(user)
+  const bot=await store.createBot({name:'林'})
+  const room=await store.createRoom({title:'同名',createdBy:a,botIds:[bot.id]})
+  const calls=[]
+  const rooms=createRoomService({store,service:{},storageDir:dir,runTurn:async({bot})=>{
+    calls.push(bot.id)
+    return {text:'收到',sessionId:'session-1'}
+  }})
+  await Promise.all([store.updateRoom(room.id,{addMemberId:b.id}),rooms.postUserMessage(room.id,{sender:c,text:'在这里'})])
+  assert.deepEqual((await store.getRoom(room.id)).memberIds.sort(),['a','b','c'])
+  const msg=await rooms.postUserMessage(room.id,{sender:a,
+    text:'@[林](dsh-member:b) @[林](dsh-member:b) `@[林](dsh-member:c)` @[其他](dsh-member:unknown)'})
+  await msg.dispatchPromise
+  assert.deepEqual(msg.message.mentions,[{kind:'human',id:'b'}])
+  const quote=await rooms.postUserMessage(room.id,{sender:b,text:'好',replyTo:msg.message.id})
+  await quote.dispatchPromise
+  assert.deepEqual(calls,[])
+  assert.equal(quote.message.sender.id,b.id)
+  const botTurn=await rooms.postUserMessage(room.id,{sender:a,text:'@[林](dsh-bot:'+bot.id+') 帮忙看看'})
+  await botTurn.dispatchPromise
+  assert.deepEqual(calls,[bot.id])
+})

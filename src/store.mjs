@@ -981,6 +981,10 @@ export class BotsStore {
       if (patch.title !== undefined) room.title = String(patch.title || '').trim() || room.title
       if (patch.workspaceId !== undefined) room.workspaceId = patch.workspaceId || null
       if (patch.memberIds !== undefined) room.memberIds = [...new Set((Array.isArray(patch.memberIds) ? patch.memberIds : []).map(String).filter(Boolean))]
+      // Additive updates must not discard another member who just spoke.
+      if (patch.addMemberId && db.members.some(m => m.id === patch.addMemberId) && !room.memberIds.includes(patch.addMemberId)) {
+        room.memberIds.push(patch.addMemberId)
+      }
       if (patch.botIds !== undefined) room.botIds = [...new Set((Array.isArray(patch.botIds) ? patch.botIds : []).map(String).filter(Boolean))]
       if (patch.dispatchMode === 'sequential' || patch.dispatchMode === 'parallel') room.dispatchMode = patch.dispatchMode
       if (patch.maxHops !== undefined && Number.isInteger(Number(patch.maxHops))) {

@@ -15,10 +15,15 @@ function assertRoomId(roomId) {
 
 // Only prose can address a participant. Keep the original message intact for
 // rendering and for the model, including code samples and quoted transcripts.
-function addressableText(text) {
+function addressableText(text, onMember) {
   const visit = items => items.map(t => {
     if (['code','codespan','blockquote','html','image','table','escape'].includes(t.type)) return ' '
-    if (t.type === 'link') return t.href?.startsWith('dsh-bot:') ? t.raw : ' '
+    if (t.type === 'link') {
+      if (onMember && t.href?.startsWith('dsh-member:')) {
+        try { onMember(decodeURIComponent(t.href.slice('dsh-member:'.length))) } catch { /* malformed reference */ }
+      }
+      return t.href?.startsWith('dsh-bot:') ? t.raw : ' '
+    }
     if (t.items || t.tokens) return visit(t.items || t.tokens)
     return t.raw
   }).join('')
@@ -105,12 +110,13 @@ export function formatRoomDeltaPrompt({ room, bot, messages, peerBots, workspace
   lines.push('')
   if (trigger) lines.push('本轮回应 #'+trigger.seq+(quoted ? '，引用 #'+quoted.seq : '')+'。其他消息只作背景，不能代替当前用户的要求。')
   lines.push('相关群聊记录：')
+  const humanIndex = id => (room.memberIds || []).indexOf(id) + 1
   for (const msg of messages) {
     const who = msg.sender?.kind === 'bot'
       ? `[Bot:${msg.sender.name}(${msg.sender.id})]`
       : msg.sender?.kind === 'system'
         ? '[系统]'
-        : `[${msg.sender?.name || '成员'}]`
+        : `[${msg.sender?.name || '成员'}${humanIndex(msg.sender?.id) ? ' · 成员'+humanIndex(msg.sender.id) : ''}]`
     lines.push(`#${msg.seq} ${who}: ${msg.text}`)
   }
   lines.push('')
@@ -474,11 +480,19 @@ export function createRoomService({ store, service, memory, storageDir, emit = (
     }
     if (action && (!quoted || !/(`{3,}|~{3,})\s*dsh-ui\b/.test(quoted.text))) throw Error('原消息不含可交互组件。')
     if (action && !mentionedBotIds.length) throw Error('原 Bot 已不在本群。')
+    const people = new Set()
+    if (!action) {
+      const add = id => { if (room.memberIds.includes(id)) people.add(id) }
+      for (const ref of Array.isArray(mentions) ? mentions : []) {
+        if (ref?.kind === 'human' || ref?.kind === 'member') add(ref.id)
+      }
+      if (content.includes('dsh-member:')) addressableText(content, add)
+    }
     const msg = await appendMessage(roomId, {
       sender, genui, action,
       text: content,
       mentions: [
-        ...(Array.isArray(mentions) ? mentions : []),
+        ...[...people].map(id => ({kind:'human', id})),
         ...mentionedBotIds.map((id) => ({ kind: 'bot', id })),
       ],
       replyTo,
