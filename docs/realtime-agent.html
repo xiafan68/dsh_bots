@@ -207,6 +207,33 @@ form .row{margin-top:22px}
 footer{background:white;border-top:1px solid var(--border)}
 footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
 [hidden]{display:none!important}
+/* The arrows connect the centres of adjacent participants. */
+#native{margin-bottom:8px}
+#replay{margin-top:26px}
+.lanes{padding:18px 28px 10px}
+.actors{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center}
+.actors strong{padding:8px 0;border-radius:8px;font-size:16px}
+.actors small{display:block;font-size:13px;font-weight:400}
+.host{background:#edf1f7;color:#344863}
+.exchange{position:relative;display:flex;flex-direction:column;padding:6px 0 15px;gap:4px}
+.exchange:before,.exchange:after{content:"";position:absolute;inset:0 16.6667%;border-inline:1px dashed #bacbe3}
+.exchange:after{inset:0 auto 0 50%;border-right:0;z-index:-1}
+.exchange{isolation:isolate}
+.exchange b{position:relative;background:#fff;color:var(--muted);font-size:13px;padding:2px 0}
+.exchange span{position:relative;margin-left:16.6667%;width:33.3333%;border-bottom:1.5px solid;text-align:center;color:var(--blue);font-size:14px;line-height:1.5;padding:3px 4px}
+.exchange .llm{margin-left:50%;color:var(--green)}
+.exchange span:after{content:"";position:absolute;bottom:-4.5px;right:-1px;border-left:8px solid;border-block:4px solid transparent}
+.exchange .back:after{right:auto;left:-1px;transform:rotate(180deg)}
+.exchange .receipt{border-bottom-style:dashed}
+#native figcaption{border-top:1px solid var(--border);padding:12px 28px;background:#f7faff;font-size:14px}
+#native summary{font-size:14px}
+@media(max-width:740px){
+  .lanes{padding:12px 10px 6px}
+  .actors strong{font-size:13px}.actors small{font-size:11px}
+  .exchange span{font-size:12px;text-wrap:balance}.exchange b{font-size:12px}
+  #native figcaption{padding:10px 14px;font-size:13px}
+  nav a[href="#finish"]{display:none}
+}
 @media(max-width:900px){
   header .wrap{gap:18px}nav{gap:15px}nav a:last-child{display:none}
   .chart{padding:14px}.tracks{grid-template-columns:70px repeat(6,minmax(0,1fr));gap:2px}
@@ -262,19 +289,59 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
 <body id="top">
 <header><div class="wrap">
   <a class="brand" href="#top"><svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#265dd9"/><path d="M9 11h10a5 5 0 0 1 0 10H9m3-3-3 3 3 3" fill="none" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="9" cy="11" r="3.4" fill="#93f4da"/></svg>DSH Bots</a>
-  <nav aria-label="文章目录"><a href="#replay">运行演示</a><a href="#dispatch">事件循环</a><a href="#interrupt">用户插话</a><a href="#efforts">思考强度</a><a href="#finish">结束条件</a><a href="#source">源码</a></nav>
+  <nav aria-label="文章目录"><a href="#native">整体流程</a><a href="#replay">运行演示</a><a href="#dispatch">事件循环</a><a href="#interrupt">用户插话</a><a href="#efforts">思考强度</a><a href="#finish">结束条件</a><a href="#source">源码</a></nav>
   <button class="tools" onclick="window.print()"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M6 9V3h12v6M6 18H3V9h18v9h-3M6 14h12v7H6zM17 11h2"/></svg>打印</button>
 </div></header>
 <main class="wrap">
 <div class="hero">
-  <div class="eyebrow">REALTIME BOT &nbsp; / &nbsp; DSH 原生 Agent Loop</div>
-  <h1>Realtime Bot 如何工作？</h1>
-  <p class="intro"><strong>工具在后台执行，结果回来后再唤醒模型。</strong>下图演示 Realtime Bot 的事件驱动流程。Realtime Bot 固定复用 DSH 原生 Agent Loop，用户可以在同一个 Loop 中插话、等待后台结果或停止当前轮次。</p>
-  <p class="sub">Realtime Bot 模式 · 私聊和工作区对话　／　<a href="#dispatch">查看事件循环图</a>　<a href="#interrupt">查看中断时序图</a></p>
+  <div class="eyebrow">DSH 原生 Loop　/　私聊与工作区对话</div>
+  <h1><span style="white-space:nowrap">Realtime Bot</span> <span style="white-space:nowrap">如何与 DSH 协作？</span></h1>
+  <p class="intro"><strong>Realtime Bot 是注册到 DSH 的自定义 Agent。</strong>它决定何时推理、等待或打断。每一步都通过 DSH 读取会话、请求模型和调用宿主工具。</p>
 </div>
+<figure class="panel" id="native" aria-labelledby="native-title">
+  <div class="row replay-head" id="turns">
+    <h2 id="native-title">检查前后端端口</h2>
+    <span class="sub">同一轮对话（Turn） · 两步推理（Step）</span>
+  </div>
+  <div class="lanes">
+    <div class="actors">
+      <strong class="host">DSH 宿主<small>会话、权限与工具</small></strong>
+      <strong class="chat">Realtime Bot<small>接收消息、调度步骤</small></strong>
+      <strong class="model">主模型<small>判断与回答</small></strong>
+    </div>
+    <div class="exchange">
+      <b>接入会话 · 仅挂载一次</b>
+      <span class="back">注册会话 Agent</span>
+      <span>投递用户要求</span>
+      <b>Step 1　读取配置</b>
+      <span class="back">准备上下文与工具</span>
+      <span class="llm">经 DSH 发起请求</span>
+      <span class="llm back receipt">请求读两份配置</span>
+      <span class="back">校验权限并执行</span>
+      <span class="receipt">返回 8080 和 8081</span>
+      <b>Step 2　核对结果</b>
+      <span class="back">读取历史与回执</span>
+      <span class="llm">带回执再次推理</span>
+      <span class="llm back receipt">端口不同，核对代理</span>
+      <span class="back">提交回复并收尾</span>
+    </div>
+  </div>
+  <figcaption>会话只在创建或恢复时挂载。工具回执会触发下一步。<a href="#interrupt">中途插话</a>时，Bot 保留这一轮的目标和回执，带上新要求继续。</figcaption>
+</figure>
+<details>
+  <summary>查看 DSH 接口与步骤边界</summary>
+  <p><a href="../src/realtime/runtime.mjs">runtime.mjs</a> 取得 Session 并注册 Agent。<a href="../src/realtime/adaptive-loop.mjs">调度器</a>接收消息和回执，调用<a href="../src/realtime/native-step.mjs">步骤适配器</a>。每步先经过 <code>agent/pre-step</code>，放行后开启 Step 并运行 <code>agent/request</code>。收尾时 <code>agent/turn-stopping</code> 仍可追加输入，继续当前 Turn。</p>
+  <p>工具参数、结果和截图引用会进入 DSH 会话，已配置的 Hooks 可以读取。切换模式不会清除历史。</p>
+</details>
+  <details><summary>可选增强 · Coding Harness 如何接入？</summary>
+    <p>在「设置 → Coding Harness」统一控制。Bot 跟随 Agent 的工具加载配置。旧版 Coding 轮次自动转为原生模式。</p>
+    <p><strong>按需加载</strong>　用 <code>tool_search</code> 搜索后，按设置通过 <code>call_deferred_tool</code> 或原生工具调用。每一步都检查会话权限。</p>
+    <p><strong>原生模式下压缩期间仍可插话</strong>　压缩可能延后首次回复。进度与其他插话都交给主模型。调度器取消旧步骤，迟到的摘要不再写回。已发出的外部操作仍需核实结果。</p>
+  </details>
+
 <figure id="replay" class="panel" aria-labelledby="chart-title">
   <div class="row replay-head">
-    <h2 id="chart-title">一次请求，三条状态线</h2>
+    <h2 id="chart-title">同一轮中，用户可以随时插话</h2>
     <div class="tabs" role="group" aria-label="选择演示场景">
       <button aria-pressed="true">正常完成</button><button aria-pressed="false">查询进度</button><button aria-pressed="false">中途改口</button><button aria-pressed="false">停止执行</button>
     </div>
@@ -284,7 +351,7 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
     <div id="tracks" class="tracks" role="group" aria-label="点击阶段查看说明">
       <div class="labels"><span class="sub">阶段</span><span><i></i>聊天框</span><span><i></i>主模型</span><span><i></i>工具</span></div>
     </div>
-    <noscript>收到消息 → 前台推理 → 结束回复 → 后台执行工具 → 回执唤醒模型 → 汇报结论。启用 JavaScript 可切换演示场景。</noscript>
+    <noscript>收到消息 → 主模型推理 → 提交调用 → DSH 执行工具 → 回执唤醒模型 → 汇报结论。启用 JavaScript 可切换演示场景。</noscript>
   </div>
   <figcaption class="caption" aria-live="polite">
     <div><code class="event" id="event"></code><h3 id="title"></h3><p id="explain"></p></div>
@@ -329,7 +396,7 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
         </g>
         <g class="labels-svg">
           <text x="284" y="41" fill="#ad3343">② 再冻结</text>
-          <text x="597" y="41" fill="#ad3343">改口或停止</text>
+          <text x="597" y="41" fill="#ad3343">普通插话</text>
           <text x="207" y="124" fill="#255ace">① 先投递 P0</text>
           <text x="284" y="203">按优先级</text>
           <text x="594" y="203">启动 / 恢复</text>
@@ -368,18 +435,18 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
         <text class="big" x="969" y="222">结束</text>
         <g transform="translate(749 413)">
           <rect class="box" x="-100" y="-39" width="200" height="78" rx="12"/>
-          <text class="big" y="-6">释放聊天框</text><text class="small mono" y="20">turn/end → idle</text>
+          <text class="big" y="-6">提交工具批次</text><text class="small mono" y="20">同一 Turn 内执行</text>
         </g>
         <g transform="translate(441 413)">
           <rect class="box" x="-100" y="-39" width="200" height="78" rx="12"/>
-          <text class="big" y="-6">后台执行工具</text><text class="small" y="20">同批调用按序执行</text>
+          <text class="big" y="-6">后台执行工具</text><text class="small" y="20">按权限与并发规则执行</text>
         </g>
         <g transform="translate(128 413)">
           <rect x="-100" y="-39" width="200" height="78" rx="12" fill="#087764"/>
           <text class="big" y="-6" style="fill:white">工具完成事件</text><text class="small" y="20" style="fill:#fff">携带有效批次的编号</text>
         </g>
         <text class="loop-title" x="441" y="310">回执触发下一次推理</text>
-        <text class="small" x="441" y="338">工具执行时，聊天框空闲，用户仍可插话</text>
+        <text class="small" x="441" y="338">工具执行时保留本轮，用户仍可插话</text>
       </svg>
       <div class="mobile-flow">
         <div class="mobile-input"><b>新消息进入收件箱</b><span>① 投递 P0 用户事件<br>② 冻结旧步骤，保留当前 Loop</span></div>
@@ -387,7 +454,7 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
           <div>会话事件总线 · P0 优先</div>
           <div>认领输入或校验批次</div>
           <div>模型推理 → 答完则结束</div>
-          <div>有工具调用 → 释放聊天框</div>
+          <div>有工具调用 → 提交工具批次</div>
           <div>按 DSH 声明并行执行</div>
           <div>投递 P1 完成事件</div>
           <span>回到总线 ↑</span>
@@ -401,31 +468,11 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
     </figcaption>
   </figure>
   <aside><strong>哪些文字会发到聊天框？</strong>每次推理结束后再判断。随工具调用产生的正文显示在「运行状态」的事件流中，最终回答整段发到聊天框。模型可以用 <code>reply_user</code> 提前报告重要发现。若同时设置 <code>waitForUser=true</code>，Agent 会停下等你回答，同批操作不会执行。</aside>
-  <div class="pair" id="turns">
-    <div><h3>分段 · 默认</h3><p><code>Turn 1</code> 选工具 → 释放聊天框 → 后台执行 → <code>Turn 2</code> 提交结论。中途有需要显示的消息时也会开新轮次。</p></div>
-    <div><h3>一个原生 Agent Loop</h3><p><code>Step 1</code> 选工具并等回执 → <code>Step 2</code> 核对证据 → <code>Step 3</code> 回复。聊天框保持运行，问进度或改方向都沿用同一 Loop。</p></div>
-  </div>
 </section>
 
-<section id="native">
-  <div class="heading"><span class="num">＋</span><h2>Realtime Bot 如何与 DSH 协作？</h2></div>
-  <p class="lead">Realtime Bot 固定使用 DSH 原生上下文、工具管线与 Hooks。一个 Turn 可以包含多个 Step。从第一步开始，等待推理和工具的时间都留给用户插话。</p>
-  <div class="panel ends">
-    <div><h3>① 请求进入</h3><p>调度器认领消息，后台组装 DSH 提示和工具。<code>agent/pre-step</code> 可以补充上下文或拒绝本次请求。</p></div>
-    <div><h3>② 开始 Step</h3><p>宿主处理 <code>agent/request</code>。模型读取 DSH 维护的会话上下文和工具历史，Realtime 选择思考强度并接收插话。</p></div>
-    <div><h3>③ 工具返回</h3><p>每项操作都用同一调用编号关联 <code>tool/call</code> 与 <code>tool/result</code>。有新要求时关闭旧步骤，标明哪些调用结果未知。</p></div>
-    <div><h3>④ 继续或收尾</h3><p>有工具结果时回到①，重新读取宿主上下文。给出答复后运行 <code>agent/turn-stopping</code>，若插件追加了下一步消息，可以继续当前 Turn。</p></div>
-  </div>
-  <details style="margin-top:20px"><summary>可选增强 · Coding Harness 如何接入？</summary>
-    <p>在「设置 → Coding Harness」统一控制。Bot 跟随 Agent 的工具加载配置。旧版 Coding 轮次自动转为原生模式。</p>
-    <p><strong>按需加载</strong>　用 <code>tool_search</code> 搜索后，按设置通过 <code>call_deferred_tool</code> 或原生工具调用。每一步都检查会话权限。</p>
-    <p><strong>原生模式下压缩期间仍可插话</strong>　压缩可能延后首次回复。进度与其他插话都交给主模型。调度器取消旧步骤，迟到的摘要不再写回。已发出的外部操作仍需核实结果。</p>
-  </details>
-  <aside><strong>启用前请留意记录范围。</strong>工具参数、结果和截图引用会进入 DSH 会话，已配置的 Hooks 可以读取。普通过程说明仍留在「运行状态」中。切换模式不会清除历史。</aside>
-</section>
 <section id="interrupt">
   <div class="heading"><span class="num">02</span><h2>一句插话，什么时候会改变方向？</h2></div>
-  <p class="lead">先看当前会话是否还有正在处理的工作 <code>active</code>，再看它正处在哪一步。即使聊天框空闲，用户插话仍可能触发提醒。</p>
+  <p class="lead">先看当前会话是否还有正在处理的工作 <code>active</code>，再看它正处在哪一步。等待后台工作时也可以直接插话。</p>
   <figure class="panel" id="handoff" aria-labelledby="handoff-name">
     <div class="map-title">
       <h3 id="handoff-name">插话后，旧工作还会继续吗？</h3>
@@ -435,7 +482,7 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
       </div>
     </div>
     <div class="seq-key">
-      <span>时间向下 ↓</span><div class="map-key"><span>原工作 A</span><span>新工作 B</span><span>取消或拦截</span></div>
+      <span>时间向下 ↓</span><div class="map-key"><span>插话前 A</span><span>插话后 B</span><span>取消或拦截</span></div>
     </div>
     <div class="seq-view">
       <svg viewBox="0 0 1040 465" role="img" aria-labelledby="seq-name seq-desc">
@@ -450,7 +497,7 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
         <g id="lane-events"></g>
       </svg>
       <ol id="narrow-events"></ol>
-      <noscript>用户改口后，运行时先取消工作 A，再根据新要求启动工作 B。A 的迟到结果不能唤醒 B。</noscript>
+      <noscript>用户改口后，立即冻结旧输出和未提交的操作，在同一轮按新要求继续。</noscript>
     </div>
     <figcaption class="seq-note" aria-live="polite">
       <strong id="seq-result"></strong><span id="seq-detail"></span>
@@ -461,10 +508,10 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
       <thead><tr><th>当时的状态</th><th>收到消息后</th><th>一次性提醒</th></tr></thead>
       <tbody>
         <tr><td>上一项工作已结束</td><td>正常发起下一次对话。即使两条消息只相隔一秒，也只影响连续交互档位。</td><td><span class="tag idle">不加入</span></td></tr>
-        <tr><td>前台正在推理或输出</td><td>用户补充「先只看后端」。立即冻结旧输出和新调用，推理中的旧请求默认最多再等 500 毫秒。已生成的未发送草稿只供下一轮核对。</td><td><span class="tag model">首轮加入</span></td></tr>
+        <tr><td>前台正在推理或输出</td><td>用户补充「先只看后端」。立即冻结旧输出和新调用，推理中的旧请求默认最多再等 500 毫秒。已收到的正文草稿仅供下一次请求核对。</td><td><span class="tag model">首轮加入</span></td></tr>
         <tr><td>工具运行中，或后台正在推理</td><td>问「进展如何了」时，主模型根据已有证据回答并继续工作。只剩等待时显示「等待后台结果」，用户可随时再插话。</td><td><span class="tag model">首轮加入</span></td></tr>
-        <tr><td>同一等待阶段，收到其他要求</td><td>立即冻结后续调用。工具立即交回已有结果和后台编号，后台推理默认最多再等 500 毫秒。先前已确认的结果仍可参考，结果未知的操作需要先核实。</td><td><span class="tag model">首轮加入</span></td></tr>
-        <tr><td>点击运行栏「停止本轮」或发送「停止」</td><td>聊天框空闲时也能停止后台循环。迟到的工具结果不能唤醒旧工作，已派发的独立任务继续执行。</td><td><span class="tag idle">不加入</span></td></tr>
+        <tr><td>等待期间收到其他要求</td><td>立即冻结后续调用。工具立即交回已有结果和后台编号，后台推理默认最多再等 500 毫秒。先前已确认的结果仍可参考，结果未知的操作需要先核实。</td><td><span class="tag model">首轮加入</span></td></tr>
+        <tr><td>点击运行栏「停止本轮」或发送「停止」</td><td>等待时也能停止本轮。迟到的工具结果不能唤醒旧工作，已派发的独立任务继续执行。</td><td><span class="tag idle">不加入</span></td></tr>
       </tbody>
     </table>
   </div>
@@ -512,7 +559,7 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
   </details>
   <details style="margin-top:23px"><summary>在哪里配置？</summary>
     <p>在「编辑 Bot → 执行方式 → 实时对话 → 私聊运行模式」选择「Realtime Bot · DSH 原生 Loop」。可以指定主模型，或沿用会话与 DSH 的模型选择。已挂载的会话保留原模式，新建会话或重启 DSH 可加载新模式。</p>
-    <p>默认模式仍为 Fast + Slow。Realtime Bot 路径复用 DSH Agent Loop，群聊、原生语音通话和独立派发的任务另有执行流程。</p>
+    <p>默认模式仍为 Fast + Slow。原生模式由 Bot 调度 DSH 的单步能力，群聊、原生语音通话和独立派发的任务另有执行流程。</p>
   </details>
 </section>
 <section id="finish">
@@ -525,7 +572,7 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
     <div><h3>中止或失败</h3><p>用户停止、会话释放会使旧工作失效。模型报告长度截断时会丢弃该次生成的调用并尝试恢复一次。仍被截断时停止，避免执行不完整的参数。</p></div>
   </div>
   <details style="margin-top:23px"><summary>Realtime Bot 会怎样影响插件？</summary>
-    <p>按 Turn 或 Step 统计和通知的插件可以看到原生 Loop 边界。Shell 和 AIF 等工具仍需在当前会话注册并通过权限检查。系统提示、原生推理前后钩子、动态提示注入和原生工具日志沿用 DSH。详见<a href="realtime-adaptive.md">插件兼容范围</a>。</p>
+    <p>按 Turn 或 Step 统计和通知的插件可以看到原生 Loop 边界。Shell 和 AIF 等工具仍需在当前会话注册并通过权限检查。系统提示、原生推理前后钩子、动态提示注入和原生工具日志沿用 DSH。详见<a href="realtime-reference.md#插件兼容范围">插件兼容范围</a>。</p>
   </details>
   <details style="margin-top:23px"><summary>重启后还能继续吗？哪些数据会保留？</summary>
     <p>对话消息、工具历史和上下文由 DSH 保存。Realtime Bot 使用宿主的 compact 与恢复机制。退出 DSH 后，内存中的工具批次不会从事件日志自动恢复。</p>
@@ -535,6 +582,7 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
 <section class="refs" id="source">
   <h2>从图解回到源码</h2>
   <ul>
+    <li><a href="../src/realtime/runtime.mjs">runtime.mjs</a>取得会话、挂载工具、注册 Agent</li>
     <li><a href="../src/realtime/adaptive-loop.mjs">adaptive-loop.mjs</a>插话、工具批次、回执与唤醒</li>
     <li><a href="../src/realtime/native-step.mjs">native-step.mjs</a>DSH 上下文、插件钩子和工具事件</li>
     <li><a href="../src/realtime/fast-agent.mjs">fast-agent.mjs</a>收件箱、聊天轮次和消息提交</li>
@@ -543,7 +591,8 @@ footer .wrap{padding:18px 0;font-size:13px;color:var(--muted)}
     <li><a href="../src/realtime/interaction-policy.mjs">interaction-policy.mjs</a>模型请求、流解析和截断恢复</li>
     <li><a href="../src/realtime/tool-trace.mjs">tool-trace.mjs</a>工具调用参数与结果的展示副本</li>
     <li><a href="../tests/realtime.test.mjs">realtime.test.mjs</a>插话、取消、迟到结果等场景测试</li>
-    <li><a href="realtime-adaptive.md">realtime-adaptive.md</a>模式切换与设置说明</li>
+    <li><a href="realtime-adaptive.md">realtime-adaptive.md</a>主流程与插话恢复图解</li>
+    <li><a href="realtime-reference.md">realtime-reference.md</a>模式切换、调度参数和插件接口</li>
   </ul>
 </section>
 </main>
@@ -554,21 +603,21 @@ const byId = id => document.getElementById(id);
 // Each column describes one moment, rather than a measured duration.
 const initial = [
   ['收到请求','运行中','准备上下文','—','user.message · P0','先认领消息','运行时把消息放入当前会话的收件箱。主模型读取最近对话、任务和可用工具。','用户','帮我检查前后端配置。'],
-  ['选择工具','运行中','推理中','待提交','turn/start','模型决定查哪些资料','暂存正文，等模型选好工具后在「运行状态」中显示。这段文字不会发到聊天框。','过程说明 · 仅运行面板','我先核对前端的接口地址，再看后端监听端口。'],
-  ['后台执行','空闲','等待回执','执行中','turn/end → dispatch','这次回复已结束，检查还在继续','工具开始执行时，聊天框已可接收新消息。允许并行的工具同时运行，可转后台的工具默认最多等 10 秒。展开工具记录可刷新输出或停止后台工作。','运行状态 · 示例','pwsh　正在读取前端配置，下一步检查后端端口。']
+  ['选择工具','运行中','推理中','待提交','step/start','模型决定查哪些资料','暂存正文，等模型选好工具后在「运行状态」中显示。这段文字不会发到聊天框。','过程说明 · 仅运行面板','我先核对前端的接口地址，再看后端监听端口。'],
+  ['工具执行','可插话','等待回执','执行中','tool/call','工具在当前 Step 内执行','本轮保持运行。允许并行的工具同时运行，可转后台的工具默认最多等 10 秒。展开工具记录可刷新输出或停止后台工作。','运行状态 · 示例','pwsh　正在读取前端配置，下一步检查后端端口。']
 ];
-const ready = ['回执就绪','空闲','等待唤醒','已返回','adaptive.tools_settled · P1','核对这批结果是否仍然有效','运行时核对批次编号和当前工作。只有匹配且尚未消费的批次才能推进。','工具回执 · 示例','前端请求端口 8080，后端监听端口 8081。'];
-const infer = ['整理结果','空闲','推理中','已返回','resume → startInference','等本次推理结束再决定是否发消息','证据已送回主模型。模型整理结果期间，聊天框继续保持空闲。如果只产生工具调用，下一批工具直接进入后台。','运行状态 · 示例','正在对照两个端口，等待本次推理完成。'];
+const ready = ['回执就绪','可插话','等待唤醒','已返回','adaptive.tools_settled · P1','核对这批结果是否仍然有效','运行时核对批次编号和当前工作。只有匹配且尚未消费的批次才能推进。','工具回执 · 示例','前端请求端口 8080，后端监听端口 8081。'];
+const infer = ['整理结果','可插话','推理中','已返回','resume → startInference','等本次推理结束再决定是否发消息','调度器在同一轮开启下一步。主模型读取 DSH 会话里的回执，决定直接回复还是继续调用工具。','运行状态 · 示例','正在对照两个端口，等待本次推理完成。'];
 const report = ['汇报结论','提交结论','已返回','—','assistant/message','有结论时主动告诉你','模型只返回了最终正文。运行时将完整回答一次发出，聊天框和当前工作都回到空闲。','Agent · 示例','前端请求 8080，后端监听 8081。两边端口不一致，建议先核对代理配置。'];
 const scenes = [
   [...initial,ready,infer,report],
   [...initial,
     ['问进度','阶段反馈','等待事件','后台执行','user.message · P0','主模型回复后继续等待','模型结合已有回执回答进度，并用 wait_for_jobs 等待任务结束。当前 Loop 保持运行，期间不轮询。默认等 5 分钟后复核进展，单次最长 10 分钟。','reply_user · 示例','配置文件已核对，端口检查还在运行。'],
-    ['继续处理','空闲','推理中','已返回','job settled','进度回复不会替代原目标','后台工具返回后，模型在同一 Loop 继续处理先前的配置检查。','运行状态 · 示例','后台结果已返回，正在核对。'],report],
+    ['继续处理','可插话','推理中','已返回','job settled','进度回复不会替代原目标','后台工具返回后，模型在同一 Loop 继续处理先前的配置检查。','运行状态 · 示例','后台结果已返回，正在核对。'],report],
   [...initial,
     ['补充要求','运行中','读取补充','取消旧批','P0 → interrupt','新要求优先','旧批次收到取消信号，尚未发出的调用不再继续。已执行但结果不明的操作要先核实，不能直接重放。','用户','先只看后端，前端暂时不用查。'],
     ['调整方向','阶段反馈','已返回','待提交','feedbackReminder','只提醒这一次','用户原话照常进入对话。下一次推理提醒模型自行决定回复时机。这里模型用 reply_user 告知调整，再执行新批次。','reply_user · 示例','我会只检查后端监听端口，先确认已有结果。'],
-    ['新批执行','空闲','等待回执','执行中','dispatch · 新批次','按新的范围推进','模型提交符合新要求的调用，聊天轮次再次结束。旧工具即使此时返回，也不能覆盖新工作的结果。','运行状态 · 示例','pwsh　正在检查后端监听端口。']],
+    ['新批执行','可插话','等待回执','执行中','dispatch · 新批次','按新的范围推进','模型在当前轮提交符合新要求的调用。旧工具即使此时返回，也不能覆盖新工作的结果。','运行状态 · 示例','pwsh　正在检查后端监听端口。']],
   [...initial,
     ['收到停止','快速回复','—','请求取消','interrupt → cancel','立即让旧工作失效','明确的停止指令由运行时直接处理。取消信号传到正在执行的工具，后续调用不会再启动。','用户','停止'],
     ['确认停止','空闲','—','已取消','turn/end','确认收到停止要求','停止后没有新的模型调用。若工具已经造成外部变化，仍需核实实际状态。','运行时','已停止当前处理。已发出的操作请以实际回执为准。'],
@@ -684,10 +733,10 @@ const laneX=[96,384,672,956];
 const seqCases=[
   {
     rows:[
-      [1,3,'a','A · 已开始检查前后端配置，聊天框空闲'],
+      [1,3,'a','A · 已开始检查前后端配置，仍可插话'],
       [0,1,'b','「改成只看后端」'],
       [1,3,'stop','① 保留结果，支持后台的调用转入后台'],
-      [1,2,'b','② 认领 P0，按新要求启动 B'],
+      [1,2,'b','② 合并新要求，继续推理 B'],
       [3,1,'drop','A 的后台结果 · 放入下一步，不打断 B'],
       [2,1,'b','B · 只核对后端配置'],
       [1,0,'b','提交 B 的回复']
@@ -701,24 +750,24 @@ const seqCases=[
       [0,1,'b','「先只看后端」'],
       [1,2,'stop','冻结 A 的输出和待提交调用'],
       [2,1,'drop','A · 晚到的文字和工具草稿'],
-      [1,2,'b','B · 新消息 + 一次性系统提醒'],
+      [1,2,'b','B · 已收草稿 + 新要求，重新请求'],
       [2,1,'b','B · 说明调整后的检查范围'],
       [1,0,'b','提交 B 的回复']
     ],
     title:'冻结旧输出立即生效，取消请求有等待上限。',
-    note:'前后台推理默认最多再等 500 毫秒，底层流即使继续返回，也不能追加文字或执行草稿。未发送草稿仅供下一轮核对。B 的首轮提示提醒模型自行决定回复时机。'
+    note:'A、B 是同一轮的两次请求。A 提前返回就立即接手，否则默认从首次插话起最多等 500 毫秒，仅中止 A。已收到的正文只作为 B 的临时草稿，未提交的工具调用不会执行。'
   },
   {
     rows:[
-      [1,3,'a','A · 已交给工具执行，聊天框空闲'],
+      [1,3,'a','A · 已交给工具执行，仍可插话'],
       [0,1,'a','「进展如何了？」'],
       [1,0,'a','主模型汇报进度，Loop 等待后台结果'],
       [3,1,'a','A · 工具完成，发出完成通知'],
-      [1,2,'a','核对 A 的批次，唤醒原推理'],
+      [1,2,'a','核对 A 的批次，继续下一步'],
       [2,1,'a','A · 生成检查结论'],
       [1,0,'a','提交 A 的结果']
     ],
-    title:'原工作 A 继续执行，没有创建 B。',
+    title:'同一轮继续等待原任务的结果。',
     note:'进度问题交给主模型。等待后台结果时运行栏仍显示处理中，任务完成或用户插话时立即继续。默认等 5 分钟后复核，单次最长 10 分钟，可再次等待。'
   },
   {

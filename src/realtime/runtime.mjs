@@ -1,10 +1,12 @@
 import { adaptiveActor } from './adaptive-loop.mjs'
+import { sessionAdaptive } from './adaptive-config.mjs'
 import { userCommands } from './supervisor.mjs'
 import { botDirectory } from './assignments.mjs'
 import { recentActivity } from './progress.mjs'
 import { mountHostTools } from './host-tools.mjs'
 import { createThinkingAdapter } from './subagent-adapter.mjs'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { workspaceScope } from '../workspaces.mjs'
 import { CHANNELS, EVENT_TYPES, checkEventFence, createEventEnvelope } from './envelope.mjs'
 import { createRealtimeEventBus } from './event-bus.mjs'
@@ -15,6 +17,33 @@ import { createFastScheduler } from './fast-budget.mjs'
 import { createSlowEventBridge } from './slow-bridge.mjs'
 import { createMemoryMaintenance } from './memory-maintenance.mjs'
 import { memoryReviewContext } from './prompts.mjs'
+
+// Transient provider state. Never attach this to room messages, task notices,
+// the event journal, or progress frames.
+function roomInference(parent) {
+  const ctrl = new AbortController()
+  const signal = parent ? AbortSignal.any([parent,ctrl.signal]) : ctrl.signal
+  const reasoning = new Map()
+  const step = {
+    ctrl, signal, reasoning, text:'',
+    freeze() {
+      if (step.frozen) return
+      step.frozen = true
+      step.timer = setTimeout(()=>ctrl.abort({kind:'feedback'}),500)
+    },
+    draft(delta) {
+      if (signal.aborted) return
+      if (delta==null) { step.text=''; reasoning.clear() }
+      else step.text+=delta
+    },
+    reason(chunk) {
+      if (signal.aborted) return
+      const key=chunk.index ?? 0
+      reasoning.set(key,chunk.block || {type:'reasoning',text:(reasoning.get(key)?.text || '')+chunk.text})
+    },
+  }
+  return step
+}
 
 /**
  * Top-level Realtime Agent Runtime Coordinator for `dsh-bots`:
@@ -331,12 +360,12 @@ export function createRealtimeRuntime({
     },
   }
 
-  async function buildPeerContext(bot) {
+  async function buildPeerContext(bot, botIds) {
     const [allBots, workspaces] = await Promise.all([
       store.listBots(),
       typeof service.listWorkspaces === 'function' ? service.listWorkspaces() : Promise.resolve([]),
     ])
-    const others = botDirectory(allBots).filter(b => b.id !== bot.id)
+    const others = botDirectory(allBots).filter(b => b.id !== bot.id && (!Array.isArray(botIds) || botIds.includes(b.id)))
     const peerBotsText = others.length
       ? JSON.stringify(others)
       : '（暂无其他协同 Bot）'
@@ -407,11 +436,7 @@ export function createRealtimeRuntime({
       return liveSessions.get(sessionId)
     }
 
-    const adaptive = ['private','workspace'].includes(kind) && bot.runtime?.realtimeMode === 'native'
-      ? { ...(bot.runtime?.adaptive || {}), enabled:true, turnMode:'native' }
-      : ['private','workspace'].includes(kind) && bot.runtime?.adaptive?.enabled
-      ? bot.runtime.adaptive
-      : null
+    const adaptive = ['private','workspace'].includes(kind) ? sessionAdaptive(bot.runtime) : null
     const initialModel = adaptive
       ? (adaptive.provider && adaptive.model ? {provider:adaptive.provider,model:adaptive.model} : null)
       : (bot?.runtime?.kind === 'realtime' && bot.runtime.fastModel?.provider && bot.runtime.fastModel?.model)
@@ -447,19 +472,7 @@ export function createRealtimeRuntime({
         log,
       })
 
-      const hostTools = await mountHostTools(ctx, agent, service, warn, {
-        bot,
-        getBot: () => store.getBot(bot.id),
-        onSkillsChanged: async (text) => {
-          if (typeof agent.inject !== 'function') return
-          agent.inject({
-            id: randomUUID(),
-            role: 'user',
-            content: [{ type: 'text', text: `【系统事件】\n${text}` }],
-            source: { kind: 'user' },
-          })
-        },
-      })
+      const hostTools = await mountHostTools(ctx, agent, service, warn)
       if (hostTools) agent.hostTools = hostTools
       if (initialModel) {
         agent.model.select(initialModel)
@@ -634,14 +647,26 @@ export function createRealtimeRuntime({
     let epoch = 0
     const recentToolFacts = []
 
+    let continuation
+    const inFlight = new Map()
     const runRoomFastTools = createFastScheduler({
       eventBus, policy, recentToolFacts,
       current: origin => origin === epoch && roomActors.has(convId),
       env: { conversationId: convId, roomId, workspaceId, userId, contextManager, store, service, memory, coordinator,
+        trackRoomTool(call,origin,goal) {
+          const active = [...inFlight.values()].find(t=>t.name===call.name && isDeepStrictEqual(t.args,call.args))
+          if (active) return {duplicate:active.id}
+          const id=call.id && !inFlight.has(call.id) ? call.id : randomUUID()
+          inFlight.set(id,{id,name:call.name,args:call.args,origin,goal})
+          return {settled:()=>inFlight.delete(id)}
+        },
         onWorkChange: rows => emit('realtime.work', { sessionId:convId, roomId, botId, rows }) },
     })
 
     const unsubscribe = eventBus.subscribe(convId, async (envelope) => {
+      // The actor's synchronous P0 inbox owns the input. Never treat user
+      // envelopes as task notifications, even while an older event is draining.
+      if (envelope.event_type===EVENT_TYPES.USER_MESSAGE) return
       const bot = await store.getBot(botId)
       const roomsSvc = service.rooms?.()
       if (!bot || bot.archived || !roomsSvc) return
@@ -652,19 +677,31 @@ export function createRealtimeRuntime({
         const ref = envelope.payload?.analysis
         const receipt = envelope.payload?.taskReceipt && finalResult && !finalResult.toolCalls?.length
         if (!ref && !receipt && typeof tickEpoch === 'number' && tickEpoch < epoch) return
-        const peerCtx = finalResult ? null : await buildPeerContext(bot)
-        const res = finalResult || await policy.runContinuationBeat({
-          supervisor:runRoomFastTools.supervisor,startedAt, round: hop + 1,
-          checkpointAdvice:envelope.payload.checkpointAdvice,
-          conversationId: convId,
-          bot,
-          workspaceId,
-          peerBotsText: peerCtx.peerBotsText,
-          workspacesText: peerCtx.workspacesText,
-          stepRecords,
-          triggerUserText,
-          beat1Reply,
-        })
+        const peerCtx = finalResult ? null : await buildPeerContext(bot,envelope.payload.roomContext?.botIds)
+        let res = finalResult
+        if (!res) {
+          if (tickEpoch!==epoch) return
+          const step = continuation = roomInference()
+          step.origin=envelope.payload.origin
+          step.goal=triggerUserText
+          step.records=stepRecords
+          try {
+            step.done=policy.runContinuationBeat({
+              supervisor:runRoomFastTools.supervisor,startedAt, round:hop+1,
+              checkpointAdvice:envelope.payload.checkpointAdvice,
+              conversationId:convId,bot,workspaceId,...peerCtx,
+              stepRecords,triggerUserText,beat1Reply,roomStep:step,signal:step.signal,
+            })
+            res=await step.done
+          } catch (err) {
+            if (step.signal.aborted) return
+            throw err
+          } finally {
+            clearTimeout(step.timer)
+            continuation=null
+          }
+          if (step.frozen) return
+        }
         if (ref ? !runRoomFastTools.work.accept(ref, res) : !receipt && tickEpoch !== epoch) return
         if (res.shouldSpeak && res.reply) {
           contextManager.recordTurnMessage(convId, 'assistant', res.reply, res.routeInfo)
@@ -740,10 +777,27 @@ export function createRealtimeRuntime({
 
     const actor = {
       convId,
+      takePending() {
+        continuation?.freeze()
+        const tools=[...inFlight.values()]
+        const owner=continuation || tools[0]
+        if (!owner) return null
+        return {step:continuation,origin:owner.origin,goal:owner.goal,tools}
+      },
+      stop() {
+        epoch++
+        continuation?.ctrl.abort({kind:'user'})
+        runRoomFastTools.interrupt()
+      },
       unsubscribe() {
+        continuation?.ctrl.abort({kind:'disposed'})
         epoch++
         runRoomFastTools.interrupt()
         unsubscribe()
+      },
+      publish(message) {
+        eventBus.publish(createEventEnvelope({eventType:EVENT_TYPES.USER_MESSAGE, conversationId:convId,
+          payload:{messageId:message.id, seq:message.seq, speaker:message.sender?.id, text:message.text}}))
       },
       nextEpoch(text) {
         runRoomFastTools.interrupt(text, ++epoch)
@@ -762,7 +816,7 @@ export function createRealtimeRuntime({
    * - Background Fast Tools + Slow Tasks run asynchronously, and when done/blocked/asking,
    *   the Bot proactively posts follow-up messages straight into the Room!
    */
-  async function runRoomTurn({ room, bot, prompt, messages = [], trigger, quoted, hop, signal, onProgress }) {
+  async function runRoomTurn({ room, bot, prompt, messages = [], trigger, quoted, hop, signal, onProgress, listen }) {
     const actor = ensureRoomActor(room.id, bot.id, room.workspaceId || bot.workspaceId)
     const startedAt = Date.now()
     const message = trigger || messages.at(-1)
@@ -777,45 +831,90 @@ export function createRealtimeRuntime({
       if (userText.startsWith(token) && /^[\s,，。:：]|^$/.test(userText.slice(token.length))) userText = userText.slice(token.length)
     }
     userText = userText.replace(/^[\s,，:：]+/, '') || '你好'
-    const origin = message?.id ? { messageId: message.id, seq: message.seq, hop: hop || 1 } : undefined
-    const excerpt = m => ({ seq:m.seq, name:m.sender?.name, text:m.text.slice(0,600) })
+    const pending=message?.sender?.kind==='bot' ? null : actor.takePending()
+    const origin = pending?.origin || (message?.id ? { messageId:message.id,seq:message.seq,hop:hop || 1 } : undefined)
+    const excerpt = m => ({ seq:m.seq, name:m.sender?.name, text:m.text })
     const roomContext = message ? {
       human: message.sender?.kind === 'human', botIds: room.botIds, room: room.title, summary: room.summary?.slice(0,800), sender: message.sender?.name,
+      members:room.memberNames, taskId:room.taskId || undefined,
       quoted: quoted ? excerpt(quoted) : undefined,
-      recent: messages.filter(m => m.id !== message.id && m.id !== quoted?.id).slice(-6).map(excerpt),
+      recent: messages.filter(m => m.id !== message.id && m.id !== quoted?.id).map(excerpt),
+      ...(pending && {original:pending.goal, running:pending.tools.map(({id,name})=>({id,name}))}),
+      ...(message.genui && {display:'可用 dsh-ui 组件，附上简短文字结论'}),
     } : undefined
-    const curEpoch = actor.nextEpoch(userText)
+    const curEpoch = actor.nextEpoch(pending ? '' : userText)
+    if (message) actor.publish(message)
     contextManager.recordTurnMessage(actor.convId, 'user', userText)
     onProgress?.({ sessionId: actor.convId, stage: 'thinking', detail: '正在准备回复…' })
 
-    const peerCtx = await buildPeerContext(bot)
-    let preview = ''
-    const supervisor = actor.runRoomFastTools.supervisor
-    if (roomContext?.human !== false) supervisor.user({bot,epoch:curEpoch,triggerUserText:userText,roomContext,origin})
-    const beatRes = await policy.runUserBeat({
-      supervisor,
-      startedAt,
-      conversationId: actor.convId,
-      bot,
-      userText,
-      workspaceId: room.workspaceId || bot.workspaceId,
-      peerBotsText: peerCtx.peerBotsText,
-      workspacesText: peerCtx.workspacesText,
-      recentToolFacts: actor.takeToolFacts(),
-      work: actor.runRoomFastTools.work,
-      roomContext, speaker: message?.sender?.id,
-      replyTask: message?.sender?.kind === 'human' && quoted?.sender?.kind === 'bot' && quoted.sender.id === bot.id ? quoted.taskCard || quoted.taskRef : undefined,
-      replyOrigin: quoted?.sender?.id === bot.id ? quoted.analysisOrigin : undefined,
-      replyResult: message?.sender?.kind === 'human' && quoted?.sender?.id === bot.id ? quoted.analysisResult : undefined,
-      activity: actor.runRoomFastTools.activity(),
-      interrupted: actor.runRoomFastTools.takeInterruption(curEpoch),
-      signal,
-      onTextDelta: (delta) => {
-        preview += delta
-        onProgress?.({ stage: 'drafting', detail: '正在回复群聊…', preview: preview.slice(0, 160) })
-      },
+    // A member owns one live inbox. Feedback fences the current inference
+    // immediately, while the original task, actor, epoch and receipts survive.
+    const inbox = [], previous = [], facts = actor.takeToolFacts()
+    let step, beatRes, latest, closed = false
+    listen?.((input,quote) => {
+      if (closed || signal?.aborted) return false
+      inbox.push({input,quote})
+      actor.publish(input)
+      if (step && !step.frozen) {
+        step.freeze()
+        onProgress?.({stage:'thinking',detail:'已收到补充，正在更新回复…',preview:''})
+      }
+      return true
     })
-
+    try {
+      if (pending?.step) {
+        const old=pending.step
+        const cancel=()=>old.ctrl.abort({kind:'user'})
+        signal?.addEventListener('abort',cancel,{once:true})
+        try { await old.done } catch { /* cut at first deadline */ }
+        finally { signal?.removeEventListener('abort',cancel) }
+        previous.push({text:old.text,route:old.route,reasoning:old.reasoning})
+      }
+      const peerCtx = await buildPeerContext(bot,room.botIds)
+      signal?.throwIfAborted()
+      const supervisor = actor.runRoomFastTools.supervisor
+      if (roomContext?.human !== false) supervisor.user({bot,epoch:curEpoch,triggerUserText:userText,roomContext,origin})
+      const goal = userText
+      const supplements = []
+      while (true) {
+        signal?.throwIfAborted()
+        for (const {input,quote} of inbox.splice(0)) {
+          latest = input
+          supplements.push({...excerpt(input),quoted:quote ? excerpt(quote) : undefined})
+          contextManager.recordTurnMessage(actor.convId,'user',input.text)
+        }
+        if (latest) {
+          userText = goal + '\n群成员的后续补充（按时间顺序）\n' + JSON.stringify(supplements)
+        }
+        facts.push(...actor.takeToolFacts())
+        const current = step = roomInference(signal)
+        current.previous = previous
+        current.feedback = !!(latest || pending || message?.action)
+        const token = current.signal
+        const request = policy.runUserBeat({
+          supervisor, startedAt, conversationId:actor.convId, bot, userText,
+          workspaceId:room.workspaceId || bot.workspaceId,
+          peerBotsText:peerCtx.peerBotsText, workspacesText:peerCtx.workspacesText,
+          recentToolFacts:facts, work:actor.runRoomFastTools.work,
+          roomContext, speaker:(latest || message)?.sender?.id,
+          replyTask:message?.sender?.kind==='human' && quoted?.sender?.kind==='bot' && quoted.sender.id===bot.id ? quoted.taskCard || quoted.taskRef : undefined,
+          replyOrigin:quoted?.sender?.id===bot.id ? quoted.analysisOrigin : undefined,
+          replyResult:message?.sender?.kind==='human' && quoted?.sender?.id===bot.id ? quoted.analysisResult : undefined,
+          activity:actor.runRoomFastTools.activity(), interrupted:actor.runRoomFastTools.takeInterruption(curEpoch),
+          signal:token, roomStep:current,
+        })
+        // runBudgetedBeat races the signal even for non-cooperative providers.
+        try { beatRes = await request }
+        catch (err) { if (!current.frozen) throw err }
+        finally { clearTimeout(current.timer) }
+        signal?.throwIfAborted()
+        if (!current.frozen) break
+        previous.push({text:current.text,reasoning:current.reasoning,route:current.route})
+      }
+    } finally {
+      closed=true
+      listen?.(null)
+    }
     const replyText = (beatRes?.reply || '').trim() || '收到，我马上跟进。'
     contextManager.recordTurnMessage(actor.convId, 'assistant', replyText, beatRes.routeInfo)
     void memoryMaintenance.observeRound({ bot, conversationId: actor.convId, workspaceId: room.workspaceId || bot.workspaceId,
@@ -826,6 +925,7 @@ export function createRealtimeRuntime({
       actor.runRoomFastTools({
         bot, startedAt, epoch: curEpoch,
         toolCalls: beatRes.toolCalls,
+        priorStepRecords:pending?.step?.records || (pending ? facts : []),
         triggerUserText: userText, origin, roomContext,
         beat1Reply: replyText,
       })
@@ -835,7 +935,7 @@ export function createRealtimeRuntime({
     const linked = beatRes.taskIds?.length === 1 ? await store.getTask(beatRes.taskIds[0]) : null
     const taskRef = linked?.conversationId === actor.convId && linked.sourceRoomId === room.id
       ? { taskId:linked.id, revision:linked.taskRevision || 1, round:linked.activeRoundId } : undefined
-    return { text: replyText, sessionId: actor.convId, analysisOrigin, taskRef }
+    return { text: replyText, sessionId: actor.convId, analysisOrigin, taskRef, latest }
   }
 
   function getAgent(sessionId) {
@@ -878,6 +978,9 @@ export function createRealtimeRuntime({
     runRoomTurn,
     handlesRoomTask(task) {
       return roomActors.has(slowBridge.conversationIdOfTask(task))
+    },
+    stopRoomTurn(roomId,botId) {
+      roomActors.get('room:'+roomId+':'+botId)?.stop()
     },
     resetRoomActor(roomId, botId) {
       const id = 'room:' + roomId + ':' + botId

@@ -712,7 +712,7 @@ export function createInteractionPolicy({ listConversationProgress = () => [], t
    * A voice turn may close without speech. Tool calls still run in the background.
    */
   async function runUserBeat({
-    onActivity, supervisor,
+    onActivity, supervisor, roomStep,
     peerContext,
     budgetHint = '',
     conversationId,
@@ -748,47 +748,48 @@ export function createInteractionPolicy({ listConversationProgress = () => [], t
     }
     const activeTasks = await contextManager.activeTasksForConversation(conversationId, { includeRecentDone: true })
     signal?.throwIfAborted()
-    // Explicit task controls and deep discussion need no model round trip.
-    if (interrupted?.reply) {
-      onTextDelta?.(interrupted.reply)
-      return { reply:interrupted.reply, toolCalls:[], routeInfo:{provider:'deterministic',model:'operation'} }
-    }
-    const stopped = interrupted && /^(?:停一下|停止|取消|别做了|停下|stop|cancel)[。！!.\s]*$/i.test(userText.trim())
-    const correction = interrupted && !interrupted.tool && !requestsNewWork(userText) && /^(?:补充|还要考虑|再考虑|换成|改成|改为|改一下|更正|不对|我是说|我的意思是)/.test(userText.trim())
     const progress = listConversationProgress(conversationId)
-    const assignment = assignmentRequest(controlText)
-    if (assignment) {
-      const blocked = assignment.error || (roomContext && !roomContext.human && '请由群成员直接提出分工要求。')
-      const reply = blocked || (assignment.execute ? '我先匹配合适的执行方，再派发任务。' : '我先给出分工建议，等你决定是否执行。')
-      onTextDelta?.(reply)
-      return { reply, toolCalls:blocked ? [] : [{ id:randomUUID(), name:DELEGATE.name, assignment, args:{} }],
-        routeInfo:{provider:'deterministic',model:'assignment'} }
-    }
-    const next = !interrupted && followingTask(controlText, activeTasks, conversationId, work?.focused?.(speaker,activeTasks))
-    const priority = !interrupted && (!roomContext || roomContext.human) && !replyOrigin && !replyResult && priorityRequest(controlText)
-    const changed = priority ? await changePriority(priority, {
-      tasks:activeTasks, conversationId, store, replyTask, signal, focus:work?.focused?.(speaker, activeTasks),
-    }) : null
-    if (changed?.taskIds.length) work?.notePriority?.(speaker, activeTasks.find(t => t.id === changed.taskIds[0]))
-    const decision = next || changed || !interrupted && work?.resolve(controlText, activeTasks, { speaker, replyOrigin, replyResult, replyTask, progress })
-    const deterministic = decision || (stopped ? {
-      reply: (interrupted.tool ? '已请求停止当前操作，已产生的效果需要核实。' : '已经停止刚才的分析。') +
-        (activeTasks.some(t => t.status === 'in_progress') ? '任务板上的工作仍在继续。' : ''), toolCalls: [],
-    } : correction ? {
-      reply: '我会按这条补充重新分析。',
-      toolCalls: [{ id: randomUUID(), name: DELEGATE.name, args: { note: '原问题：' + interrupted.original + '\n最新调整：' + userText } }],
-    } : matchDeterministicRule(controlText, activeTasks, activity, progress))
-    if (deterministic) {
-      onTextDelta?.(deterministic.reply)
-      return {
-        reply: deterministic.reply,
-        toolCalls: userCommands(deterministic.toolCalls),
-        taskIds: deterministic.taskIds, analysisOrigin: deterministic.analysisOrigin,
-        taskRefs: deterministic.taskIds?.length ? taskRefs(activeTasks.filter(t => deterministic.taskIds.includes(t.id)), conversationId) : undefined,
-        routeInfo: { provider: 'deterministic', model: 'rule-engine' },
+    if (!roomStep?.feedback) {
+      // Explicit task controls and deep discussion need no model round trip.
+      if (interrupted?.reply) {
+        onTextDelta?.(interrupted.reply)
+        return { reply:interrupted.reply, toolCalls:[], routeInfo:{provider:'deterministic',model:'operation'} }
+      }
+      const stopped = interrupted && /^(?:停一下|停止|取消|别做了|停下|stop|cancel)[。！!.\s]*$/i.test(userText.trim())
+      const correction = interrupted && !interrupted.tool && !requestsNewWork(userText) && /^(?:补充|还要考虑|再考虑|换成|改成|改为|改一下|更正|不对|我是说|我的意思是)/.test(userText.trim())
+      const assignment = assignmentRequest(controlText)
+      if (assignment) {
+        const blocked = assignment.error || (roomContext && !roomContext.human && '请由群成员直接提出分工要求。')
+        const reply = blocked || (assignment.execute ? '我先匹配合适的执行方，再派发任务。' : '我先给出分工建议，等你决定是否执行。')
+        onTextDelta?.(reply)
+        return { reply, toolCalls:blocked ? [] : [{ id:randomUUID(), name:DELEGATE.name, assignment, args:{} }],
+          routeInfo:{provider:'deterministic',model:'assignment'} }
+      }
+      const next = !interrupted && followingTask(controlText, activeTasks, conversationId, work?.focused?.(speaker,activeTasks))
+      const priority = !interrupted && (!roomContext || roomContext.human) && !replyOrigin && !replyResult && priorityRequest(controlText)
+      const changed = priority ? await changePriority(priority, {
+        tasks:activeTasks, conversationId, store, replyTask, signal, focus:work?.focused?.(speaker, activeTasks),
+      }) : null
+      if (changed?.taskIds.length) work?.notePriority?.(speaker, activeTasks.find(t => t.id === changed.taskIds[0]))
+      const decision = next || changed || !interrupted && work?.resolve(controlText, activeTasks, { speaker, replyOrigin, replyResult, replyTask, progress })
+      const deterministic = decision || (stopped ? {
+        reply: (interrupted.tool ? '已请求停止当前操作，已产生的效果需要核实。' : '已经停止刚才的分析。') +
+          (activeTasks.some(t => t.status === 'in_progress') ? '任务板上的工作仍在继续。' : ''), toolCalls: [],
+      } : correction ? {
+        reply: '我会按这条补充重新分析。',
+        toolCalls: [{ id: randomUUID(), name: DELEGATE.name, args: { note: '原问题：' + interrupted.original + '\n最新调整：' + userText } }],
+      } : matchDeterministicRule(controlText, activeTasks, activity, progress))
+      if (deterministic) {
+        onTextDelta?.(deterministic.reply)
+        return {
+          reply: deterministic.reply,
+          toolCalls: userCommands(deterministic.toolCalls),
+          taskIds: deterministic.taskIds, analysisOrigin: deterministic.analysisOrigin,
+          taskRefs: deterministic.taskIds?.length ? taskRefs(activeTasks.filter(t => deterministic.taskIds.includes(t.id)), conversationId) : undefined,
+          routeInfo: { provider: 'deterministic', model: 'rule-engine' },
+        }
       }
     }
-
     const available = discussionOnly(userText) ? [] : hostSchemas
     const targets = work?.targets() || []
     const focused = !roomContext?.quoted && work?.focused?.(speaker, activeTasks) || undefined
@@ -801,7 +802,7 @@ export function createInteractionPolicy({ listConversationProgress = () => [], t
         number: { type: 'integer', description: '只选本轮工作状态中列出的分析编号，不能使用正式任务号。没有匹配项时不调用。' },
       } },
     })
-    if (!playback && !roomContext && isToolListQuestion(controlText)) {
+    if (!roomStep?.feedback && !playback && !roomContext && isToolListQuestion(controlText)) {
       const reply = toolInventory(tools)
       onTextDelta?.(reply)
       return {reply,toolCalls:[],routeInfo:{provider:'runtime',model:'tool-list'}}
@@ -817,6 +818,16 @@ export function createInteractionPolicy({ listConversationProgress = () => [], t
     const feedback = work ? '用户询问待选方案的区别或要求简短解释时，优先直接用已知信息说清各选项的取舍，简单比较不要调用 fast_delegate。解释和插话都不算用户已做决定，保留待确认的问题。先判断用户是否在继续某一项工作。遇到“它、刚才那个”等指代时参考用户刚查看的工作，明确提到的对象优先。查看现场不表示同意操作。为已有分析增加因素、修改参数或限定范围时，按主题找到编号，只调用 fast_refine_analysis。无需新建分析、派单或查询聊天记录。已有正式任务需要调整时提请主管判断。若无法确定对应哪项，列出候选请用户选择。只是在问问题则直接回答，保留原工作。' : ''
     const systemText = [baseSystem, !playback && USER_BEAT_PROTOCOL, ROUTING, feedback, budgetHint, playback && VOICE_BEAT_PROTOCOL].filter(Boolean).join('\n\n')
     const history = buildHistoryMessages(conversationId, recentToolFacts)
+    if (roomStep) {
+      roomStep.route = modelRoute
+      for (const draft of roomStep.previous) {
+        const same = modelRoute?.provider === draft.route?.provider && modelRoute?.model === draft.route?.model
+        const content = same ? [...draft.reasoning.values()] : []
+        if (!draft.text && !content.length) continue
+        content.push({type:'text',text:'【被打断的未发送草稿，仅供续接，用户未看到】\n'+draft.text})
+        history.push({role:'assistant',source:{kind:'model',provider:modelRoute?.provider || 'realtime',model:modelRoute?.model || 'fast'},content})
+      }
+    }
     const advice = supervisor?.takeFeedback()
     // runUserBeat records the user message before asking the model. Send it once.
     const latest = history.at(recentToolFacts.length ? -2 : -1)
@@ -835,11 +846,13 @@ export function createInteractionPolicy({ listConversationProgress = () => [], t
         systemText,
         messages: [...history, { role: 'user', content: [{ type: 'text', text: modelText }] }],
         tools, modelRoute, onActivity,
+        onDraftDelta:roomStep?.draft, onReasoning:roomStep?.reason,
         sessionModelSelection,
         signal,
-        onVisibleDelta: onTextDelta,
+        onVisibleDelta: roomStep ? undefined : onTextDelta,
       })
 
+      if (roomStep?.frozen) return null
       if (llmRes) {
         let voiceControl
         if (playback?.可控制播放) {
@@ -930,7 +943,7 @@ export function createInteractionPolicy({ listConversationProgress = () => [], t
    * if the model produces non-`<silent/>` user-facing text.
    */
   async function runContinuationBeat({
-    onActivity,
+    onActivity, roomStep,
     supervisor, checkpointAdvice, feedbackOwner, finalRound = false, hostSchemas = [], summaryOnly = false, history:anchor, origin,
     budgetHint = '',
     conversationId,
@@ -979,16 +992,19 @@ export function createInteractionPolicy({ listConversationProgress = () => [], t
     ].filter(Boolean).join('\n\n')
 
     try {
+      const modelRoute = sessionLookup ? slowRoute(bot) : roomStep ? await resolveFastModelRoute(bot,sessionModelSelection) : undefined
+      if (roomStep) roomStep.route=modelRoute
       const llmRes = await streamModel({
         bot,
         systemText,
         messages: [...history, { role: 'user', content: [{ type: 'text', text: continuationPrompt }, ...(image ? [image] : [])] }],
-        ...(sessionLookup ? {modelRoute:slowRoute(bot)} : {}),
+        modelRoute,
         aifContext:stepRecords.some(r => r.name.startsWith('aif_')), onActivity,
         tools: summaryOnly || sessionLookup ? [] : tools,
         sessionModelSelection,
         signal,
-        onVisibleDelta: onTextDelta,
+        onVisibleDelta: roomStep ? undefined : onTextDelta,
+        onDraftDelta:roomStep?.draft, onReasoning:roomStep?.reason,
       })
       if (llmRes && (!sessionLookup || (!llmRes.silent && llmRes.text)) &&
           (!stepRecords.at(-1)?.failed || llmRes.silent || llmRes.text || llmRes.toolCalls.length)) {

@@ -77,6 +77,36 @@ assert.ok(!tags.includes('img') && !tags.includes('a'))
 assert.ok(tags.some(t=>t?.name==='EvidenceImage'))
 console.log('markdown: PASS rendering and image path checks')
 
+const {documentPath,roomGenui,mountRoomSurface}=module_.__markdown
+const {roomMedia}=module_.__room
+const fence='\x60\x60\x60dsh-ui\n{"items":[]}\n\x60\x60\x60'
+const [code]=renderTokens(lexer(fence,{gfm:true}),{room:true})
+assert.equal(code.props['data-language'],'dsh-ui')
+assert.equal(code.children[0].props['data-code-block-content'],'')
+assert.equal(code.children[0].children[0].children[0],'{"items":[]}')
+const message={id:'msg-4',seq:4,roomId:'room-7',sender:{kind:'bot',id:'bot-2'},text:fence,backingSessionId:'s1'}
+const view={isConnected:true}
+let surface,disposed=0
+const surfaceEvents=[]
+const detach=mountRoomSurface(view,message,(original,action)=>surfaceEvents.push([original.id,action]))
+const uninstall=roomGenui.registerSidechatSurfaceAdapter({mount(opts){surface=opts;return ()=>disposed++}})
+assert.equal(surface.threadId,'room:room-7:bot-2')
+assert.equal(surface.text,fence)
+assert.equal(surface.eventSeq,4)
+await surface.sendPrompt('action')
+detach()
+await surface.sendPrompt('late')
+uninstall()
+assert.equal(disposed,1)
+assert.deepEqual(surfaceEvents,[['msg-4','action']])
+assert.equal(roomMedia({},message).sessionId,'s1')
+assert.equal(roomMedia({},{...message,backingSessionId:'room:virtual'}).sessionId,null)
+assert.equal(roomMedia({},{...message,sender:{kind:'human'}}).sessionId,null)
+assert.equal(documentPath('D:/work/report.pdf','D:/work'),'report.pdf')
+for(const path of ['../oops.docx','C:/repo/a.pdf','javascript:report.pdf','data:x.md','a.exe','share/%2E%2E/out.zip'])
+  assert.equal(documentPath(path,'D:/work'),null)
+console.log('room: PASS GenUI lifecycle, session and attachment paths')
+
 const children = module_.__executionChildren({
   a:{id:'a',origin:'subagent',parentId:'main'},
   b:{id:'b',origin:'subagent',parentId:'a'},

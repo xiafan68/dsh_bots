@@ -57,29 +57,6 @@ export function renderSkillPrompt(items) {
   return lines.join('\n')
 }
 
-export function skillDiff(previous, current) {
-  const oldMap = new Map((previous || []).map(item => [item.name, item]))
-  const newMap = new Map((current || []).map(item => [item.name, item]))
-  const added = current.filter(item => !oldMap.has(item.name))
-  const removed = previous.filter(item => !newMap.has(item.name))
-  const changed = current.filter(item => {
-    const old = oldMap.get(item.name)
-    return old && (old.description !== item.description || old.path !== item.path || old.source !== item.source)
-  })
-  return { added, removed, changed }
-}
-
-export function renderSkillDiff({ added, removed, changed }) {
-  if (!added.length && !removed.length && !changed.length) return ''
-  const lines = [
-    '【DSH 技能目录已更新】以下变化来自技能文件监视器。它只更新技能目录，不改变当前用户目标。需要使用时调用 skill({name}) 读取最新的完整 SKILL.md。',
-  ]
-  if (added.length) lines.push('新增：' + added.map(item => `${item.name}${item.description ? `（${item.description}）` : ''}${item.path ? ` [${item.path}]` : ''}`).join('；'))
-  if (changed.length) lines.push('更新：' + changed.map(item => `${item.name}${item.description ? `（${item.description}）` : ''}${item.path ? ` [${item.path}]` : ''}`).join('；'))
-  if (removed.length) lines.push('删除或暂不可用：' + removed.map(item => item.name).join('、'))
-  return lines.join('\n')
-}
-
 // Use the effective name for receipts, browser authorization and duplicate
 // checks. Dispatch and the DSH session log keep the original wire call.
 export function toolTarget(call) {
@@ -102,7 +79,7 @@ export async function scheduleTools(calls, host, limit, signal, run) {
 
 // Mount a tool-capable Bot preset on this agent's own scope. The session's
 // registry, argument checks, approvals and permissions still govern execution.
-export async function mountHostTools(ctx, agent, service, log, options = {}) {
+export async function mountHostTools(ctx, agent, service, log) {
   const presets = ctx?.get?.('agentPresets', false)
   if (!presets?.mount || !agent.ctx || agent.ctx === ctx) return null
   try {
@@ -191,10 +168,7 @@ export async function mountHostTools(ctx, agent, service, log, options = {}) {
     if (!legacy && agent.adaptive) {
       try { scheduler = hostPackage(ctx,'tools/pipeline').executeToolBatch } catch { /* Older hosts execute serially. */ }
     }
-    let skillCache = new Map()
-    let skillSnapshot = []
-    let skillRefreshTimer
-    const getBot = typeof options.getBot === 'function' ? options.getBot : async () => options.bot
+    const skillCache = new Map()
     async function readSkillItems(bot) {
       const registry = agent.ctx.get('skills', false) || ctx?.get?.('skills', false)
       if (!registry?.list) return []
@@ -204,28 +178,20 @@ export async function mountHostTools(ctx, agent, service, log, options = {}) {
     async function skillPrompt(bot) {
       const selected = Array.isArray(bot?.skills) ? [...new Set(bot.skills.map(String))].sort() : []
       const key = JSON.stringify(selected)
-      if (skillCache.has(key)) return skillCache.get(key).prompt
-      const items = await readSkillItems(bot)
-      const value = { items, prompt: renderSkillPrompt(items) }
-      skillCache.set(key, value)
-      if (!skillSnapshot.length) skillSnapshot = items
-      return value.prompt
+      if (!skillCache.has(key)) {
+        // Cache the promise before discovery. Invalidation during a read must
+        // not let that read repopulate the cache with an outdated catalogue.
+        const pending = readSkillItems(bot).then(renderSkillPrompt)
+        skillCache.set(key, pending)
+        pending.catch(() => {
+          if (skillCache.get(key) === pending) skillCache.delete(key)
+        })
+      }
+      return skillCache.get(key)
     }
-    async function refreshSkills() {
-      let bot = options.bot
-      try { bot = await getBot() || bot } catch { /* session may be disposing */ }
-      const current = await readSkillItems(bot)
-      const diff = renderSkillDiff(skillDiff(skillSnapshot, current))
-      skillSnapshot = current
-      // Keep the initial system catalog stable for provider cache hits. The
-      // delta is delivered as a same-loop event, and the native `skill` tool
-      // always resolves the current registry before loading a body.
-      if (diff && typeof options.onSkillsChanged === 'function') await options.onSkillsChanged(diff)
-    }
-    const offSkillsChange = typeof ctx?.on === 'function' ? ctx.on('skills/change', () => {
-      clearTimeout(skillRefreshTimer)
-      skillRefreshTimer = setTimeout(() => { void refreshSkills().catch(error => log('realtime skill refresh failed', error)) }, 80)
-    }) : () => {}
+    // Inbox entries are durable and visible even before a turn starts.
+    // The next model request picks up changes through the system prompt.
+    const offSkillsChange = ctx?.on?.('skills/change', () => skillCache.clear())
     return {
       preset: mounted?.id || preset,
       schemas,
@@ -234,7 +200,7 @@ export async function mountHostTools(ctx, agent, service, log, options = {}) {
       parallel,
       skillPrompt,
       dispose() {
-        clearTimeout(skillRefreshTimer)
+        skillCache.clear()
         try { offSkillsChange?.() } catch { /* ignore */ }
       },
       schedule:scheduler && (async (calls,limit,signal,run)=>{

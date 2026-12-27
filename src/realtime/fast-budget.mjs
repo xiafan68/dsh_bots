@@ -295,6 +295,8 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
     if (op) op.records = stepRecords
     // Keep identifiers in the tool receipt, independent of model prose.
     async function runTool(tc, traceId = randomUUID()) {
+      const tracked=env.trackRoomTool?.(tc,origin,triggerUserText)
+      if (tracked?.duplicate) return {output:'同一调用仍在后台执行，编号 '+tracked.duplicate+'，未重复启动。',taskIds:[],traceId}
       const finish = env.monitor?.trace?.start(authorized ? 'Slow' : 'Fast', tc, undefined, traceId)
       try {
         const receipt = await dispatchTool(tc)
@@ -303,7 +305,7 @@ export function createFastScheduler({ eventBus, policy, env, current, recentTool
       } catch (error) {
         finish?.(error?.message || '调用失败', live() ? 'error' : 'stopped')
         throw error
-      }
+      } finally { tracked?.settled() }
     }
     function dispatchTool(tc) {
       if (!tc.fromAnalysis) return invokeTool(tc)

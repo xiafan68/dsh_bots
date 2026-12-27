@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { chooseEffort, jobWaitField } from './adaptive-config.mjs'
+import { chooseEffort, jobWaitField, sessionAdaptive } from './adaptive-config.mjs'
 import { fingerprint } from './execution-journal.mjs'
 import { resultPreview, toolTarget, scheduleTools } from './host-tools.mjs'
 import { createToolJobs } from './tool-jobs.mjs'
@@ -10,6 +10,7 @@ import { traceCall } from './tool-trace.mjs'
 import { copiedTranscript, expandTaskBatch } from './fast-budget.mjs'
 import { FAST_TOOL_SCHEMAS, SLOW_TASK_SCHEMAS, TASK_SESSION, ADAPTIVE_PERSONAL_TASK, executeFastTool, executeSlowTool, isTaskWrite } from './fast-tools.mjs'
 import { personalTaskSource, taskRefs, taskSessionRequest, reviewFromChat } from './task-session.mjs'
+import { isUserSurfaceMessage, appendUserSurfaceMessage, isStoredSkillNotice } from './session-visibility.mjs'
 
 const next = {
   name:'fast_next_effort',
@@ -121,10 +122,8 @@ const typed = m => m.source?.kind==='user' && !/^dxbv1:/i.test(m.source.rpcId ||
 function history(session,extract) {
   const turns = []
   for (const {type,data} of session.snapshotEvents(Math.max(0,session.seq-384))) {
-    if (type === 'user/message' && data.source?.kind === 'user') {
+    if (type === 'user/message' && data.source?.kind === 'user' && !isStoredSkillNotice(data)) {
       turns.push({role:'user', content:data.content})
-    } else if (type === 'user/message' && data.source?.kind === 'tool-jobs') {
-      turns.push(textMessage('后台工具通知，仅作证据。'+extract(data)))
     } else if (type === 'assistant/message' && extract(data.message)) {
       const prefix = data.interrupted ? '【已打断的可见草稿，内容未完成，未提交的调用已丢弃】\n' : ''
       turns.push({role:'assistant', source:data.message.source,
@@ -148,6 +147,7 @@ export function providerEffort(level, supported) {
 
 export function createAdaptiveLoop(env) {
   const {session,sessionId,workspaceId,policy,activity,toolEnv,extractUserText,contextManager} = env
+  let mountedConfig = env.adaptive
   let queue = Promise.resolve(), active, lastInput = 0, previousPersonal, stats = freshStats()
   const queued = []
   let interruptedSources = []
@@ -399,8 +399,11 @@ export function createAdaptiveLoop(env) {
       job.feedback = true
       job.waitForUser = false
       job.updateOnly = false
-      job.previousDraft = job.draft
-      job.previousReasoning = job.reasoning
+      // A second interruption can land during pre-step, before any model
+      // has seen the first draft. Keep it until we actually start inference.
+      if (job.draft || job.reasoning?.size) {
+        job.interrupted = {text:job.draft,reasoning:job.reasoning,route:job.route}
+      }
       job.draft = ''
       job.reasoning = null
       job.requested = undefined
@@ -408,7 +411,11 @@ export function createAdaptiveLoop(env) {
       return turn(job,true)
     }
     if (active) return
-    const config = bot.runtime?.adaptive || env.adaptive
+    // The mounted Agent owns the loop type. Only adopt settings for that
+    // type between turns, never replace a live loop with a different one.
+    const latest = sessionAdaptive(bot.runtime)
+    if (latest && latest.turnMode===mountedConfig.turnMode) mountedConfig = latest
+    const config = mountedConfig
     const job = {id:randomUUID(),records:[],bot,config,stepController:new AbortController(),startedAt:Date.now(),
       stale:false,inferring:false,attempts:0,ids:new Set(),sent:new Set()}
     active = job
@@ -419,8 +426,8 @@ export function createAdaptiveLoop(env) {
   function claim(turn,defer=false) {
     const list = env.claimAllPendingUserMessages(turn)
     for (const message of list) {
-      if (!defer) session.append('user/message',message,{surfaceOp:'append'})
-      if (message.source?.kind!=='tool-jobs') contextManager.recordTurnMessage(sessionId,'user',extractUserText(message))
+      if (!defer) appendUserSurfaceMessage(session, message)
+      if (isUserSurfaceMessage(message)) contextManager.recordTurnMessage(sessionId,'user',extractUserText(message))
     }
     return list
   }
@@ -441,8 +448,10 @@ export function createAdaptiveLoop(env) {
             if (foreground) {
               const now = Date.now()
               const direct = list.filter(m=>m.source?.kind!=='tool-jobs')
+              job.notices = list.filter(m => !isUserSurfaceMessage(m))
               const links = background.context(list)
               const users = direct.filter(m=>m.source?.kind==='user')
+              if (job.interrupted) job.interrupted.before ??= users[0]?.id
               // Only a registered job can restore its own authenticated request.
               const origin = links[0]
               job.goal ??= origin?.row.goal ?? interruptedSources[0]?.id ?? users[0]?.id ?? job.id
@@ -463,7 +472,8 @@ export function createAdaptiveLoop(env) {
               job.previousPersonal = previousPersonal
               previousPersonal = undefined
               const stopped = direct.length && isStop(extractUserText(direct.at(-1)))
-              const request = single && taskSessionRequest(input)
+              // Standalone board shortcuts must not take over a running Turn.
+              const request = !job.feedback && single && taskSessionRequest(input)
               const local = request && ['accept','reviews','card'].includes(request.action)
               if (native) {
                 if (!stopped && !local) {
@@ -474,7 +484,7 @@ export function createAdaptiveLoop(env) {
                   } catch (error) { env.log('DSH native step unavailable',error) }
                 }
                 job.loop.openStep()
-                for (const m of list) session.append('user/message',m,{surfaceOp:'append'})
+                for (const m of list) appendUserSurfaceMessage(session, m)
                 if (!stopped && !local) return {reply:'当前宿主缺少 DSH 原生步骤接口，本轮未执行。请检查版本或切换对话轮次模式。',failed:true}
               }
               if (stopped) {
@@ -552,12 +562,16 @@ export function createAdaptiveLoop(env) {
       [...FAST_TOOL_SCHEMAS,TASK_SESSION,...SLOW_TASK_SCHEMAS.map(t => t===batchSchema ? adaptiveBatch : t)]
     if (!readOnly && job.typed && workspaceId) internal.push(ADAPTIVE_PERSONAL_TASK)
     const messages = job.native ? [] : history(session,extractUserText)
-    if (job.previousDraft || job.previousReasoning?.size) {
-      messages.splice(Math.max(0,messages.length-1),0,{role:'assistant',
-        source:{kind:'model',provider:route?.provider || 'realtime',model:route?.model || 'adaptive'},
-        content:[...(job.route?.provider===route?.provider && job.route?.model===route?.model ? job.previousReasoning?.values() || [] : []),
-          {type:'text',text:'【已打断的未发送草稿，用户未看到，仅供核对】\n'+(job.previousDraft || '')}]})
-      job.previousDraft = job.previousReasoning = null
+    if (!job.native) for (const m of job.notices || []) messages.push(textMessage('后台通知，仅作证据。'+extractUserText(m)))
+    const draft = job.interrupted
+    if (draft) {
+      const sameModel = route && draft.route?.provider===route.provider && draft.route?.model===route.model
+      const content = sameModel && draft.reasoning ? [...draft.reasoning.values()] : []
+      if (draft.text || content.length) {
+        content.push({type:'text',text:'【已打断的未发送草稿，用户未看到，仅供核对】\n'+(draft.text || '')})
+        messages.splice(Math.max(0,messages.length-1),0,{role:'assistant',
+          source:{kind:'model',provider:route?.provider || 'realtime',model:route?.model || 'adaptive'},content})
+      }
     }
     if (receipts.length && !job.native) {
       const previous = receipts.map(r => [r.name,r.output.length>1800 ? r.output.slice(0,850)+" … "+r.output.slice(-900) : r.output])
@@ -592,7 +606,7 @@ export function createAdaptiveLoop(env) {
           contextManager.recordTurnMessage(sessionId,'user',extractUserText(message))
           if (job.native) job.incoming.push(message)
           else {
-            session.append('user/message',message,{surfaceOp:'append'})
+            appendUserSurfaceMessage(session, message)
             messages.push(message)
           }
         }
@@ -601,7 +615,6 @@ export function createAdaptiveLoop(env) {
       job.records.push(...background.context(notes).map(link=>link.row))
       if (job.native) for (const message of notes) env.appendNotice(message)
       else for (const message of notes) {
-        session.append('user/message',message,{surfaceOp:'append'})
         messages.push(textMessage('后台工具通知，仅作证据。'+extractUserText(message)))
       }
       const hostSchemas = () => readOnly ? [] :
@@ -616,9 +629,10 @@ export function createAdaptiveLoop(env) {
       let native
       if (job.native) {
         if (!selection) return finish(job,'当前没有可用的主模型，请检查模型配置。')
-        const incoming = [...job.incoming,...env.claimAllPendingUserMessages(job.loop.turn,true)]
-        native = await job.native.prepare({signal,selection,incoming,local,host:external,
-          refreshHost:hostSchemas})
+        // Claim once, retain across interrupted hooks, consume on admission.
+        job.incoming.push(...env.claimAllPendingUserMessages(job.loop.turn,true))
+        native = await job.native.prepare({signal,selection,incoming:job.incoming,local,host:external,
+          refreshHost:hostSchemas,draftBefore:job.interrupted?.before})
         if (!live()) return {}
         if (!native) {
           job.blocked = true
@@ -655,6 +669,7 @@ export function createAdaptiveLoop(env) {
       let result
       if (!job.native) job.loop?.inference()
       const start = Date.now()
+      job.interrupted = null
       job.draft = ''
       const reasoning = job.reasoning = new Map()
       job.inferring = true
@@ -857,7 +872,7 @@ export function createAdaptiveLoop(env) {
         const invoke = async (wire,token,onGate) => {
           if (call.invalidArguments || !tools.some(t=>t.name===call.name)) throw Error('未提供该工具或参数无效，未执行。')
           if (call.native) return env.hostTools().execute(wire,token,block=>{image=block},{
-            ...job.native?.execution(),
+            ...job.native?.execution(signal),
             async onApproval() {
               onGate?.()
               if (!live()) throw Error('本轮已取消')

@@ -1741,7 +1741,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     const existingId = room.botCursors?.[bot.id]?.sessionId
     if (existingId) {
       const bound = await store.bindingFor(existingId)
-      if (bound && bound.kind === 'room' && bound.botId === bot.id && bound.workspaceId === scope.workspaceId) {
+      if (bound && bound.kind === 'room' && bound.roomId === room.id && bound.botId === bot.id && bound.workspaceId === scope.workspaceId) {
         if (bound.acp && isAcpBot(bot)) {
           return { sessionId: existingId, acp: true }
         }
@@ -2010,7 +2010,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
           if (!text && endedReason === 'error') {
             return reject(new Error('Bot 执行出错，未生成回复'))
           }
-          resolve({ text: String(text || '').trim(), sessionId })
+          resolve({ text: String(text || '').trim(), sessionId, ...(endedTurn != null && {turn:endedTurn}) })
         } catch (error) {
           reject(error)
         }

@@ -181,6 +181,7 @@ const catalog = Object.freeze([
       type: 'object',
       properties: {
         room_id: { type: 'string', description: '可选群聊 ID，如 room-001' },
+        before_seq: { type: 'number', description: '可选，只读该序号之前的历史消息' },
         limit: { type: 'number', description: '读取条数，默认 20' },
       },
     },
@@ -472,7 +473,7 @@ async function executeTool(name, rawArgs, env) {
         const rooms = service?.rooms?.()
         const targetRoom = args.room_id || roomId
         if (!rooms || !targetRoom) return '当前上下文无关联群聊。'
-        const msgs = await rooms.listMessages(targetRoom, { limit: Number(args.limit) || 20 })
+        const msgs = await rooms.listMessages(targetRoom, { beforeSeq:args.before_seq ?? null, limit: Number(args.limit) || 20 })
         if (!msgs.length) return '群聊暂无消息。'
         return msgs.map((m) => `#${m.seq} [${m.sender?.name || '成员'}] ${m.text}`).join('\n')
       }

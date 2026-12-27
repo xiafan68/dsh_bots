@@ -669,7 +669,7 @@ test('V3 Fast Runtime: 首拍立即回复释放前台 Turn + 后台多步 FAST_T
     // Verify UI Session events:
     // - Turn 1: user's real message + Beat-1 immediate reply
     // - Hop 1 (`<silent/>`): produced ZERO UI turns!
-    // - Turn 2 (Hop 2 proactive speech): opened lazily with `form: 'notice'` + proactive assistant reply!
+    // - Turn 2 (Hop 2 proactive speech): opened lazily with an internal notice + proactive assistant reply!
     const sessionEvents = fastAgent.session.snapshotEvents()
     const turnStarts = sessionEvents.filter((e) => e.type === 'turn/start')
     assert.equal(turnStarts.length, 2, 'Silent Hop 1 must NOT open an empty UI turn; only Beat 1 and Hop 2 open turns')
@@ -681,8 +681,7 @@ test('V3 Fast Runtime: 首拍立即回复释放前台 Turn + 后台多步 FAST_T
 
     const userMsgs = sessionEvents.filter((e) => e.type === 'user/message')
     assert.equal(userMsgs[0].data.source.kind, 'user')
-    assert.equal(userMsgs[1].data.source.kind, 'dsh-bots-realtime')
-    assert.equal(userMsgs[1].data.source.form, 'notice')
+    assert.equal(userMsgs.length, 1)
 
     // Now verify Auto-Ack Safety Net (Call #4 emits tool-call ONLY with empty text):
     await host.ctx.get('sessionController').prompt({
@@ -1024,11 +1023,10 @@ test('私聊主动消息闭环: 慢模型 task_ask_user 主动追问、用户直
     assert.equal(waitingTask.status, 'in_progress', 'Kanban status stays valid 7-lane in_progress')
     assert.equal(waitingTask.waitingUser.question, '导出格式需要默认用 CSV 还是 XLSX？')
 
-    // Verify Bot PROACTIVELY spoke in the private DSH Session using `form: 'notice'` (NOT fake user bubble!)
+    // Verify Bot PROACTIVELY spoke in the private DSH Session using an internal notice (NOT a fake user bubble!)
     const evsAfterAsk = fastAgent.session.snapshotEvents()
     const noticeMsg = evsAfterAsk.find((e) => e.type === 'user/message' && e.data?.source?.kind === 'dsh-bots-realtime')
-    assert.ok(noticeMsg)
-    assert.equal(noticeMsg.data.source.form, 'notice')
+    assert.equal(noticeMsg, undefined)
     const askReply = evsAfterAsk.filter((e) => e.type === 'assistant/message').pop()
     assert.match(askReply.data.message.content[0].text, /CSV/)
     assert.ok(waitingTask.waitingUser.id)
@@ -1500,10 +1498,11 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
       if (!(index in fields)) fields[index] = typeof init === 'function' ? init() : init
       return [fields[index], value => { fields[index] = value }]
     }
+    let editorError = assert.fail
     function renderEditor() {
       cursor = 0
       const tree = exported.__BotDialog({
-        bot: sampleBots[1], workspaces: [], onSaved() {}, onError: assert.fail,
+        bot: sampleBots[1], workspaces: [], onSaved() {}, onError: editorError,
       })
       const nodes = []
       function walk(node) {
@@ -1567,6 +1566,49 @@ test('重启恢复与前端集成: JSONL 事件日志回放、冷重启 restore(
     assert.equal(savedBot.runtime.adaptive.model,'one')
     assert.equal(savedBot.runtime.realtimeMode,'native')
     assert.equal(savedBot.runtime.fastBudget.mode,'force')
+
+    // Legacy model-only records already inherit the DSH route. Switching to
+    // native must not require a provider in a field no longer on the page.
+    const saveButton = () => renderEditor().find(n=>n.tag==='button' && n.children.includes('保存'))
+    const saveEditor = () => saveButton().props.onClick()
+    const input = prefix => renderEditor().find(n=>n.props?.placeholder?.startsWith(prefix))
+    await waitFor(saveButton)
+    fields.length = 0
+    sampleBots[1].runtime = {kind:'realtime',fastModel:{model:'legacy'},slowModel:{model:'legacy'}}
+    field('私聊运行模式').props.onChange({target:{value:'native'}})
+    assert.equal(input('交互模型 Provider'),undefined)
+    assert.equal(input('思考模型 ID').props.value,'')
+    saveEditor()
+    assert.equal(savedBot.runtime.realtimeMode,'native')
+    assert.equal(savedBot.runtime.fastModel,null)
+    assert.equal(savedBot.runtime.slowModel,null)
+    assert.equal(savedBot.runtime.adaptive.provider,'')
+    assert.equal(savedBot.runtime.adaptive.model,'')
+    await waitFor(saveButton)
+
+    fields.length = 0
+    const previous = {provider:'existing',model:'chat',maxTokens:2048,reasoningEffort:'low'}
+    sampleBots[1].runtime = {kind:'realtime',fastModel:previous}
+    input('交互模型 Provider').props.onChange({target:{value:''}})
+    field('私聊运行模式').props.onChange({target:{value:'native'}})
+    saveEditor()
+    assert.deepEqual(savedBot.runtime.fastModel,previous)
+    await waitFor(saveButton)
+    const errors = []
+    editorError = message => errors.push(message)
+    savedBot = null
+    field('主模型 模型 ID').props.onChange({target:{value:'chat'}})
+    saveEditor()
+    assert.match(errors.pop(),/^交互模型/)
+    field('主模型 Provider').props.onChange({target:{value:'test'}})
+    input('思考模型 Provider').props.onChange({target:{value:'test'}})
+    saveEditor()
+    assert.match(errors.pop(),/^思考模型/)
+    assert.equal(savedBot,null)
+    input('思考模型 ID').props.onChange({target:{value:'think'}})
+    saveEditor()
+    assert.equal(savedBot.runtime.adaptive.provider,'test')
+    assert.equal(savedBot.runtime.slowModel.model,'think')
 
   } finally {
     await realtime1?.dispose()
@@ -3856,7 +3898,7 @@ test('工具后台：同批完成通知不抢占正在推理的模型，可再�
   await f.flush()
   assert.equal(f.requests.length,4)
   assert.equal(f.runs.filter(r=>r.name==='job_output').length,2)
-  assert.equal(f.events().filter(e=>e.type==='user/message' && e.data.source.kind==='tool-jobs').length,2)
+  assert.equal(f.events().filter(e=>e.type==='user/message' && e.data.source.kind==='tool-jobs').length,0)
   assert.match(JSON.stringify(f.requests[2].messages),/background job pwsh-1 finished.*background job pwsh-2 finished/)
 })
 
@@ -4008,6 +4050,33 @@ test('原生步骤：空的系统首节点仍受保护，后来的提示更新�
   assert.equal(f.requests[0].messages.filter(m=>m.id==='update').length,1)
 })
 
+test('原生步骤：旧配置缺少调度参数时仍走原生步骤，已挂载会话只热更新同模式设置',async t=>{
+  const f=await nativeFixture(t,async function*(req,n){
+    yield {type:'text-delta',text:'已答复'+n}
+  })
+  // Old records can lack defaults or carry an obsolete nested turnMode.
+  await f.store.write(db=>{
+    db.bots.find(b=>b.id===f.bot.id).runtime={kind:'realtime',realtimeMode:'native',
+      adaptive:{turnMode:'split',provider:'p',model:'current'}}
+  })
+  f.send('第一轮')
+  await f.flush()
+  assert.equal(f.requests.length,1)
+  assert.equal(f.requests[0].model,'current')
+  assert.equal(f.requests[0].reasoningEffort,'medium')
+  await f.store.updateBot(f.bot.id,{runtime:{kind:'realtime',realtimeMode:'native',
+    adaptive:{provider:'p',model:'updated',defaultEffort:'high',interactiveSeconds:0}}})
+  f.send('更新主模型')
+  await f.flush()
+  await f.store.updateBot(f.bot.id,{runtime:{kind:'realtime',realtimeMode:'dual',
+    adaptive:{enabled:false,turnMode:'split',provider:'p',model:'inactive'}}})
+  f.send('沿用已挂载的原生会话')
+  await f.flush()
+  assert.deepEqual(f.requests.map(r=>[r.model,r.reasoningEffort]),[['current','medium'],['updated','high'],['updated','high']])
+  assert.deepEqual(f.replies(),['已答复1','已答复2','已答复3'])
+  assert.deepEqual(f.hooks.filter(([name])=>name==='agent/turn-stopping').map(([,turn])=>turn),[1,2,3])
+})
+
 test('原生步骤：按宿主上下文组装，工具和用量写入当前 step，首轮结束后按真实回执继续',async t=>{
   let release
   const wait=new Promise(r=>{release=r})
@@ -4038,7 +4107,8 @@ test('原生步骤：按宿主上下文组装，工具和用量写入当前 step
     ['turn/start','step/start','tool/call','tool/result','step/end','step/start','step/end','turn/end'])
   assert.equal(log.find(e=>e.type==='tool/result').data.message.toolCallId,'abc')
   assert.deepEqual(log.filter(e=>e.data.usage).map(e=>e.data.usage.inputTokens),[10,20])
-  assert.equal(log.filter(e=>e.type==='user/message'&&e.data.source.kind==='runtime-context').length,1)
+  const runtimeContexts = log.filter(e=>e.type==='user/message'&&e.data.source.kind==='runtime-context')
+  assert.equal(runtimeContexts.length,0)
   assert.deepEqual(f.requests[1].toolHistory,['declared-tools'])
   const messages=JSON.stringify(f.requests[1].messages)
   assert.match(messages,/memory-marker.*检查一下.*runtime-marker.*verified-932.*hook-marker/)
@@ -4160,6 +4230,102 @@ test('原生步骤：工具执行时排队补充不拆散调用与结果，回�
   assert.equal(history[index+1].content[0].text,'checked')
   assert.equal(history[index+2].content[0].text,'进展如何了？')
   assert.equal(history[index+3].content[0].text,'extra-marker')
+  assert.equal(f.events().filter(e=>e.type==='tool/call').length,1)
+})
+
+test('原生步骤：连续插话共用首次 500 毫秒截止时间，草稿排在两条补充之前',async t=>{
+  let streaming=false,release
+  const hold=new Promise(resolve=>{release=resolve})
+  const f=await nativeFixture(t,async function*(req,n){
+    if(n===1) {
+      yield {type:'text-delta',text:'first-draft'}
+      streaming=true
+      await hold
+      yield {type:'text-delta',text:'late-output'}
+    } else yield {type:'text-delta',text:'已合并要求'}
+  })
+  f.send('检查接口')
+  try {
+    await waitFor(()=>streaming)
+    const timers=captureReviews(t,500)
+    f.send('只看配置')
+    f.send('先不修改')
+    assert.equal(timers.length,1)
+    assert.equal(timers[0].cleared,false)
+    assert.equal(f.requests[0].signal.aborted,false)
+    timers[0].fire()
+    assert.equal(f.requests[0].signal.aborted,true)
+    await waitFor(()=>f.replies().includes('已合并要求'))
+  } finally {release()}
+  await f.flush()
+  assert.equal(f.requests.length,2)
+  assert.match(JSON.stringify(f.requests[1].messages),/检查接口.*first-draft.*只看配置.*先不修改/)
+  assert.doesNotMatch(JSON.stringify(f.events()),/first-draft|late-output/)
+  assert.equal(f.events().filter(e=>e.type==='turn/start').length,1)
+})
+
+test('原生步骤：准备续推时再次插话，草稿在首次补充前只传一次，仍属同一轮',async t=>{
+  let streaming=false,preparing=false,release
+  const hold=new Promise(resolve=>{release=resolve})
+  const f=await nativeFixture(t,async function*(req,n){
+    if (n===1) {
+      yield {type:'text-delta',text:'partial-before-feedback'}
+      yield {type:'reasoning-delta',index:1,text:'resume-block'}
+      streaming=true
+      await hold
+      yield {type:'tool-call',id:'obsolete',name:'inspect',args:{}}
+    } else if (n===2) yield {type:'tool-call',id:'check',name:'inspect',args:{}}
+    else yield {type:'text-delta',text:'只核对了配置'}
+  },{config:{interruptMs:0},pre:async({step},next)=>{
+    if (step===2 && !preparing) {preparing=true;await hold}
+    return next()
+  }})
+  try {
+    f.send('核对端口')
+    await waitFor(()=>streaming)
+    f.send('只看后端')
+    await waitFor(()=>preparing)
+    f.send('不要修改')
+    await waitFor(()=>f.replies().includes('只核对了配置'))
+  } finally {release()}
+  await f.flush()
+  assert.equal(f.requests.length,3)
+  const resumed=JSON.stringify(f.requests[1].messages)
+  assert.match(resumed,/核对端口.*resume-block.*partial-before-feedback.*只看后端.*不要修改/)
+  assert.doesNotMatch(JSON.stringify([f.events(),f.requests[2].messages,f.agent.activitySnapshot()]),/partial-before-feedback|resume-block|obsolete/)
+  assert.deepEqual(f.events().filter(e=>e.type==='user/message').map(e=>e.data.content[0].text),['核对端口','只看后端','不要修改'])
+  assert.deepEqual(f.events().filter(e=>e.type==='tool/call').map(e=>e.data.callId),['check'])
+  assert.equal(f.events().filter(e=>e.type==='turn/start').length,1)
+  assert.equal(f.events().filter(e=>e.type==='turn/end').length,1)
+})
+
+test('原生步骤：准备回执时插话，已认领的宿主通知与工具上下文随回执交给新请求',async t=>{
+  let pending=false,release
+  const hold=new Promise(resolve=>{release=resolve})
+  const notice=text=>({id:text,role:'user',source:{kind:'plugin'},content:[{type:'text',text}]})
+  const f=await nativeFixture(t,async function*(req,n){
+    if (n===1) yield {type:'tool-call',id:'read',name:'inspect',args:{}}
+    else yield {type:'text-delta',text:'沿用已取得的结果'}
+  },{execute:async(_call,_signal,_image,step)=>{
+    f.agent.inject(notice('plugin-notice'))
+    step.onContext([notice('tool-context')])
+    return 'read-receipt'
+  },pre:async({step},next)=>{
+    if (step===2 && !pending) {pending=true;await hold}
+    return next()
+  }})
+  try {
+    f.send('查看配置文件')
+    await waitFor(()=>pending)
+    f.send('已有结果够了吗')
+    await waitFor(()=>f.replies().includes('沿用已取得的结果'))
+  } finally {release()}
+  await f.flush()
+  assert.equal(f.requests.length,2)
+  const texts=f.requests[1].messages.flatMap(m=>m.content.map(c=>c.text))
+  for(const marker of ['read-receipt','tool-context','plugin-notice','已有结果够了吗'])
+    assert.equal(texts.filter(text=>text===marker).length,1,marker)
+  assert.deepEqual(f.events().filter(e=>e.type==='user/message').map(e=>e.data.content[0].text),['查看配置文件','已有结果够了吗'])
   assert.equal(f.events().filter(e=>e.type==='tool/call').length,1)
 })
 
@@ -4759,6 +4925,30 @@ test('自适应私聊：普通插话直接交给主模型，允许先查证再�
   await f.flush()
   assert.deepEqual(runs,[1,3])
   assert.deepEqual(f.replies(),['核对完成'])
+})
+
+test('原生步骤：带任务编号的进度插话由主模型结合当前回执回答，不切换到任务卡片',async t=>{
+  let streaming=false,release
+  const hold=new Promise(resolve=>{release=resolve})
+  const f=await nativeFixture(t,async function*(req,n){
+    if(n===1) yield {type:'tool-call',id:'check',name:'inspect',args:{}}
+    else if(n===2) {
+      streaming=true
+      await hold
+      yield {type:'text-delta',text:'旧答复'}
+    } else yield {type:'text-delta',text:'端口已核实'}
+  },{config:{interruptMs:0}})
+  f.send('核对当前项目端口')
+  try {
+    await waitFor(()=>streaming)
+    f.agent.steer('T-0001 进度？')
+    await f.flush()
+  } finally {release()}
+  assert.equal(f.requests.length,3)
+  assert.match(JSON.stringify(f.requests[2].messages),/核对当前项目端口.*verified-932.*T-0001 进度/)
+  assert.equal(f.intent.checks.length,0)
+  assert.deepEqual(f.replies().filter(Boolean),['端口已核实'])
+  assert.equal(f.events().filter(e=>e.type==='turn/start').length,1)
 })
 
 test('原生步骤：后台推理收到普通插话，等待配置的上限后打断，不另调分类模型',async t=>{
@@ -8437,4 +8627,98 @@ test('后台复核：到期核实宿主已完成，补回遗漏通知，迟到�
   assert.match(JSON.stringify(f.requests[2].messages),/build-ok/)
   assert.doesNotMatch(JSON.stringify(f.requests[2].messages),/后台等待已满/)
   assert.equal(f.agent.activitySnapshot().loopId,undefined)
+})
+
+test('群聊 Realtime 同一轮连续插话，首次截止、提前返回、保留草稿、丢弃旧工具与显式停止',async t=>{
+  const dir=await makeTempDir()
+  const store=new BotsStore({dir})
+  const host=createMockDshHost({workspaceDir:dir})
+  const service=createService({ctx:host.ctx,store,storageDir:dir,log:()=>{}})
+  const frames=[],calls=[],pending=[]
+  const rooms=createRoomService({store,service,storageDir:dir,emit:(ev,data)=>frames.push([ev,data])})
+  service.setRoomService(rooms)
+  const rt=createRealtimeRuntime({ctx:host.ctx,store,service,storageDir:dir,
+    llmStream:async function* (req) {
+      calls.push(req)
+      if (calls.length%2) {
+        yield {type:'reasoning-delta',text:'保留的推理摘要'}
+        yield {type:'text-delta',text:'未发送的内容'}
+        yield {type:'tool-call',name:'fast_room_read',args:{}}
+        await new Promise(resolve=>pending.push(resolve))
+        yield {type:'text-delta',text:'迟到的文字'}
+      } else yield {type:'text-delta',text:'新结论'}
+    }})
+  service.setRealtimeRuntime(rt)
+  t.after(async()=>{pending.forEach(fn=>fn());await rt.dispose();await rm(dir,{recursive:true,force:true})})
+  const bot=await store.createBot({name:'甲',workspaceId:'ws-main',runtime:{kind:'realtime',fastModel:{provider:'p',model:'fast'}}})
+  const room=await store.createRoom({title:'讨论',botIds:[bot.id]})
+  const send=text=>rooms.postUserMessage(room.id,{sender:{kind:'human',id:'u',name:'我'},text:'@甲 '+text})
+  const first=await send('比较 A B')
+  await waitFor(()=>pending.length===1)
+  const start=Date.now()
+  await send('只看七天')
+  await new Promise(r=>setTimeout(r,260))
+  assert.equal(calls[0].signal.aborted,false)
+  const latest=await send('进度怎么样')
+  await first.dispatchPromise
+  assert.ok(Date.now()-start<740)
+  assert.equal(calls[0].signal.aborted,true)
+  assert.equal(calls.length,2)
+  const prompt=JSON.stringify(calls[1].messages)
+  for (const s of ['比较 A B','只看七天','进度怎么样','保留的推理摘要','未发送的内容']) assert.ok(prompt.includes(s),s)
+  assert.equal((await rooms.listMessages(room.id)).at(-1).replyTo,latest.message.id)
+  pending[0]()
+  const second=await send('比较成本')
+  await waitFor(()=>pending.length===2)
+  await send('按周计算')
+  pending[1]()
+  await second.dispatchPromise
+  assert.equal(calls[2].signal.aborted,false)
+  const stop=await send('比较风险')
+  await waitFor(()=>pending.length===3)
+  await rooms.stopBot(room.id,bot.id)
+  await stop.dispatchPromise
+  pending[2]()
+  await new Promise(r=>setTimeout(r,40))
+  assert.deepEqual((await rooms.listMessages(room.id)).filter(m=>m.sender.kind==='bot').map(m=>m.text),['新结论','新结论'])
+  assert.doesNotMatch(JSON.stringify(frames),/未发送的内容|保留的推理摘要|迟到的文字/)
+  assert.equal(calls.length,5)
+})
+
+test('群聊工具返回后插话会带回原目标和回执，旧续步不重复执行',async t=>{
+  const dir=await makeTempDir()
+  const host=createMockDshHost({workspaceDir:dir})
+  const store=new BotsStore({dir})
+  const service=createService({ctx:host.ctx,store,storageDir:dir,log:()=>{}})
+  const rooms=createRoomService({store,service,storageDir:dir})
+  service.setRoomService(rooms)
+  const calls=[]
+  let release
+  const rt=createRealtimeRuntime({ctx:host.ctx,store,service,storageDir:dir,
+    llmStream:async function* (req) {
+      calls.push(req)
+      if (calls.length===1) {
+        yield {type:'text-delta',text:'我先回看。'}
+        yield {type:'tool-call',name:'fast_room_read',args:{limit:1}}
+      } else if (calls.length===2) {
+        yield {type:'text-delta',text:'暂存正文'}
+        await new Promise(resolve=>{release=resolve})
+        yield {type:'tool-call',name:'fast_room_read',args:{limit:5}}
+      } else yield {type:'text-delta',text:'只看第二项'}
+    }})
+  service.setRealtimeRuntime(rt)
+  t.after(async()=>{release?.();await rt.dispose();await rm(dir,{recursive:true,force:true})})
+  const bot=await store.createBot({name:'甲',workspaceId:'ws-main',runtime:{kind:'realtime',fastModel:{provider:'p',model:'fast'}}})
+  const room=await store.createRoom({title:'讨论',botIds:[bot.id]})
+  const send=text=>rooms.postUserMessage(room.id,{sender:{kind:'human',id:'u',name:'我'},text:'@甲 '+text})
+  await (await send('对比三种观点')).dispatchPromise
+  await waitFor(()=>release)
+  await (await send('进度怎么样')).dispatchPromise
+  assert.equal(calls[1].signal.aborted,true)
+  release()
+  await rt.eventBus.flush('room:'+room.id+':'+bot.id)
+  assert.equal(calls.length,3)
+  const content=JSON.stringify(calls[2].messages)
+  for (const part of ['暂存正文','fast_room_read','对比三种观点','进度怎么样']) assert.ok(content.includes(part),part)
+  assert.deepEqual((await rooms.listMessages(room.id)).filter(m=>m.sender.kind==='bot').map(m=>m.text),['我先回看。','只看第二项'])
 })

@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
+import { appendUserSurfaceMessage, isStoredSkillNotice } from './session-visibility.mjs'
 
 // The desktop loads external plugins from a different node_modules tree. Use
 // the running host's packages (in particular its Cordis scope/dispatch keys).
@@ -72,7 +73,7 @@ export function createNativeStep(agent,ctx,loop) {
     createSystemMessage,markAgentLoopRequest} = hostPackage(ctx,'llm')
   const events = agentEvents(scope,agent)
   const extra = []
-  let capture, recovery, route, pendingUsage
+  let capture, recovery, route, pendingUsage, latestContextSections, latestContextMessage
   function account(usage) {
     if (!usage) return
     if (!pendingUsage) { pendingUsage = {...usage}; return }
@@ -85,10 +86,13 @@ export function createNativeStep(agent,ctx,loop) {
     pendingUsage = undefined
     return total
   }
-  const contexts = () => session.deriveMessages().findLast(m=>m.source?.kind==='runtime-context')?.source.sections
+  // Request context belongs to this loop. DSH projects every persisted
+  // user/message onto the chat surface, including plugin notifications.
+  const notices = []
+  let contextAnchor
   function snapshot(assembly) {
     const sections = renderContextSections(assembly)
-    if (isDeepStrictEqual(sections,contexts() ?? [])) return
+    if (isDeepStrictEqual(sections,latestContextSections ?? [])) return
     const text = sections.map(s=>s.text).join('\n\n').replace(/<\/system-reminder\s*>/gi,'<\\/system-reminder>')
     return createUserMessage({source:{kind:'runtime-context',form:'snapshot',sections},
       content:[{type:'text',text:'<system-reminder>\nCurrent session context. This supersedes earlier snapshots.\n'+text+'\n</system-reminder>'}]})
@@ -125,7 +129,7 @@ export function createNativeStep(agent,ctx,loop) {
     if (!isDeepStrictEqual(context,session.requestContext())) session.append('request/context',context)
   }
 
-  async function prepare({signal,selection,incoming,local,host,refreshHost}) {
+  async function prepare({signal,selection,incoming,local,host,refreshHost,draftBefore}) {
     signal.throwIfAborted()
     loop.closeStep()
     const pos = {turn:loop.turn,step:loop.nextStep}
@@ -136,13 +140,17 @@ export function createNativeStep(agent,ctx,loop) {
     const context = {...assembleContextFor(agent,signal),modelSelection}
     let assembly = await prompt.assemble({...context,toolStep:capture})
     signal.throwIfAborted()
-    const messages = [...incoming,...extra.splice(0)]
+    // A pre-step hook may be interrupted while it compresses history.
+    // Consume the attached tool context only after the request is admitted.
+    const extraCount = extra.length
+    const messages = [...incoming,...extra]
     const proposal = snapshot(assembly)
     const decision = await events.waterfall('agent/pre-step',{...pos,messages,signal,modelSelection},
       async()=>({kind:'enter',messages:proposal ? [...messages,proposal] : messages}))
     signal.throwIfAborted()
     if (decision?.kind==='reject') return null
     if (decision?.kind!=='enter' || !Array.isArray(decision.messages)) throw Error('Invalid pre-step decision')
+    const proposedContext = decision.messages.findLast(message => message?.source?.kind === 'runtime-context' && message.source.form === 'snapshot')
     // The Harness can restore scoped tools in pre-step on resume. Refresh
     // the execution snapshot and model declarations together, without
     // replaying hooks or widening a read-only request.
@@ -152,6 +160,7 @@ export function createNativeStep(agent,ctx,loop) {
         host = current
         capture = ToolStep.capture(registry,agent)
         assembly = await prompt.assemble({...context,toolStep:capture})
+        signal.throwIfAborted()
         signal.throwIfAborted()
       }
     }
@@ -163,6 +172,11 @@ export function createNativeStep(agent,ctx,loop) {
       throw Error('DSH changed the selected route during request preparation')
     const prepared = await llm.prepareCall(config,signal)
     signal.throwIfAborted()
+    extra.splice(0,extraCount)
+    if (proposedContext) {
+      latestContextSections = proposedContext.source.sections
+      latestContextMessage = proposedContext
+    }
     const refreshed = snapshot(prompt.refreshContext(assembly,context))
     const updates = assembly.systemUpdates(false)
     const persist = updates.length>0 && canPersistSystem(session)
@@ -172,13 +186,17 @@ export function createNativeStep(agent,ctx,loop) {
       else requestSystems.push(message)
     }
     for (const m of decision.messages) {
-      if (m.source?.kind!=='runtime-context') session.append('user/message',m,append)
+      if (m.source?.kind === 'runtime-context' && m.source.form === 'snapshot') continue
+      if (appendUserSurfaceMessage(session, m) === null) notices.push(m)
     }
-    if (refreshed) session.append('user/message',refreshed,append)
+    if (refreshed) {
+      latestContextSections = refreshed.source?.sections
+      latestContextMessage = refreshed
+    }
     const allowed = new Set(host.map(t=>t.name))
     const tools = [...local,...assembly.tools.filter(t=>allowed.has(t.name))]
     header(prepared.config,prepared,tools,decision.startsRequestSeries===true)
-    const history = pairResults(session.deriveMessages())
+    const history = pairResults(session.deriveMessages().filter(m => !isStoredSkillNotice(m) && !['runtime-context','dsh-bots-realtime','tool-jobs'].includes(m.source?.kind)))
     const toolHistory = session.toolHistory()
     // Realtime-only guidance and interrupted drafts last for this request.
     // Durable model history (including plugin compaction) comes from DSH.
@@ -192,6 +210,12 @@ export function createNativeStep(agent,ctx,loop) {
       dispatched = true
       const [instruction,...transient] = messages
       const input = [...requestSystems,...history]
+      if (latestContextMessage) {
+        contextAnchor ??= input.findLast(m => m.role === 'user')?.id
+        const index = input.findIndex(m => m.role === 'user' && m.id === contextAnchor)
+        input.splice(index < 0 ? input.length : index + 1, 0, latestContextMessage)
+      }
+      input.push(...notices)
       if (instruction?.role==='system') {
         const system = createSystemMessage(instruction.content[0].text)
         let index = 0
@@ -201,8 +225,9 @@ export function createNativeStep(agent,ctx,loop) {
       for (const m of transient) {
         if (m.role==='assistant') {
           // Interrupted drafts must not be mistaken for a provider prefill.
-          const lastUser = input.findLastIndex(item=>item.role==='user' && item.source?.kind==='user')
-          input.splice(lastUser<0 ? Math.max(0,input.length-1) : lastUser,0,createAssistantMessage(m))
+          const firstFeedback = draftBefore ? input.findIndex(item=>item.role==='user' && item.id===draftBefore) : -1
+          const before = firstFeedback>=0 ? firstFeedback : input.findLastIndex(item=>item.role==='user' && item.source?.kind==='user')
+          input.splice(before<0 ? Math.max(0,input.length-1) : before,0,createAssistantMessage(m))
         } else input.push(createUserMessage({content:m.content,source:{kind:'dsh-bots-realtime',form:'notice'}}))
       }
       const request = markAgentLoopRequest(Object.freeze({...call.config,
@@ -249,6 +274,8 @@ export function createNativeStep(agent,ctx,loop) {
     recovery = undefined
   }
   return {prepare,beginBatch,startCall,settle,recover,takeUsage,
-    execution:()=>({toolStep:capture,onContext:messages=>extra.push(...messages)}),
+    execution:signal=>({toolStep:capture,onContext:messages=>{
+      if (!signal.aborted) extra.push(...messages)
+    }}),
     stopping:signal=>events.serial('agent/turn-stopping',{turn:loop.turn,signal})}
 }

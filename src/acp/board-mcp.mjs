@@ -130,6 +130,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         room_id: { type: 'string', description: '群聊 ID，留空则读当前关联群聊' },
+        before_seq: { type: 'number', description: '可选，只读该序号之前的历史消息' },
         limit: { type: 'number', description: '最多返回条数，默认 30' },
       },
     },

@@ -793,6 +793,7 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
     roles: ['orchestrator', 'worker'],
     parameters: {
       room_id: { type: 'string', description: '群聊 ID，例如 room-001；留空时尝试读取当前会话/任务关联的群聊' },
+      before_seq: { type: 'number', description: '可选，只读该序号之前的历史消息' },
       limit: { type: 'number', description: '最多返回几条消息，默认 30' },
     },
     async run({ args, sessionId, store, service }) {
@@ -810,7 +811,7 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
       if (!roomId) return '请提供 room_id，当前会话没有关联群聊。'
       const room = await store.getRoom(roomId)
       if (!room) return `群聊 ${roomId} 不存在。`
-      const msgs = await rooms.listMessages(roomId, { limit: Number(args.limit) || 30 })
+      const msgs = await rooms.listMessages(roomId, { beforeSeq:args.before_seq ?? null, limit: Number(args.limit) || 30 })
       if (!msgs.length) return `群聊「${room.title}」暂无消息。`
       return `【群聊 · ${room.title} (${room.id})】\n` +
         msgs.map((m) => `#${m.seq} [${m.sender?.name || '成员'}] ${m.text}`).join('\n')

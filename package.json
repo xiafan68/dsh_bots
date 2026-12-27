@@ -45,6 +45,8 @@
     "docs/realtime-experiments.md",
     "docs/realtime-supervisor.md",
     "docs/realtime-adaptive.md",
+    "docs/realtime-reference.md",
+    "docs/realtime-agent.html",
     "docs/optimization",
     "scripts/eval-realtime.mjs",
     "scripts/eval-memory.mjs",

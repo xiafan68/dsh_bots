@@ -6,7 +6,10 @@
 | --- | --- | --- |
 | [记忆提炼与评测](memory-review.md) | 会话切分、证据复核、历史回放结果和复测步骤 | 想了解哪些内容会被记住或改进提示词的人 |
 | [Bots 优化方案](optimization/README.md) | 六个优化方向的现状、目标、边界和验收场景 | 规划、实现或验证 Realtime Bot 与 Coding Harness 改进的人 |
-| [Realtime Bot 运行图解](realtime-agent.html) | Realtime Bot 原生 Agent Loop 的交互时间线、工具回执、插话提醒与后台等待。下载或在本地用浏览器打开 | 想看懂聊天与后台工作如何协同的人 |
+| [DSH 0.3.0 系列 Agent Loop 图解](dsh-agent-loop.html) | 按 0.3.0-rc.5 源码演示模型切换、工具调用、请求重试和消息退回，附插件扩展示例 | 想理解 DSH 默认循环或编写插件的人 |
+| [Realtime Bot 运行图解](realtime-agent.html) | 用一次端口检查演示 Realtime Bot 与 DSH Agent 如何配合，可在浏览器切换插话、等待和停止场景 | 想看懂聊天与后台工作如何协同的人 |
+| [DSH 原生 Loop](realtime-adaptive.md) | 整体流程、两步推理时序和打断后的恢复路径 | 想了解 Bot 与 DSH 如何配合的人 |
+| [原生模式配置与运行规则](realtime-reference.md) | 模型选择、调度参数、后台等待、工具审批和插件接口 | 想调整配置或核对执行细节的人 |
 | [requirements.md](requirements.md) | 需求文档（草案 v0.2）：要解决什么问题、边界在哪、参考了哪个实现 | 想知道「为什么长这样」的人 |
 | [implementation-notes.md](implementation-notes.md) | 实现笔记 v1：这一版怎么搭的、踩过哪些坑、下一轮从哪接 | 接手维护代码的人 |
 | [verification.md](verification.md) | 端到端验证记录：真实宿主 + 独立 CLI 实例 + headless Chrome 的实测过程与截图 | 想确认「真的能跑」的人 |

@@ -942,6 +942,8 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
           const messages = await rooms.listMessages(roomId, {
             limit: Number(url.searchParams.get('limit') || 100),
             afterSeq: Number(url.searchParams.get('afterSeq') || 0),
+            beforeSeq: url.searchParams.get('beforeSeq'),
+            botId: url.searchParams.get('botId'),
           })
           return sendJson(res, 200, { messages, progress: rooms.activeProgress(roomId) })
         }
@@ -952,7 +954,7 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
               sender: actor,
               text: asString(body.text),
               mentions: body.mentions,
-              replyTo: body.replyTo,
+              replyTo: body.replyTo, genui:body.genui === true, action:body.action === true,
             })
             return sendJson(res, 201, { message, triggeredBotIds })
           } catch (error) { return sendJson(res, 400, { error: error.message }) }

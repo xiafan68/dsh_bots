@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>让强模型跟上交互节奏 · DSH Realtime Bot 架构评审</title>
+<style>
+:root{--ink:#142942;--text:#354c64;--muted:#586d83;--line:#dbe4ea;--ice:#f3f7fb;--blue:#2055c9;--bluebg:#e9f0ff;--green:#007861;--greenbg:#def5eb;--purple:#7045ad;--purplebg:#f1eafe;--rust:#a34313;--orangebg:#fff0e2;--mono:Consolas,"Cascadia Code",monospace}
+*{box-sizing:border-box}
+html{scroll-padding-top:88px}
+body{margin:0;background:#fbfcfe;font:16px/1.77 "Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif;color:var(--text)}
+h1,h2,h3,h4,p,figure,ol,ul,pre,dl,dd{margin:0}
+h1,h2,h3,h4,th,summary,strong,b{color:var(--ink)}
+h1,h2,h3{line-height:1.32;letter-spacing:-.025em;text-wrap:pretty}
+h1{font-size:clamp(33px,4.35vw,58px);margin:12px 0 15px;font-weight:750}
+h2{font-size:clamp(25px,3vw,35px);margin:8px 0 12px}
+h3{font-size:20px}
+p+p{margin-top:10px}
+a{color:var(--blue);text-decoration-thickness:1px;text-underline-offset:4px}
+a:hover{text-decoration:underline}
+button,select,textarea,input{font:inherit;color:inherit}
+button,summary,select,input[type=radio],input[type=range]{cursor:pointer}
+button{background:transparent;border:0;padding:0}
+button:hover{color:var(--blue)}
+:focus-visible{outline:3px solid #d78f2b;outline-offset:3px}
+code,.mono,.eyebrow,output,.index,.axis{font-family:var(--mono);font-variant-numeric:tabular-nums}
+code{font-size:.94em;color:#1d4b91;overflow-wrap:anywhere}
+.wrap{width:min(1100px,91%);margin-inline:auto}
+header{position:sticky;top:0;z-index:20;background:#fffffffa;border-bottom:1px solid var(--line)}
+.row,nav,.brand,header .wrap,.actions,.controls,.tabs,.prompt,.hint,.legend{display:flex;align-items:center}
+header .wrap,.between,.actions{justify-content:space-between;gap:16px}
+header .wrap{min-height:66px}
+.brand{gap:10px;text-decoration:none;font-size:17px;font-weight:700;color:var(--ink);white-space:nowrap}
+.brand svg{width:31px;height:31px}
+nav{gap:24px;font-size:14px;font-weight:600}
+nav a{color:var(--muted);text-decoration:none;white-space:nowrap}
+nav a.current{color:var(--blue)}
+.pill{display:inline-block;font-size:13px;font-weight:600;line-height:1.6;border-radius:7px;padding:3px 9px;background:var(--ice);color:var(--muted)}
+.blue{color:var(--blue);background:var(--bluebg)}
+.green{color:var(--green);background:var(--greenbg)}
+.purple{color:var(--purple);background:var(--purplebg)}
+.amber{color:var(--rust);background:var(--orangebg)}
+.eyebrow{font-weight:700;color:var(--blue);font-size:14px;letter-spacing:.075em}
+.intro{padding:48px 0 28px}
+.intro .row{gap:14px}
+.lead{font-size:18px;max-width:870px;line-height:1.8}
+.panel{border:1px solid #d4dfe8;border-radius:18px;overflow:hidden;background:white;box-shadow:0 7px 24px #12356706}
+.tabs{gap:7px;padding:15px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+.tabs button,.btn{font-size:15px;font-weight:600;border-radius:9px;padding:8px 16px}
+.tabs button:hover,.btn:hover{background:var(--ice)}
+.tabs button[aria-pressed=true],.btn.primary{background:var(--blue);color:white}
+.btn.primary:hover{background:#1744ac}
+.btn{border:1px solid #d4dfe8;color:var(--ink);background:white;white-space:nowrap}
+.btn.primary{border-color:var(--blue)}
+.tabs .note{margin-left:auto}
+.note,small{color:var(--muted);font-size:14px;line-height:1.7}
+.prompt{gap:12px;padding:20px 26px 12px;font-size:18px;line-height:1.55}
+.prompt span{flex:none}
+.plot{padding:0 26px 20px}
+.grid{display:grid;grid-template-columns:109px repeat(4,minmax(0,1fr));align-items:center;position:relative}
+.axis{text-align:center;color:var(--muted);font-size:13px;margin:5px 0 7px}
+.lane{font-size:14px;border-top:1px solid #e9eff4;min-height:58px;isolation:isolate}
+.lane:before{content:"";position:absolute;left:109px;right:0;top:0;bottom:0;background:linear-gradient(90deg,#dfe6ee 1px,transparent 1px) 0 0 / 25% 100%,radial-gradient(circle,#ebeff5 1px,transparent 1.1px) 0 0/11px 11px;border-right:1px solid #dfe6ee;z-index:-1}
+.key{font-weight:600;display:flex;align-items:center;gap:9px;line-height:1.4}
+.key:before{content:"";display:block;width:9px;height:9px;border-radius:3px;background:currentColor;flex:none}
+.block{margin:5px 7px;min-height:40px;padding:5px 7px;line-height:1.4;font-weight:600;display:flex;align-items:center;justify-content:center;text-align:center;border-radius:7px;position:relative;border:1px solid transparent;font-size:14px}
+.block.draft{border:1px dashed currentColor}
+.block.pick{border-color:currentColor;box-shadow:0 0 0 2px white,0 0 0 3px currentColor}
+.block:hover{filter:saturate(1.25);border-color:currentColor}
+.axis button{padding:5px;color:var(--muted);border-radius:6px}
+.axis button[aria-pressed=true]{color:var(--blue);font-weight:bold;background:var(--bluebg)}
+.caption{background:#f2f6fc;padding:18px 26px;gap:18px;display:grid;grid-template-columns:auto 1fr auto;align-items:center;min-height:119px;border-top:1px solid var(--line)}
+.index{color:var(--blue);font-size:15px;font-weight:700}
+.caption p{font-size:15px;margin-top:4px;line-height:1.6}
+.caption .controls{gap:8px}
+.controls button{padding:6px 13px}
+.summary{margin-top:18px;display:grid;grid-template-columns:repeat(3,1fr);gap:24px;font-size:14px}
+.summary b{display:block;font-size:16px;margin-bottom:4px}
+section+section{margin-top:66px;padding-top:48px;border-top:1px solid var(--line)}
+.sectionTop{margin-bottom:24px;max-width:940px}
+.duo,.tri{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+.tri{grid-template-columns:repeat(3,minmax(0,1fr))}
+.box{border:1px solid var(--line);border-radius:14px;background:white;padding:23px}
+.box h3{margin:10px 0 12px}
+.box p,.box li,.links{font-size:15px}
+.box .links{margin-top:14px}
+.hint{align-items:flex-start;gap:14px;margin:20px 0 30px;padding:17px 20px;border-radius:10px;background:var(--bluebg);font-size:15px}
+.hint strong{white-space:nowrap;color:#184387}
+.hint.warn{background:#fff4e8}
+.hint.warn strong{color:var(--rust)}
+.sub{margin:32px 0 16px;font-size:22px}
+table{width:100%;border-collapse:collapse;text-align:left;font-size:15px;line-height:1.65}
+td,th{vertical-align:top;padding:15px 16px}
+th{background:var(--ice);font-size:14px}
+td{border-top:1px solid var(--line)}
+td:first-child{width:19%;color:var(--ink);font-weight:600}
+tr.rec td{background:#f0f9f6}
+td .pill{margin-top:6px}
+.after{margin-top:14px}
+details{border:1px solid var(--line);border-radius:12px;background:white;margin-top:12px;padding:15px 20px}
+summary{font-weight:600}
+details p,details li{font-size:15px}
+details[open] summary{margin-bottom:10px}
+ul,ol{padding-left:21px}
+li+li{margin-top:7px}
+.flow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--line);border-radius:15px;overflow:hidden;background:white}
+.flow>div{padding:20px 18px;position:relative}
+.flow>div+div{border-left:1px solid var(--line)}
+.flow>div+div:before{content:"→";position:absolute;left:0;top:30px;transform:translate(-50%,-50%);color:var(--blue);background:white;font-weight:bold}
+.flow b{display:block;margin:9px 0 5px}
+.flow p{font-size:14px}
+.dark{background:var(--ink);color:#d5e5fa;border-radius:14px;padding:22px 24px;margin:18px 0}
+.dark h3,.dark b,.dark strong{color:white}
+.dark p{margin-top:10px;font-size:15px}
+.dark code{color:#92ebd3}
+.lab{display:grid;grid-template-columns:38% 1fr}
+.sliders{background:#f5f8fc;padding:24px;border-right:1px solid var(--line)}
+.sliders label{font-size:14px;display:block;margin-top:17px}
+.sliders input{display:block;margin:9px 0 0;accent-color:var(--blue);width:100%}
+.sliders output{color:var(--blue);font-weight:bold;font-size:15px}
+.linkbtn{color:var(--blue);font-size:14px;font-weight:600}
+.readout{padding:24px 28px}
+.big{font:700 37px/1.5 var(--mono);color:var(--green);display:block}
+.barrow{margin:18px 0;font-size:14px}
+.track{margin-top:5px;background:var(--ice);border-radius:5px;overflow:hidden;height:14px}
+.fill{height:100%;transition:width .15s;border-radius:5px}
+.math{border-top:1px solid var(--line);padding-top:14px;margin-top:20px}
+fieldset{border:0;border-bottom:1px solid var(--line);padding:0 0 17px;margin:0 0 16px;min-width:0}
+legend{font-weight:600;color:var(--ink);margin-bottom:8px;padding:0}
+.options{display:flex;gap:10px 24px;flex-wrap:wrap}
+.options label{display:flex;align-items:center;gap:7px;cursor:pointer;font-size:15px}
+input[type=radio]{width:16px;height:16px;accent-color:var(--blue);margin:0}
+textarea{width:100%;border:1px solid var(--line);padding:10px 12px;border-radius:9px;background:#fafcff;font-size:15px;resize:vertical;min-height:72px}
+#draft{white-space:pre-wrap;font-size:15px;margin:8px 0 15px}
+#copyState{color:var(--green);font-size:14px}
+.references{margin-top:42px}
+.references li{font-size:14px}
+footer{font-size:14px;color:var(--muted);padding:25px 0 45px;margin-top:40px;border-top:1px solid var(--line)}
+@media(max-width:900px){
+nav{gap:15px}
+.tri{grid-template-columns:1fr}
+body{font-size:15px}
+.tabs .note{width:100%;margin:3px 0 0 10px}
+.flow{grid-template-columns:1fr 1fr}
+.flow>div:nth-child(3){border-left:0}
+.flow>div:nth-child(3):before{display:none}
+.flow>div:nth-child(n+3){border-top:1px solid var(--line)}
+.lab{grid-template-columns:41% 1fr}
+.tabs button{padding:8px 12px}
+}
+@media(max-width:740px){
+header .wrap{display:block;padding:10px 0 9px}
+.brand{font-size:16px}
+.brand svg{width:25px;height:25px}
+nav{justify-content:space-between;gap:5px;font-size:13px;margin-top:7px}
+html{scroll-padding-top:103px}
+.intro{padding:29px 0 20px}
+.lead{font-size:16px}
+.prompt{padding:16px 13px 10px;align-items:flex-start;font-size:16px;gap:8px}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:10px}
+.tabs button{font-size:14px;padding:7px 4px}
+.tabs .note{margin:4px 0 0;grid-column:1/-1;text-align:center;font-size:12px}
+.plot{padding:0 10px 12px}
+.grid{grid-template-columns:57px repeat(4,minmax(0,1fr))}
+.key{font-size:12px;gap:3px}
+.key:before{display:none}
+.lane{min-height:67px}
+.lane:before{left:57px}
+.block{margin:5px 3px;font-size:12px;font-weight:500;line-height:1.42;padding:4px 3px;min-height:48px}
+.caption{grid-template-columns:1fr auto;gap:7px;padding:13px 16px}
+.caption>div:nth-child(2){grid-column:1/-1;grid-row:2}
+.caption .controls{grid-row:1;grid-column:2}
+.caption p,.hint{font-size:14px}
+.summary,.duo,.lab{grid-template-columns:1fr;gap:14px}
+.summary b{display:inline;margin-right:8px;font-size:14px}
+section+section{margin-top:40px;padding-top:30px}
+.box,.dark,.sliders,.readout{padding:17px}
+.hint,.actions{display:block}
+.hint strong{display:block;margin-bottom:5px}
+table,tbody,tr,td{display:block}
+thead{display:none}
+td{padding:5px 14px;border:0;font-size:14px}
+td:first-child{width:auto;font-size:16px;padding:14px 14px 6px}
+td:not(:first-child):before{content:attr(data-label) "　";font-size:13px;font-weight:600;color:var(--muted)}
+tr+tr{border-top:1px solid var(--line)}
+td:last-child{padding-bottom:15px}
+td .pill{margin:0 0 0 5px}
+td br{display:none}
+.flow{grid-template-columns:1fr}
+.flow>div{padding:14px 16px}
+.flow>div+div{border-left:0;border-top:1px solid var(--line)}
+.flow>div+div:before{display:none}
+.flow b{display:inline;margin-left:9px}
+.flow p{margin-top:5px}
+.sliders{border-right:0;border-bottom:1px solid var(--line)}
+.actions .controls{margin-top:12px}
+.options{display:grid;gap:12px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media print{header{position:static}nav,.btn,.linkbtn,.caption .controls{display:none}body{font-size:12px;background:white}.wrap{width:98%}section+section{margin-top:20px;padding-top:15px}.panel,.box,details,tr,.flow{break-inside:avoid}*{print-color-adjust:exact}details:not([open])>*:not(summary){display:block}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+<a class="brand" href="#demo"><svg viewBox="0 0 32 32" fill="none" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#2055c9"/><path d="M6 11h7c5 0 5 10 10 10h3M6 21h7c5 0 5-10 10-10h3" stroke="#fff" stroke-width="2.4"/><circle cx="25" cy="11" r="3" fill="#8bf0d0"/></svg>DSH <span style="font-weight:400;color:var(--muted)">/ Realtime Bot</span></a>
+<nav aria-label="评审导航"><a href="#demo" class="current">场景推演</a><a href="#routes">路线对比</a><a href="#protocol">执行协议</a><a href="#lab">收益试算</a><a href="#decision">确认方案</a></nav>
+</div></header>
+<main class="wrap">
+<section id="demo">
+<div class="intro">
+<div class="row"><span class="eyebrow">架构评审 &nbsp; / &nbsp; REALTIME</span><span class="pill amber">提案 · 尚未实施</span></div>
+<h1>让强模型跟上交互节奏</h1>
+<p class="lead">建议保留一个 DSH 原生循环。强模型用低思考档完成明确的现场操作，遇到需要判断的步骤就升档。先把能并行的取证做好，再考虑让小模型提前准备候选。</p>
+</div>
+<div class="panel">
+<div class="tabs" id="scenes" role="group" aria-label="选择场景">
+<button aria-pressed="true">现场改界面</button><button aria-pressed="false">排查跨端故障</button><button aria-pressed="false">用户中途改口</button><button aria-pressed="false">写入前纠错</button>
+<span class="note">选择步骤看依据 · 横轴表示顺序，不代表耗时</span>
+</div>
+<div class="prompt"><span class="pill blue">用户</span><strong id="request"></strong></div>
+<div class="plot" id="plot"></div>
+<div class="caption" aria-live="polite"><span class="index" id="number"></span><div><strong id="headline"></strong><p id="explain"></p></div>
+<div class="controls"><button class="btn" id="prev" aria-label="上一步">←</button><button class="btn primary" id="next">下一步 →</button></div></div>
+</div>
+<div class="summary">
+<div><b>首个有效动作</b>从收到消息算到正确操作生效，单列首条有证据的答复。固定“收到”不计入。</div>
+<div><b>复杂任务的交付质量</b>与全程强模型高档做同题对照。核实最终状态、约束和交付归属，不能只看工具成功。</div>
+<div><b>用户随时接管</b>新消息立即冻结旧提交。默认 500 ms 是旧推理的最长宽限期，用户看到答复还需新推理时间。</div>
+</div>
+</section>
+
+<section id="routes">
+<div class="sectionTop"><div class="eyebrow">01 / 现状与取舍</div>
+<h2>哪一段时间最值得省？</h2>
+<p>现场操作常要反复看、选、做、再看。每轮都会付出准备上下文、等待模型和执行工具的时间。复杂任务还多了一项代价，第一步选错以后，后续调用可能全部成功，却在做错事。</p></div>
+<div class="duo">
+<article class="box"><span class="pill">已有 · 默认双模型</span><h3>Fast + Slow</h3>
+<p>Fast 管现场，能连续操作。通过 <code>fast_attention</code> 或宿主事件唤起 Slow。主管能给建议、答复、叫停相应操作或决定正式派单，执行任务另有会话。</p>
+<p><b>长处</b>　独立交付、任务归属、长工作与现场分离。已有按需并行，普通对话可以省掉 Slow。</p>
+<p><b>缺口</b>　Fast 没察觉误解且工具都成功时，主管可能没有及时介入。操作已经发出，迟到的纠正也无法回滚。</p>
+<div class="links"><a href="realtime-supervisor.md">主管协议</a> · <a href="../src/realtime/supervisor.mjs">主管队列</a> · <a href="../src/realtime/fast-budget.mjs">执行预算</a></div></article>
+<article class="box"><span class="pill blue">已有 · 私聊与工作区</span><h3>Adaptive / DSH 原生 Loop</h3>
+<p>同一个主循环在每步准备会话与工具。默认 Medium，8 秒内连续交互用 Low。模型可以主动要求 High，失败和无进展等统计也能触发下一次复核。</p>
+<p><b>长处</b>　共享现场、回执、审批和打断语义。可把强模型本身当主模型，省去转述与交接。</p>
+<p><b>缺口</b>　输入间隔不能说明问题难度。当前升档主要改变同一模型的请求参数，弱模型的 High 不保证够强。</p>
+<div class="links"><a href="realtime-adaptive.md">原生流程</a> · <a href="../src/realtime/adaptive-config.mjs">chooseEffort</a> · <a href="../src/realtime/adaptive-loop.mjs">think / executeBatch</a></div></article>
+</div>
+<div class="hint warn"><strong>项目里的反例</strong><div><a href="realtime-experiments.md">历史试验四</a>里，9 项首步选择都符合预期，检查实参却发现模型加了用户没说的排序条件。后续一次只查依赖的完整首轮耗时 1,110 ms，实施并补测为 7,197 ms。在线试验没有运行工具，这两条记录只能说明首轮差异，不能当作当前两种架构的性能对比。</div></div>
+<h3 class="sub">六条可组合的路线</h3>
+<div class="panel"><table>
+<thead><tr><th>方案</th><th>怎么加速</th><th>强模型管什么</th><th>何时选，何时停</th></tr></thead>
+<tbody>
+<tr class="rec"><td>A　强模型分档<br><span class="pill green">优先试验</span></td><td>短请求只产出完整动作或简答。复杂步骤按需升档，保持同一上下文。</td><td>每条反馈和每个现场决定。进入复杂工作后保持高档至当前子目标验收。</td><td>先测真实 Low 的尾延迟。供应商不分档或两档一样慢时，切换路线。</td></tr>
+<tr class="rec"><td>B　合并操作<br><span class="pill green">与 A 同做</span></td><td>并行独立读取。对固定依赖链，一次提交短计划，由宿主逐项检查执行。</td><td>给目标、条件、允许的参数绑定和停止点。出现分歧时重新判断。</td><td>适合重复操作。若下一步依赖开放式语义，取到证据就交还模型。</td></tr>
+<tr><td>C　分步换模型</td><td>前台模型处理交互，高难步骤在同一 Turn 的下一 Step 改用真正的强模型。</td><td>直接读取用户原文与回执，接管方案、写入决定和验收，无需弱模型转述答案。</td><td>仅当 A 仍慢且快模型现场能力合格。跨模型丢失部分缓存与推理块，需测冷启动。</td></tr>
+<tr><td>D　并行深思</td><td>主模型已明确要查什么时，工具与独立的高档分析并行。分析只给假设、反证与缺失证据。</td><td>先找排查方向，回执到齐后由高档主步骤拍板。分析没有写入权。</td><td>只适合部分推理不依赖新结果的任务。若要等日志才知道问题，先取日志更快。</td></tr>
+<tr><td>E　投机预取</td><td>强模型决策期间，规则或小模型基于已授权快照猜测下一份证据，命中即可复用。</td><td>独立决定需要什么。仅在完整调用和当前状态都匹配时采纳，仍由主模型下结论。</td><td>稳定重复、读取较慢时试。先做离线预测，命中低或抢占主请求就关闭。<a href="#lab">试算</a></td></tr>
+<tr><td>F　持续感知</td><td>宿主把已授权的页面版本、选区、任务变化合并成最新状态，在下一步随请求附上。</td><td>看到动作后的真实结果再决策，减少“再截一次图”的完整往返。</td><td>需要宿主事件和授权。无稳定版本时按需重读。真正的音视频流还依赖模型接口。</td></tr>
+</tbody></table></div>
+<p class="after note">双模型模式继续服务正式任务。上述路线先在原生私聊做可关闭的实验，现有默认模式、群聊和语音保持原样。全程 High 作为质量参照，双模型抢答只按最先返回选结果，无法保障复杂任务质量，暂不采用。</p>
+<h3 class="sub">从 Skydive 和投机解码借什么</h3>
+<div class="tri">
+<div class="box"><span class="pill blue">感知</span><h3>操作时继续观察</h3><p>Skydive 公开介绍了执行动作时持续传入桌面视频、直接接收语音、优先响应用户输入和动作前检查。它区分了看到变化后的点击速度与整题耗时。<a href="https://openai.com/index/meet-skydive/">OpenAI 原文 ↗</a></p><p>DSH 可以先用事件与增量状态。公开材料没有证明它采用大小模型竞速，文中的加速倍数也不能套用到 DSH。</p></div>
+<div class="box"><span class="pill purple">验证</span><h3>小模型猜，强模型定</h3><p>经典投机解码利用目标模型并行验证候选 token，并通过采样校正确保目标分布不变。<a href="https://proceedings.mlr.press/v202/leviathan23a.html">Leviathan 等，ICML 2023 ↗</a></p><p>应用层拿到的是工具调用和回执。没有同样的分布保证。让强模型再读一遍长草稿可能更慢，还会被错误草稿带偏。</p></div>
+<div class="box"><span class="pill green">调度</span><h3>把可并行的部分提前</h3><p>LLMCompiler 将计划、依赖调度和执行拆开。PASTE 预测工具调用，校验调用和工作区状态后才采纳结果。<a href="https://arxiv.org/abs/2312.04511">LLMCompiler ↗</a> · <a href="https://arxiv.org/abs/2603.18897v4">PASTE ↗</a></p><p>DSH 已支持同批安全并发。新增价值主要是跨步骤省掉一次推理，或把原本串行的等待重叠起来。</p></div>
+</div>
+</section>
+<section id="protocol">
+<div class="sectionTop"><div class="eyebrow">02 / 推荐实现</div>
+<h2>一个循环持有提交权，每步决定思考深度</h2>
+<p>先用强模型做主模型。把“能否执行这个动作”和“这次需要想多深”分开。主模型理解语义，宿主仅检查动作能力、版本、授权与回执。并行候选始终没有独立发言权或执行权。</p></div>
+<div class="flow">
+<div><span class="pill blue">01　接收</span><b>更新同一目标</b><p>普通输入立即入队，冻结旧提交，修订号递增。保留原话、现场证据和工作编号。</p></div>
+<div><span class="pill blue">02　判断</span><b>主模型选下一步</b><p>完成简答、提交现场动作、申请高档或澄清。首个请求没有前置分类器。</p></div>
+<div><span class="pill purple">03　核对</span><b>必要时切到 High</b><p>对原话、变更范围和证据独立核对。重新生成完整调用，旧候选不能直接通行。</p></div>
+<div><span class="pill green">04　提交</span><b>由 DSH 执行一次</b><p>检查当前版本、权限和去重记录。按回执推进、停下澄清或进入事件等待。</p></div>
+</div>
+<h3 class="sub">怎么决定是否值得多想一轮</h3>
+<div class="panel"><table>
+<thead><tr><th>决策点</th><th>建议动作</th><th>避免的错误</th></tr></thead>
+<tbody>
+<tr><td>普通输入</td><td>首版保留 Medium 起步、连续交互 Low 的基线。另设实验组让首次请求也用强模型 Low。若用户已选深度模式，直接 High。</td><td>首轮一律先找小模型会多花一次串行往返，尤其拖慢纯推理问题。</td></tr>
+<tr><td>目标明确且局部</td><td>在授权范围内读取、定位，或执行有明确目标和撤销方式的本地临时预览。以宿主实际能力为准。回执满足预期就收尾。</td><td>避免每次滚动、圈选都等一次全局复核。缺少稳定对象标识时重读或询问。</td></tr>
+<tr><td>需要推理或信息不足</td><td>主模型可同批发安全取证调用和 <code>fast_next_effort(high)</code>。无工具可先做时直接升档。已有失败、重复、耗时与低档轮数阈值继续兜底。</td><td>不会为了先有动作而调用无关工具。取证失败也不能伪造结论。</td></tr>
+<tr><td>提交前的硬条件</td><td>对持久写入、对外发送、正式派单及未知副作用工具，建议要求强模型复核。按真实工具及参数判定。低档提出时暂存为候选，高档重读原文再决定。</td><td>减少“工具成功，任务错了”。高档不能代替用户确认或宿主审批。审批返回后再查版本。</td></tr>
+<tr><td>高档何时退出</td><td>按子目标保持至证据核实或明确卡点。新插话先交主模型，简短回答可降档，未验收的复杂目标仍保留复核要求。</td><td>避免连续输入使深度工作反复降档。纯文本自信答错仍可能漏检，需单测并保留用户直选深度入口。</td></tr>
+</tbody></table></div>
+<div class="hint"><strong>如何避免反复升档</strong><div>若模型目录没有 High，先核对实际可选档位。可按配置把下一步交给已验证的强模型。没有合适模型时，普通取证仍可继续，实验中要求复核的写入暂停并说明原因。一次升级只尝试一次，不把“请求了 High”当成“已完成复核”。</div></div>
+<h3 class="sub">先减少往返，再预测下一步</h3>
+<div class="duo">
+<article class="box"><span class="pill green">B · 已确定要做</span><h3>把三轮查询压到一轮决策</h3>
+<p>例如“比较前后端端口”。若两个路径都已知，直接用现有同批读取。若路径需从清单解析，可新增只读组合工具，一次给出范围和允许的字段。</p>
+<ol class="after"><li>读取指定工作区的清单。只有唯一、可验证的路径才继续，拒绝越界和未授权目标。</li><li>宿主按依赖和并发声明读取两份配置，逐项保留调用编号与结果。缺项、重名、权限变化或插话立即停发后续调用。</li><li>把实际值和来源交还主模型。代理关系需结合启动参数判断时再取证，端口不同本身不能证明故障。</li></ol>
+<p class="after note">首版只做固定模板，不接受任意脚本。最多省掉的是“解析清单后再问模型该读哪个文件”这一轮。需先扣除额外计划生成与校验耗时。</p></article>
+<article class="box"><span class="pill purple">D · 可以独立想</span><h3>让深度判断和工具等待重叠</h3>
+<p>主模型决定取证后，若排查路径可独立分析，可在工具执行期间并行推演反例。假定读日志要 3 秒，推演要 4 秒，完全独立时可从 7 秒降到 4 秒，再加合并、最终判断与执行时间。</p>
+<p><b>开始条件</b>　由主模型明确提出，或用户选定深度模式且存在已批准的独立子问题。每目标最多一个分析分支，资源不足先让前台。</p>
+<p><b>交付边界</b>　只回传假设、要查的证据和适用条件。结果不完整或过期就丢弃。若高档判断必须看完日志，把高档留到日志返回后，省掉这个分支。</p>
+<p class="note">首版不加并发推理。先用 B 与下一步 High 得到基线，再看独立推演的净收益。</p></article>
+</div>
+<div class="dark">
+<h3>E · 投机只准备证据，不能猜着执行</h3>
+<p>例如正在等强模型判断要读哪一段配置。候选器只在已获授权、已载入的不可变快照上提前解析依赖或构建检索索引。先用重复轨迹预测，确实需要时再加小模型。强模型独立输出正式请求，避免候选影响它的判断。</p>
+<p><code>候选键 = 会话 + 目标 + 修订号 + 实际工具 + 规范化参数 + 数据版本 + 权限版本</code></p>
+<p>所有字段匹配、依赖仍有效、同一调用未在执行中，才允许宿主通过正常工具路径使用缓存，记录来源与真实回执。验证失败就丢弃候选，按正式决定处理。进行中的同一工作沿用原编号，结果未知先查证。</p>
+<p>候选器不读取新页面，不发送查询，不操作真实桌面，不运行 Shell，不自动建单。网络读取也可能外发信息或改变已读状态。若解析本身很快，这个实验大概率不划算。外部读写和桌面分叉需要更强的隔离支持。</p>
+</div>
+<details open><summary>能不能让强模型只想一次，快模型连续做好几步？</summary>
+<p>可以把 B 和 C 结合。以“逐页检查这个表格里哪些行缺少负责人”为例，强模型先确定列、缺失值定义、页数上限和验收方式。宿主保留这份有边界的计划。快模型只从当前页已授权的对象中提议下一页控件或列标识，调用仍由主循环提交。存在稳定的结构化接口时，直接用宿主遍历，省掉这次预测。</p>
+<p>每步检查表格 ID、列结构、分页游标是否按预期前进。页序重复、列变化或缺失值含义不明就交回强模型。任意新输入立即冻结剩余步骤，主模型理解后才能重新决定。最后核对覆盖页数、去重行号和缺失项证据。</p>
+<p><b>何时划算</b>　设一次高档规划和验收共耗 H，每个局部决策从 L 降到 F，预计异常返工耗 R。工具耗时相同时，只有连续步数 N 满足 <code>N × (L − F) &gt; H + R</code> 才能摊平。每步都要用户重新指引的现场任务，通常凑不够这样的连续区间。</p></details>
+<details><summary>如果强模型的低档仍然太慢，怎样换成快模型？</summary>
+<p>方案 C 仅在步骤边界换主模型。反馈仍原样进入同一循环，由当前主模型处理。快模型可做现场查询与临时预览。遇到未明确的指代、证据冲突、跨对象修改或高风险写入，转由强模型直接作决定。不能依赖快模型自报信心来放行写入。</p>
+<p>交接给强模型的材料包括用户原始输入与历次修订、已提交动作和回执、未决编号、当前对象版本、权限与待验证断言。保留原始证据引用，摘要仅辅助定位。按提供方限制隔离推理块和未发正文，不把任何私有推理发给其他模型。</p>
+<p>若弱模型直接答错常识性文本，宿主通常没有失败信号。对这类请求优先维持强模型主控，或由用户预选高档。不能承诺“小模型先答，强模型稍后纠正”能达到相同质量。</p></details>
+<details open><summary>连续插话、后台结果、显式排队和停止如何共存？</summary>
+<ul>
+<li><b>即时插话</b>　普通消息立即进当前会话 P0 队列。同步冻结未发正文和未提交调用。沿用首次插话的默认 500 ms 截止时间，提前返回就立即处理，连续输入不顺延。超时只中止当次请求，同一个 Loop 继续。</li>
+<li><b>继续推理</b>　保留可续上下文、允许使用的思考摘要与未发草稿。仅在提供方允许且模型匹配时复用受限块。草稿只供核对，半截参数和过期调用一律作废。并行候选随修订失效，不增加等待。</li>
+<li><b>工具进行中</b>　立即合并已完成回执。支持转后台的工具沿用原进程与编号，慢工具不挡插话。已提交但状态未知的操作先核实，不能重放。旧结果只作为带归属的证据，不能覆盖新要求。</li>
+<li><b>等待中</b>　只剩后台工作时保持 Loop 和可见等待状态。完成、用户插话或本次等待到期才续推。默认 300 秒，单次最多 600 秒，到期只让主模型复核，可以再等。避免定时空轮询。</li>
+<li><b>排队与停止</b>　显式排队等当前步骤结束才纳入，纳入时更新修订。显式停止才取消整轮并清空排队，迟到事件只记账。独立后台任务是否停止仍由对应控制入口决定。</li>
+</ul></details>
+<details><summary>落到现有文件，哪些接口要改？</summary>
+<ul>
+<li><a href="../src/realtime/adaptive-config.mjs">adaptive-config.mjs</a> 让 <code>chooseEffort</code> 考虑待复核的子目标，记录请求档位、实际可用档位及原因。默认关闭实验。</li>
+<li><a href="../src/realtime/adaptive-loop.mjs">adaptive-loop.mjs</a> 在 <code>interrupt</code> 同步作废旧版本，在 <code>think</code> 得到完整结果后、任何阶段消息或调用提交前检查版本与复核要求。<code>executeBatch</code> 逐项在审批后及真正派发前再查。不能先执行同批写入再升档。</li>
+<li><a href="../src/realtime/native-step.mjs">native-step.mjs</a> 的 <code>prepare</code> 会关闭上一步、运行 Hooks 并开启新 Step。主循环独占。未来的旁路分析使用独立只读快照与受控请求，不复用这个可写适配器，不改 DSH 历史。若宿主做不到就禁用。</li>
+<li><a href="../src/realtime/host-tools.mjs">host-tools.mjs</a> 先展开延迟代理，按真实工具与参数检查能力。沿用 <code>isConcurrencySafe</code> 做并发调度，它无法证明操作无副作用。新组合工具逐项沿用权限与审批。</li>
+<li><a href="../src/realtime/execution-journal.mjs">execution-journal.mjs</a> 已有指纹和未结调用记录。<a href="../src/realtime/tool-jobs.mjs">tool-jobs.mjs</a> 继续管理真实工作。候选只放短期内存，失效即清理，禁止冒充已提交回执。</li>
+<li><a href="../src/realtime/activity.mjs">activity.mjs</a> 记录准备、推理、工具、回执和验收时点，以及命中或失效原因。只保留评测所需标识与耗时，不新增原始对话、截图、草稿或私有推理日志。</li>
+</ul></details>
+</section>
+<section id="lab">
+<div class="sectionTop"><div class="eyebrow">03 / 投机收益试算</div>
+<h2>猜对多少次，才值得提前做？</h2>
+<p>只算从主模型开始决策到拿到一份可用证据的时间。把完整生成候选所需的时间也算进去。下列参数是可编辑的示例，未连接真实模型，不能当作项目实测。</p></div>
+<div class="panel lab">
+<div class="sliders"><div class="row between"><h3>假设参数</h3><button class="linkbtn" id="reset">恢复示例</button></div>
+<label><span class="row between">主模型决策 M<output id="om"></output></span><input id="m" type="range" min="100" max="6000" step="50" value="1600"></label>
+<label><span class="row between">候选准备 D<output id="od"></output></span><input id="d" type="range" min="0" max="4000" step="50" value="300"></label>
+<label><span class="row between">取证耗时 T<output id="ot"></output></span><input id="t" type="range" min="0" max="4000" step="10" value="600"></label>
+<label><span class="row between">每次额外开销 C<output id="oc"></output></span><input id="c" type="range" min="0" max="600" step="5" value="60"></label>
+<label><span class="row between">有效命中率 p<output id="op"></output></span><input id="p" type="range" min="0" max="100" value="65"></label>
+</div>
+<div class="readout" aria-live="polite">
+<div class="note">每次决策的期望时间变化</div><strong class="big" id="gain"></strong><p id="breakEven"></p>
+<div id="bars"></div>
+<div class="math note" id="labNote"></div>
+</div></div>
+<details open><summary>计算方法与局限</summary>
+<p>普通执行耗时 <code>M + T</code>。两条路径同时开始，候选在 D 后才能取证。如果 D 不小于 M，直接走正式请求。否则有效命中最多省 <code>S = min(T, max(0, M − D))</code>。算入固定开销后，平均净节省为 <code>p × S − C</code>，只有 <code>p × S &gt; C</code> 才更快。</p>
+<p>只有调用、参数、数据版本和权限全部匹配且被正式采纳才算命中。假设未命中能立即回退，取证可复用在途结果，额外校验与争用折算进 C。未计入后续推理、长尾排队和模型账单。对不同耗时的样本应逐条计算后汇总，不能把几个 P95 直接相加。</p>
+<p>提前执行会多做约 <code>1 − p</code> 份未采用的取证工作，前提是候选先启动且未提前取消。若小模型只起草、强模型读完再验，延迟变成“起草 + 复核 + 返工”，只有复核显著便宜时才有优势。</p></details>
+</section>
+
+<section id="decision">
+<div class="sectionTop"><div class="eyebrow">04 / 试验与决策</div>
+<h2>先验证强模型能不能独立跟上</h2>
+<p>保持现有两套路径作为对照，先找出慢在哪里。每次只改一个变量，把首次动作、全程完成、最终质量和单位成功任务成本一起报告。</p></div>
+<div class="flow">
+<div><span class="pill">阶段 0</span><b>补齐基线</b><p>对比 Fast + Slow、原生 Adaptive、全程强模型 High。记录首轮、首个有效动作与最终验收。</p></div>
+<div><span class="pill green">阶段 1</span><b>强模型分档</b><p>固定模型与工具，分别试 Low 起步、提交前复核、子目标保持高档，量化各自代价。</p></div>
+<div><span class="pill green">阶段 2</span><b>减少交互往返</b><p>先试只读组合查询，再试已授权状态增量。若已达标，保留最简单版本。</p></div>
+<div><span class="pill purple">条件实验</span><b>只解决剩余瓶颈</b><p>首步推理慢试 C，长工具可重叠试 D，重复读取慢先离线评估 E。每项可单独回退。</p></div>
+</div>
+<h3 class="sub">怎样判定试验成功</h3>
+<div class="panel"><table><thead><tr><th>观察量</th><th>测量方式</th><th>建议门槛 · 待确认</th></tr></thead><tbody>
+<tr><td>现场响应</td><td>输入到正确动作生效的 P50 / P95，单列首条有效答复、连续动作间隔、任务完成时间。报告无动作和失败率。</td><td>预先指定同场景现有较快路径作对照。有效首动作 P95 至少缩短 20%，成功率不下降。</td></tr>
+<tr><td>深度质量</td><td>按原始约束盲评，结合测试、最终文件差异、任务归属与真实状态。独立统计无报错但做错的案例。</td><td>相对全程强模型 High，成功率差的 95% 置信区间下界不低于 −2 个百分点。样本不足就继续收集。</td></tr>
+<tr><td>打断与副作用</td><td>测试首次插话至冻结、提前完成与超时、重复插话、旧审批、迟到调用、后台 ID、排队、显式停止及恢复。</td><td>过期提交、重复启动、草稿外发、错绑回执均为 0。任一出现就回退。冻结与重新答复分开计时。</td></tr>
+<tr><td>成本与负载</td><td>所有请求、废弃分支、额外工具和重试总成本除以成功任务数。测并发时前台排队与 P95。</td><td>先以原生基线的 1.2 倍为预算上限。若超出则先关并行候选，保留必要复核。</td></tr>
+</tbody></table></div>
+<details><summary>回放样本、故障注入与统计口径</summary>
+<p>分五组准备可复现任务，每组先用 20 个不同样本做探索，每个配置重复 3 次，打乱顺序，固定初始环境、工具权限、网络档位和任务目标。分别报冷启动与热缓存，长会话单独分层。不同模式只比较功能重叠的请求。</p>
+<ul class="after"><li>连续圈选、缩放、切换目标，含选区变化与同名控件。</li><li>路径已知与未知的双配置查询，慢日志、缓存失效和代理已正确配置的反例。</li><li>跨模块修复与验证、纯推理难题、不需要动作的澄清。</li><li>两份任务共享限制、禁止写入、错绑任务号、擅加排序等静默错误。</li><li>同一 Loop 的连续插话，注入首次截止前后返回、半截参数、审批竞态、工具部分完成、后台到期与停止后迟到事件。</li></ul>
+<p class="after">使用可控时钟验证 500 ms 截止不顺延，另测真实运行时调度偏差。按任务配对并以任务为单位重采样，重复生成不算独立题目。探索样本只用于选择路线，正式验收需根据基线差异与区间宽度扩充独立样本。</p>
+<p>沿用 <a href="../tests/realtime.test.mjs">实时回归</a> 与 <a href="../tests/realtime-skills.test.mjs">原生工具测试</a>。<a href="../scripts/eval-realtime.mjs">现有评测脚本</a> 只看首步，需另加端到端回放。这里列出的是待做实验，没有发起付费模型请求。</p>
+</details>
+<h3 class="sub">这次先定三个选择</h3>
+<form class="panel box" id="choices">
+<fieldset><legend>1　首轮采用哪种主模型策略？</legend><div class="options">
+<label><input type="radio" name="route" value="强模型分档，优先验证 Low 的现场能力" checked>强模型分档（推荐）</label>
+<label><input type="radio" name="route" value="快模型在前台，强模型按步骤接管">按步骤切换快慢模型</label>
+<label><input type="radio" name="route" value="暂时保持现有路由，只测基线">只测现有基线</label>
+</div></fieldset>
+<fieldset><legend>2　哪些动作需要在提交前深度复核？</legend><div class="options">
+<label><input type="radio" name="review" value="持久写入、外发、派单和未知副作用均复核" checked>持久写入及以上（推荐）</label>
+<label><input type="radio" name="review" value="所有改变界面的动作也先复核">连现场界面变化也复核</label>
+<label><input type="radio" name="review" value="只做离线复核对比，先不改线上提交条件">先做离线复核</label>
+</div></fieldset>
+<fieldset><legend>3　给投机执行多少空间？</legend><div class="options">
+<label><input type="radio" name="spec" value="仅离线统计可预测性与净收益" checked>只测命中率和收益（推荐）</label>
+<label><input type="radio" name="spec" value="另试已授权快照的隔离预计算">试验快照预计算</label>
+<label><input type="radio" name="spec" value="暂不做投机实验">先不做</label>
+</div></fieldset>
+<label for="memo"><b>补充偏好</b> <small>可填模型组合、延迟目标或预算</small></label>
+<textarea id="memo" placeholder="例如：连续操作最重要，复杂任务可以等，但不要多开模型请求。"></textarea>
+<div class="dark"><h3>讨论稿</h3><div id="draft" aria-live="polite"></div><small style="color:#c8d7ec">选择仅用于生成文字，不会更改 Bot、联网或自动发送。刷新后恢复默认选项。</small></div>
+<div class="actions"><span id="copyState" role="status"></span><div class="controls" style="gap:12px"><button type="reset" class="btn">恢复推荐</button><button type="button" class="btn primary" id="copy">复制讨论稿</button></div></div>
+</form>
+<div class="references"><h3 class="sub">进一步阅读</h3>
+<ol>
+<li>项目依据见 <a href="../AGENTS.md">实时交互约束</a>、<a href="realtime-reference.md">原生配置与运行规则</a>、<a href="realtime-agent.html">交互演示</a>。上文的复核门槛、修订号、短计划与旁路分析均为设计建议。</li>
+<li>桌面操作的评测应同时关注决策时间和总步数。<a href="https://arxiv.org/abs/2506.16042">OSWorld-Human，2025 ↗</a></li>
+<li>若未来考虑推测性写入，可先研究隔离工作区、依赖追踪与按序验证。<a href="https://arxiv.org/abs/2609.38201">TomasuLLM，2026 预印本 ↗</a></li>
+<li>桌面投机涉及专门的系统支持。Eidolon 采用桌面分叉进行隔离，不能据此假设普通桌面可以安全试点。<a href="https://arxiv.org/abs/2612.21689">Eidolon，2026 预印本 ↗</a></li>
+</ol></div>
+</section>
+</main>
+<footer class="wrap row between"><span>DSH Bots　/　Realtime 架构讨论稿</span><a href="#demo">返回推演 ↑</a></footer>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const examples=[
+{q:'把登录按钮圈出来，只在当前页面标一下。',rows:[
+['主模型','blue',['理解范围','','确认对象','']],
+['DSH 宿主','green',['','读取页面','','临时标注']],
+['深度复核','purple',['','','','']]],
+steps:[
+['先确定要标注的对象','强模型低档读取完整要求，只准备定位当前页面的登录按钮。用户要求的是临时标注，修改网页源码超出范围。'],
+['需要的是当前视图','使用已有授权读取页面对象和视图版本。如果已有同版本的有效快照，可省下这次读取。缺授权时先走 DSH 授权流程。'],
+['一个匹配才继续','只有一个可见目标且页面版本没变，才生成完整标注调用。两个“登录”同时出现时，先澄清指的是哪一个。'],
+['效果出现才算有效动作','宿主检查范围与实际参数，确认临时标注已显示。整个例子无需额外 High 请求。目标变化时，重新定位，不在旧坐标上操作。']]},
+{q:'登录请求一直失败，帮我查清前后端哪里没对上。',rows:[
+['主模型','blue',['查配置并升档','','','']],
+['DSH 宿主','green',['','并行读配置','返回证据','']],
+['深度复核','purple',['','列出反例*','','结合证据判断']]],
+steps:[
+['同一轮提出取证和升档','前台主模型请求读取前后端配置，并用 fast_next_effort 申请 High。无需等工具报错后才开始重视问题。'],
+['把能独立的工作放在一起','两个读取遵循 DSH 并发声明。虚线是可选实验 D，可同时分析代理、环境变量等反例，首版只做并行读取。'],
+['真实回执决定下一步','示例中前端 8080、后端 8081，代理目标也是 8081。仅凭端口不同，无法判定它们配置错误。'],
+['强模型直接负责结论','High 读取原问题与配置回执，决定继续核对实际失败请求、路径和响应码。此时没有依据改端口，也没有必要把分析再交给弱模型复述。']]},
+{q:'查完构建问题就修。　→　先别改，只告诉我原因。',rows:[
+['用户输入','amber',['查完就修','先别改','只说原因','']],
+['主模型','blue',['准备修改','冻结旧输出','合并补充','按证据回答']],
+['DSH 宿主','green',['构建 #7','','保留编号','结果归档']]],
+steps:[
+['已启动和未提交要分开','构建 #7 已交宿主执行，待提交的修改仍在模型输出里。保留工作编号和已完成的读取回执。'],
+['第一条插话立即冻结提交','“先别改”直接进入当前队列。旧输出和未提交修改立即失效。在途推理早结束就早处理，默认最多再等 500 ms。'],
+['连续补充不重置计时器','假设第二条在首次插话后 320 ms 到达，原请求最多还剩 180 ms。只中止当次请求，主模型在同一 Loop 读到两条原话。'],
+['旧结果可以作证，不能恢复写入','沿用构建 #7，不再启动第二次。若尚未完成，进入可见等待。完成后根据回执解释原因。若此时显式停止，迟到结果只记账。']]},
+{q:'把甲、乙两份报告分别派出去，都保留原有顺序。',rows:[
+['主模型','blue',['拟两项任务','','','']],
+['深度复核','purple',['','核对原话','重建参数','']],
+['DSH 宿主','green',['','','','提交并核对']]],
+steps:[
+['低档提出了一个错误候选','假设两项任务的字段齐全，但其中一项误写为“按日期排序”。形式校验会成功。正式派单需要深度复核，先不提交。'],
+['先看原话，再对照候选','强模型先独立提取“两份报告、分别派发、均保留原序”，再对照拟议参数。候选不能新增授权。'],
+['重新生成完整调用','高档步骤把共同约束放进 shared，并为两项工作保留各自目标。若甲乙的归属仍不清楚，先问用户，跳过同批操作。'],
+['任务号与归属必须能核对','宿主重新检查修订、来源、权限、版本和重复项，获得两张真实任务卡后才报告派发。交付时仍需检查两个产物的顺序。']]}
+];
+let scene=0,step=0;
+function chooseStep(n){
+  step=(n+4)%4;
+  const [title,body]=examples[scene].steps[step];
+  $('number').textContent='0'+(step+1)+' / 04';
+  $('headline').textContent=title;
+  $('explain').textContent=body;
+  $('next').textContent=step===3?'从头看 ↺':'下一步 →';
+  for(const el of $('plot').querySelectorAll('[data-step]')){
+    const active=+el.dataset.step===step;
+    el.setAttribute('aria-pressed',String(active));
+    el.classList.toggle('pick',active&&el.classList.contains('block'));
+  }
+}
+function selectScene(n){
+  scene=n;
+  const s=examples[n];
+  $('request').textContent=s.q;
+  [...$('scenes').querySelectorAll('button')].forEach((b,i)=>b.setAttribute('aria-pressed',String(i===n)));
+  const header='<div class="grid axis"><span>步骤</span>'+s.steps.map(([label],i)=>'<button data-step="'+i+'" aria-label="第'+(i+1)+'步，'+label+'">0'+(i+1)+'</button>').join('')+'</div>';
+  $('plot').innerHTML=header+s.rows.map(([label,color,cells])=>'<div class="grid lane"><div class="key" style="color:var(--'+(color==='amber'?'rust':color)+')">'+label+'</div>'+cells.map((c,i)=>c?'<button class="block '+color+(c.endsWith('*')?' draft':'')+'" data-step="'+i+'" style="grid-column:'+(i+2)+'">'+c+'</button>':'').join('')+(cells.every(c=>!c)?'<div class="note" style="grid-column:2/6;text-align:center">本例无需升档</div>':'')+'</div>').join('');
+  chooseStep(0);
+}
+[...$('scenes').querySelectorAll('button')].forEach((b,i)=>b.onclick=()=>selectScene(i));
+$('plot').onclick=e=>{const b=e.target.closest('[data-step]');if(b) chooseStep(+b.dataset.step)};
+$('next').onclick=()=>chooseStep(step+1);
+$('prev').onclick=()=>chooseStep(step-1);
+selectScene(0);
+for(const table of document.querySelectorAll('table')){
+  const names=[...table.querySelectorAll('th')].map(t=>t.textContent);
+  table.querySelectorAll('tbody tr').forEach(r=>[...r.cells].forEach((cell,i)=>cell.dataset.label=names[i]));
+}
+const sliders=[...document.querySelectorAll('.sliders input')];
+const ms=v=>Math.round(v*10)/10+' ms';
+function calc(){
+  const [m,d,t,c,rate]=sliders.map(el=>{
+    const value=Number(el.value);
+    $('o'+el.id).textContent=el.id==='p'?value+'%':ms(value);
+    return value;
+  });
+  const s=Math.min(t,Math.max(0,m-d)),base=m+t,delta=(rate*s-c*100)/100,expected=base-delta;
+  $('gain').textContent=delta===0?'持平':(delta>0?'节省 ':'增加 ')+ms(Math.abs(delta));
+  $('gain').style.color=delta>0?'var(--green)':delta<0?'var(--rust)':'var(--muted)';
+  $('breakEven').textContent=!s?'没有可重叠的取证时间，建议关闭预取。':s<=c?'命中带来的收益不超过额外开销，即便全中也不会更快。':'命中率需高于约 '+(100*c/s).toFixed(1)+'% 才能缩短平均用时。';
+  const values=[['普通串行',base,'#637e99'],['命中时',base-s+c,'#058271'],['未命中时',base+c,'#bc6b34'],['按命中率加权',expected,'#275ad1']];
+  $('bars').innerHTML=values.map(([name,val,color])=>'<div class="barrow"><div class="row between"><span>'+name+'</span><b class="mono">'+ms(val)+'</b></div><div class="track"><div class="fill" style="background:'+color+';width:'+(100*val/(base+c))+'%"></div></div></div>').join('');
+  $('labNote').textContent='每次命中最多重叠 '+ms(s)+'。按当前假设，平均每次节省 '+ms(s*rate/100)+'，另需付出 '+ms(c)+'。';
+}
+sliders.forEach(el=>el.oninput=calc);
+$('reset').onclick=()=>{sliders.forEach(el=>el.value=el.defaultValue);calc()};
+calc();
+function update(){
+ const f=new FormData($('choices'));
+ const baseline=$('choices').elements.route[2].checked;
+ $('draft').textContent=['DSH Realtime 架构讨论稿','主模型 · '+f.get('route'),(baseline?'后续复核偏好':'复核范围')+' · '+f.get('review'),(baseline?'后续投机偏好':'投机范围')+' · '+f.get('spec'),baseline?'本阶段仅测基线，其余选择留作后续讨论。':'先保留原生单循环，测现有两条路径和全程 High，再做分项对照。','保持插话、审批、回执、后台等待和停止语义不变。', $('memo').value.trim()].filter(Boolean).join('\n');
+ $('copyState').textContent='';
+}
+$('choices').oninput=update;
+$('choices').onreset=()=>setTimeout(update);
+$('choices').onsubmit=e=>e.preventDefault();
+$('copy').onclick=async()=>{
+ try{await navigator.clipboard.writeText($('draft').textContent);$('copyState').textContent='已复制，可粘贴到对话中。'}
+ catch{const r=document.createRange();r.selectNodeContents($('draft'));const sel=window.getSelection();sel.removeAllRanges();sel.addRange(r);let ok=false;try{ok=document.execCommand('copy')}catch{}$('copyState').textContent=ok?'已复制，可粘贴到对话中。':'已选中讨论稿，请使用系统复制功能。'}
+};
+update();
+const nav=[...document.querySelectorAll('nav a')];
+function highlight(){
+ const last=nav.filter(a=>document.querySelector(a.hash).getBoundingClientRect().top<135).pop()||nav[0];
+ nav.forEach(a=>a.classList.toggle('current',a===last));
+}
+window.addEventListener('scroll',highlight,{passive:true});highlight();
+</script>
+</body>
+</html>

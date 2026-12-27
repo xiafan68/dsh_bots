@@ -32,6 +32,14 @@ export function normalizeAdaptive(input = {}) {
   return result
 }
 
+// Both session mounting and subsequent turns read persisted records, including
+// older records that never passed through the current settings editor.
+export function sessionAdaptive(runtime) {
+  if (runtime?.realtimeMode === REALTIME_MODES.native)
+    return normalizeAdaptive({...runtime.adaptive,enabled:true,turnMode:'native'})
+  return runtime?.adaptive?.enabled ? normalizeAdaptive(runtime.adaptive) : null
+}
+
 export function chooseEffort(config, stats, interactive, requested) {
   const check = [
     [stats.failures >= config.failures, '连续失败'],

@@ -235,7 +235,7 @@ export function createBoardBridge({ store, service, log = () => {} }) {
         if (!roomId) return { text: '请提供 room_id。', isError: true }
         const room = await store.getRoom(roomId)
         if (!room) return { text: `群聊 ${roomId} 不存在`, isError: true }
-        const msgs = await rooms.listMessages(roomId, { limit: Number(args.limit) || 30 })
+        const msgs = await rooms.listMessages(roomId, { beforeSeq:args.before_seq ?? null, limit: Number(args.limit) || 30 })
         if (!msgs.length) return { text: `群聊「${room.title}」暂无消息。` }
         return { text: `【群聊 · ${room.title} (${room.id})】\n` + msgs.map((m) => `#${m.seq} [${m.sender?.name || '成员'}] ${m.text}`).join('\n') }
       }

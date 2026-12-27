@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { BotsStore } from '../src/store.mjs'
 import { createMemoryStore } from '../src/memory.mjs'
 import { inspectRepo, ensureTaskWorktree, worktreeStatus, mergeTaskWorktree, removeTaskWorktree } from '../src/worktree.mjs'
-import { createRoomService, extractMentionedBotIds } from '../src/rooms.mjs'
+import { createRoomService, extractMentionedBotIds, roomWindow } from '../src/rooms.mjs'
 import { createService } from '../src/service.mjs'
 import { createApi, ROUTE_PREFIX } from '../src/bff.mjs'
 import { registerTools } from '../src/tools.mjs'
@@ -681,4 +681,50 @@ test('Phase 4 回归: 原生 DSH 多步工具调用群聊轮次等待 turn/end �
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+test('群聊历史预算保留触发和引用，代码、引用及界面数据不点名', () => {
+  const list = Array.from({length:50},(_,i)=>({id:String(i+1),seq:i+1,text:'内容',sender:{kind:'human'}}))
+  const window = () => roomWindow(list,15,list.at(-1),list[0])
+  assert.deepEqual(window().map(m=>m.seq),[1,...list.slice(-29).map(m=>m.seq)])
+  list[48].text='文'.repeat(10000)
+  assert.ok(window().find(m=>m.seq===49).text.length<8192)
+  assert.equal(window()[0],list[0])
+  assert.equal(window().at(-1),list[49])
+  const bots=[{name:'A',id:'a'},{name:'B',id:'b'}]
+  for (const value of ['> @A hi','`@A hi`','```dsh-ui\n{"text":"@A example @[B](dsh-bot:b)"}\n```','    @B hi','~~~js\n@A hi\n~~~']) {
+    assert.deepEqual(extractMentionedBotIds(value,[],bots),[],value)
+  }
+  assert.deepEqual(extractMentionedBotIds('@A 看 @[B](dsh-bot:b)',[],bots,true),['b'])
+})
+
+test('群聊同轮接力去重，组件事件只回原作者，详情和历史按成员分页',async t=>{
+  const dir=await makeTempDir()
+  t.after(()=>rm(dir,{recursive:true,force:true}))
+  const store=new BotsStore({dir})
+  const a=await store.createBot({name:'A'}), b=await store.createBot({name:'B'})
+  const room=await store.createRoom({title:'测试',botIds:[a.id,b.id]})
+  const calls=[]
+  const rooms=createRoomService({store,service:{},storageDir:dir,runTurn:async({bot,onProgress,quoted})=>{
+    calls.push([bot.id,quoted?.id])
+    onProgress({tool:'read',stage:'tool'})
+    return {turn:7,sessionId:'s-'+bot.id,text:bot.id===a.id && !quoted ?
+      '```dsh-ui\n{"items":[]}\n```\n\n@[B](dsh-bot:'+b.id+')':'@A example'}
+  }})
+  const sender={kind:'human',id:'me',name:'我'}
+  const send=async(text,params={})=>{
+    const request=await rooms.postUserMessage(room.id,{sender,text,...params})
+    await request.dispatchPromise
+    return request
+  }
+  await send('@A @B 评审')
+  const first=(await rooms.listMessages(room.id))[1]
+  assert.deepEqual(first.tools,['read'])
+  assert.equal(first.turn,7)
+  const action=await send('[genui-action] select {"label":"@B hi"}',{replyTo:first.id,action:true})
+  assert.deepEqual(action.triggeredBotIds,[a.id])
+  assert.deepEqual(calls,[[a.id,undefined],[b.id,undefined],[a.id,first.id]])
+  assert.deepEqual((await rooms.listMessages(room.id,{botId:a.id,beforeSeq:5})).map(m=>m.seq),[1,2,4])
+  await store.updateRoom(room.id,{botIds:[b.id]})
+  await assert.rejects(send('[genui-action] select {}',{replyTo:first.id,action:true}),/已不在本群/)
 })

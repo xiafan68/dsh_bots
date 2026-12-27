@@ -11,6 +11,7 @@ import { createActivity, toolFailure, toolReceipt } from './activity.mjs'
 import { traceCall } from './tool-trace.mjs'
 import { createAdaptiveLoop } from './adaptive-loop.mjs'
 import { createNativeStep } from './native-step.mjs'
+import { appendUserSurfaceMessage, isStoredSkillNotice, restoreRealtimeInbox } from './session-visibility.mjs'
 
 function extractUserText(message) {
   if (!message) return ''
@@ -76,18 +77,9 @@ function tryRequire(ctx, pkg) {
 }
 
 /**
- * RealtimeFastAgent (V3 — Continuous Event Loop + Fast Tools + P0 Beat-1 Immediate Reply):
- *
- * - Implements DSH's public `Agent` contract over a real `Session` so DSH's native
- *   Session Chat UI renders it 100% natively without touching DSH core.
- * - Whenever a user message arrives (`P0 Interactive`), Beat 1 ALWAYS streams an
- *   immediate reply and closes the foreground UI turn (`status -> 'idle'`) right away.
- * - Any `FAST_TOOLS` called in Beat 1 (or in Slow Event beats) execute in the
- *   background and enqueue `fast.continuation` ticks (`P1`, per-request budget)
- *   so Fast Runtime's Event Loop keeps spinning autonomously!
- * - If a new `P0` user message arrives while background continuation ticks are queued,
- *   `P0` preempts `P1` immediately, inheriting completed `recentToolFacts` and
- *   discarding obsolete unexecuted continuation ticks from the older `userEpoch`.
+ * Custom DSH Agent with a host Session, inbox and chat surface.
+ * Native mode keeps one Turn across inference, tool batches and feedback.
+ * Fast + Slow has its own foreground replies and continuation scheduler.
  */
 export function createRealtimeFastAgent({
   ctx,
@@ -216,12 +208,9 @@ export function createRealtimeFastAgent({
   let stoppedBeforeDispatch = 0
   const recentToolFacts = [] // ring buffer of recent fast tool executions [{ name, args, output, at }]
 
-  let currentModel = session.snapshotEvents?.().findLast(e => e.type === 'model/selection')?.data || null
-
-  const inboxState = {
-    'next-turn': [],
-    'next-step': [],
-  }
+  const history = session.snapshotEvents?.() || []
+  let currentModel = history.findLast(e => e.type === 'model/selection')?.data || null
+  const inboxState = restoreRealtimeInbox(session, history)
 
   let agentRef = null, voiceFront
   const carrierOf = () => {
@@ -372,7 +361,7 @@ export function createRealtimeFastAgent({
   if (!conversation.recentTurns.length && session.seq && session.snapshotEvents) {
     const events = session.snapshotEvents(Math.max(0, session.seq - 256))
     for (const { type, data, time } of events) {
-      if (type === 'user/message' && data?.source?.kind === 'user') {
+      if (type === 'user/message' && data?.source?.kind === 'user' && !isStoredSkillNotice(data)) {
         contextManager.recordTurnMessage(sessionId, 'user', extractUserText(data), null, time)
       } else if (type === 'assistant/message' && !data?.interrupted) {
         contextManager.recordTurnMessage(sessionId, 'assistant', extractUserText(data?.message), data?.message?.source, time)
@@ -746,13 +735,6 @@ export function createRealtimeFastAgent({
       beatKind: 'slow_event', voiceKind:notice.voiceKind || 'delivery',
       taskIds,
       alwaysOpen: true,
-      prepareLeadingSurface() {
-        session.append('user/message', {
-          id: randomUUID(), role: 'user',
-          content: [{ type: 'text', text: notice.detail }],
-          source: { kind: 'dsh-bots-realtime', form: 'notice', summary: notice.summary },
-        }, { surfaceOp: 'append' })
-      },
       runBeat: async ({ onTextDelta }) => {
         onTextDelta(notice.reply)
         return notice
@@ -951,7 +933,7 @@ export function createRealtimeFastAgent({
           }
           const texts = [], commands = []
           for (const [index,msg] of list.entries()) {
-            session.append('user/message', msg, { surfaceOp: 'append' })
+            appendUserSurfaceMessage(session, msg)
             const t = extractUserText(msg)
             if (t) {
               texts.push(t)
@@ -1147,28 +1129,11 @@ export function createRealtimeFastAgent({
       // accept() only hands back executable assignments after checking their
       // authorization against the current input, including read-only queries.
       const acceptedEpoch = operation?.epoch ?? (ref && finalResult?.toolCalls?.length ? userEpoch : epoch)
-      let noticeLogged = false
       const outcome = await runWithLazyUiTurn({
         beatKind: 'continuation', voiceRequest:envelope.payload?.origin?.voiceRequest, voiceKind:ref ? 'analysis' : 'reply',
         taskIds: stepRecords.flatMap(record => record.taskIds || []),
         refs: Object.assign({}, ...stepRecords.map(record => record.taskRefs)),
         alwaysOpen: false, // Only open a UI turn if this background tick actually speaks to the user!
-        prepareLeadingSurface: () => {
-          if (noticeLogged) return
-          noticeLogged = true
-          const toolNames = [...new Set(stepRecords.map((r) => r.name))].join(' / ')
-          session.append('user/message', {
-            id: randomUUID(),
-            role: 'user',
-            content: [{ type: 'text', text: stepRecords.map((r) => r.name === 'fast_task_session'
-              ? '已查询任务会话 ' + (r.taskIds?.join('、') || '') : `[${r.name}] ${r.output}`).join('\n') || '慢模型已完成接管' }],
-            source: {
-              kind: 'dsh-bots-realtime',
-              form: 'notice',
-              summary: `后台协调完成（${toolNames || '任务跟进'}）`.slice(0, 120),
-            },
-          }, { surfaceOp: 'append' })
-        },
         runBeat: async ({ signal, onTextDelta }) => {
           if (finalResult) {
             if (finalResult.reply) onTextDelta(finalResult.reply)
@@ -1283,13 +1248,6 @@ export function createRealtimeFastAgent({
       await runWithLazyUiTurn({
         beatKind: 'slow_event', voiceKind:'delivery', alwaysOpen: true,
         prepareLeadingSurface(turn) {
-          // Keep the executor's evidence available without asking Fast to
-          // reconstruct links from it or presenting the text archive as a file.
-          session.append('user/message', {
-            id: randomUUID(), role: 'user',
-            content: [{ type: 'text', text: String(task.result || task.title).slice(0, 2400) }],
-            source: { kind: 'dsh-bots-realtime', form: 'notice', summary: task.id + ' 的执行摘要和验证记录' },
-          }, { surfaceOp: 'append' })
           presentFiles(turn, delivery.files)
         },
         runBeat: async ({ onTextDelta }) => {
