@@ -1,0 +1,671 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>DSH 0.3.0 系列 · Agent Loop 运行图解与插件扩展（rc.5）</title>
+<style>
+:root {
+  --ink:#132a41; --body:#354c60; --dim:#52687b; --edge:#d7e1e8; --soft:#f3f7fa;
+  --blue:#1e54c4; --ice:#eaf1ff; --green:#007361; --mint:#e3f6ef; --warm:#984909;
+  --mono:"Cascadia Code",Consolas,monospace;
+}
+* {box-sizing:border-box}
+html {scroll-padding-top:84px}
+body {margin:0; color:var(--body); background:#fff; font:16px/1.75 "Segoe UI","PingFang SC","Microsoft YaHei UI",sans-serif}
+h1,h2,h3,p,figure,ol,ul,pre,dl,dd {margin:0}
+h1,h2,h3,strong,th,dt,summary {color:var(--ink)}
+h1,h2,h3 {line-height:1.35; text-wrap:balance}
+h1 {font-size:clamp(32px,4.1vw,52px); letter-spacing:-.04em}
+h2 {font-size:clamp(24px,3vw,32px); letter-spacing:-.025em}
+h3 {font-size:20px}
+a {color:var(--blue); text-underline-offset:4px}
+button,summary {cursor:pointer; font:inherit}
+button {background:none; border:0; padding:0; color:inherit}
+button:disabled {opacity:.45; cursor:default}
+:focus-visible {outline:3px solid #df8225; outline-offset:3px}
+code,pre,.mono,.kicker,.index {font-family:var(--mono); font-variant-numeric:tabular-nums}
+code {font-size:.92em; overflow-wrap:anywhere; color:#174ca6}
+p code,li code,td code,dd code {background:var(--soft); border-radius:4px; padding:2px 4px}
+.wrap {width:min(1080px,91%); margin:auto}
+header {position:sticky; top:0; background:#fffffff7; border-bottom:1px solid var(--edge); z-index:3}
+header .wrap,.brand,nav,.row,.choices,.actions,.controls,.tail,.legend {display:flex; align-items:center}
+header .wrap,.tail {justify-content:space-between}
+header .wrap {min-height:60px; gap:18px}
+.brand {gap:10px; color:var(--ink); text-decoration:none; font-weight:750; letter-spacing:-.3px}
+nav {gap:26px; font-size:14px}
+nav a {color:var(--body); text-decoration:none}
+nav a:hover,nav a[aria-current] {color:var(--blue); text-decoration:underline; text-underline-offset:7px}
+.version {color:#1746a6; background:var(--ice); padding:3px 9px; border-radius:5px; font:600 13px/1.6 var(--mono); letter-spacing:0}
+.levels {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:22px 0 0; border:1px solid var(--edge); border-radius:14px; overflow:hidden}
+.levels>div {padding:16px 19px; background:var(--soft)}
+.levels>div+div {border-left:1px solid var(--edge)}
+.levels dt {font:700 16px/1.6 var(--mono); color:var(--blue)}
+.levels dd {font-size:14px; line-height:1.7; margin-top:3px}
+.levels .attempt {background:var(--mint)}
+.attempt dt {color:var(--green)}
+.snapshot {background:#f5f9ff; padding:20px 22px; margin:22px 0; border-radius:14px; border:1px solid #cdddf5}
+.snapshot figcaption {font-size:15px; margin-top:13px}
+.lane {display:grid; grid-template-columns:1fr auto 1fr; gap:12px; align-items:center}
+.lane>div {padding:14px 16px; border-radius:10px; background:white; border:1px solid #cadbf6; min-width:0}
+.lane>div:last-child {border-color:#afded1}
+.lane b {color:var(--blue)}
+.lane>div:last-child b {color:var(--green)}
+.lane p {font-size:14px; margin:4px 0 9px}
+.lane .path {color:var(--dim); font-size:14px; text-align:center}
+.lane .path:after {content:"⟶"; display:block; font:24px/1.2 var(--mono); color:var(--green)}
+.lane .tag {display:inline-block; font:600 13px/1.5 var(--mono); background:var(--ice); color:var(--blue); border-radius:5px; padding:4px 10px; margin:3px 0}
+.lane .tag.retry {color:var(--warm); background:#fff1df}
+.lane .tag.done {color:var(--green); background:var(--mint)}
+.sources {display:flex; flex-wrap:wrap; gap:6px 22px; margin-top:15px; font-size:14px}
+.hero {padding:36px 0 24px}
+.kicker,.index {font-weight:700; color:var(--blue); font-size:14px; letter-spacing:.07em}
+.kicker {margin-bottom:12px; display:flex; gap:12px; align-items:center; flex-wrap:wrap}
+.kicker span {color:var(--dim); font-size:13px; font-weight:400; letter-spacing:0}
+.lead {font-size:18px; max-width:850px; margin-top:14px; color:var(--body)}
+.lab {border:1px solid #cddae5; border-radius:18px; overflow:hidden; box-shadow:0 10px 32px #193c650a}
+.choices {gap:5px; padding:13px 18px; border-bottom:1px solid var(--edge); flex-wrap:wrap}
+.choices>strong {margin-right:auto; font-size:15px}
+.choices button {font-size:14px; padding:5px 10px; border-radius:7px}
+.choices button:hover,.controls button:hover:not(:disabled) {background:var(--soft); color:var(--blue)}
+.choices button[aria-pressed=true] {color:var(--blue); font-weight:700; background:var(--ice)}
+.board {background-color:#f7faff; background-image:radial-gradient(#dce5f0 1px,transparent 1px); background-size:16px 16px; padding:26px 3% 18px}
+.map {position:relative; height:258px}
+.lines {position:absolute; inset:0; width:100%; height:100%}
+.node {position:absolute; width:19%; height:82px; border:1px solid #b9cce2; background:white; display:grid; place-content:center; text-align:center; border-radius:12px; color:var(--ink); box-shadow:0 3px 0 #19354f09; line-height:1.65}
+.node b {font-size:18px}
+.node small {font-family:var(--mono); font-size:13px; color:var(--dim)}
+.node[data-id=inbox] {left:0; top:10px}
+.node[data-id=prep] {left:27%; top:10px}
+.node[data-id=model] {left:54%; top:10px}
+.node[data-id=close] {left:81%; top:10px}
+.node[data-id=tool] {left:54%; top:147px; background:#f5fffb; border-color:#70b7a6}
+.node.active {color:white; background:var(--blue); border-color:var(--blue); box-shadow:0 0 0 5px #205ac51c}
+.node.active small {color:white}
+.node[data-id=tool].active {background:var(--green); border-color:var(--green)}
+.edge {position:absolute; padding:0 5px; font-size:13px; line-height:1.8; background:#f7faff; color:var(--dim); white-space:nowrap}
+.direct {left:77%; transform:translateX(-50%); top:21px}
+.call {left:64.5%; top:106px}
+.again {left:45%; transform:translateX(-50%); top:174px; color:var(--green); font-weight:bold}
+.more {left:75%; top:233px; transform:translateX(-50%); color:var(--blue)}
+.branch {position:absolute; left:0; top:146px; width:30%; font-size:14px; line-height:1.65; color:var(--dim)}
+.branch strong {display:block; margin-bottom:5px}
+.actions {gap:8px}
+.reader {padding:21px 26px; border-top:1px solid var(--edge); display:grid; grid-template-columns:1fr auto; gap:20px; align-items:center}
+.reader h3 {margin:5px 0}
+.reader p {font-size:15px; min-height:3.5em}
+.reader .mono {font-size:13px; color:var(--blue); font-weight:600; overflow-wrap:anywhere}
+.controls {flex-direction:column; gap:12px}
+.controls button {font-size:14px; font-weight:600; border:1px solid #c1cfdd; border-radius:8px; padding:7px 14px}
+.controls .next {background:var(--blue); color:white; border-color:var(--blue); min-width:89px}
+.progress {display:flex; gap:5px; width:100%}
+.progress i {background:#dce5ef; height:4px; flex:1; border-radius:6px}
+.progress .on {background:var(--blue)}
+.note {color:var(--dim); font-size:14px; margin-top:12px}
+.chapter {padding-top:60px}
+.index {display:block; margin-bottom:8px}
+.intro {max-width:880px; margin:12px 0 22px}
+.pair {display:grid; grid-template-columns:1fr 1fr; gap:28px; margin:25px 0}
+.paper {background:var(--soft); padding:24px; border-radius:14px}
+.paper h3 {margin-bottom:14px}
+.trace {list-style:none; padding:0; font-size:15px}
+.trace li {padding:0 0 16px 23px; border-left:2px solid #c6d6e8; position:relative; margin-left:5px}
+.trace li:before {content:""; position:absolute; left:-6px; top:8px; width:10px; height:10px; border-radius:50%; background:var(--blue)}
+.trace li:last-child {padding-bottom:0; border-color:transparent}
+.trace li.result:before {background:var(--green)}
+.trace .result code {color:var(--green)}
+.trace code {display:block; padding:0; font-weight:bold}
+.paper p+p {margin-top:13px}
+.hint {margin:18px 0 0; border-left:3px solid var(--green); padding:13px 18px; background:#f1faf7; font-size:15px}
+table {width:100%; border-collapse:collapse; text-align:left; font-size:15px}
+td,th {padding:14px 16px; vertical-align:top; border-bottom:1px solid var(--edge)}
+th {font-weight:600; background:var(--soft); font-size:14px}
+td:first-child {color:var(--ink); font-weight:600}
+.matrix td:first-child {width:21%}
+.matrix td:nth-child(2) {width:31%}
+.sub {margin:32px 0 13px}
+.legend {flex-wrap:wrap; gap:8px 22px; margin:16px 0; font-size:14px}
+.legend b {font-family:var(--mono); color:var(--blue)}
+.pipe {display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:20px; margin-bottom:16px; list-style:none; padding:0}
+.pipe li {position:relative; background:var(--mint); padding:14px 4px; text-align:center; border-radius:9px; font-size:14px}
+.pipe li:not(:last-child):after {position:absolute; content:"→"; color:var(--green); font-size:18px; top:50%; transform:translateY(-50%); right:-19px}
+.pipe code {display:block; color:var(--green); background:transparent; padding:0; font-size:13px; font-weight:bold}
+details {border-bottom:1px solid var(--edge); padding:17px 0}
+summary {font-weight:650; font-size:17px}
+summary::marker {color:var(--blue)}
+details p {margin:12px 0}
+pre {background:#112a41; color:#e8efff; padding:20px 24px; font-size:14px; border-radius:12px; line-height:1.65; white-space:pre-wrap; overflow-wrap:anywhere}
+pre code {font:inherit; color:inherit}
+pre em {color:#81e4c2; font-style:normal}
+pre b {color:#a9c8ff}
+.compare {display:grid; grid-template-columns:115px 1fr 32px 1fr; align-items:stretch; gap:12px; margin:12px 0}
+.compare>* {display:grid; align-content:center}
+.compare span {padding:14px 18px; border-radius:10px; background:var(--ice); font-size:15px}
+.compare.bot span {background:var(--mint)}
+.compare i {text-align:center; font-size:24px; font-style:normal}
+.refs {font-size:14px; margin-top:23px; color:var(--dim); overflow-wrap:anywhere}
+.tail {margin-top:50px; padding:21px 0 36px; border-top:1px solid var(--edge); gap:12px; flex-wrap:wrap; font-size:14px}
+@media(max-width:1020px) {
+  .node b {font-size:16px}
+  .node small,.edge {font-size:12px}
+  .pipe {grid-template-columns:repeat(3,1fr)}
+  .pipe li:nth-child(3):after {display:none}
+  .pair {gap:16px}
+  .paper {padding:18px}
+}
+@media(max-width:760px) {
+  .levels {grid-template-columns:1fr 1fr}
+  .levels>div {padding:11px 12px}
+  .levels>div:nth-child(odd) {border-left:0}
+  .levels>div:nth-child(n+3) {border-top:1px solid var(--edge)}
+  .lane {grid-template-columns:1fr; gap:7px}
+  .lane .path:after {content:" ↓"; display:inline; font-size:16px}
+  .snapshot {padding:14px}
+  .choices {display:grid; grid-template-columns:repeat(3,1fr)}
+  .choices>strong {grid-column:1/-1; text-align:left}
+  .choices button {background:var(--soft)}
+  header .wrap {min-height:0; padding:9px 0}
+  .brand {font-size:15px}
+  .brand svg {width:25px}
+  nav {font-size:13px; gap:12px}
+  .hero {padding:28px 0 20px}
+  .lead {font-size:16px}
+  .choices {padding:12px; gap:5px}
+  .choices>strong {width:100%; margin-bottom:4px}
+  .choices button {font-size:13px; padding:5px 9px; background:var(--soft)}
+  .board {padding:16px}
+  .map {display:grid; height:auto; gap:18px; grid-template-columns:49% 1fr; align-items:center}
+  .node {position:relative; inset:auto!important; width:100%; height:auto; padding:6px 0; grid-column:1}
+  .node b {font-size:15px}
+  .node[data-id=inbox]:after,.node[data-id=prep]:after,.node[data-id=model]:after {content:"↓"; position:absolute; bottom:-19px; color:var(--dim); left:50%; transform:translateX(-50%); line-height:18px}
+  .node[data-id=model]:after {content:"↓ 有调用"; white-space:nowrap; font-size:12px}
+  .node[data-id=close] {border-style:dashed}
+  .lines,.call {display:none}
+  .edge,.branch {position:static; transform:none; grid-column:2; white-space:normal; width:auto; padding:0; font-size:13px}
+  .branch {grid-row:1/3}
+  .direct {grid-row:3}
+  .direct:before {content:"已作答且没有调用，"}
+  .direct:after {content:"。"}
+  .again {grid-row:4}
+  .again:after {content:"，回到「准备步骤」。"}
+  .more {grid-row:5}
+  .more:before {content:"可结束时检查收件箱。"}
+  .more:after {content:"，否则结束本轮。"}
+  .reader {display:block; padding:16px}
+  .controls {margin-top:12px; flex-direction:row; justify-content:space-between}
+  .progress {width:34%}
+  .chapter {padding-top:41px}
+  .pair {grid-template-columns:1fr}
+  .matrix thead {display:none}
+  .matrix tr {display:block; border-bottom:1px solid var(--edge); padding:13px 0}
+  .matrix tr td {display:block; border:0; width:auto!important; padding:3px 0}
+  .matrix td:first-child {font-size:16px}
+  .compare {grid-template-columns:1fr; gap:6px; margin:20px 0}
+  .compare i {display:none}
+  pre {padding:15px; font-size:13px}
+}
+@media(max-width:560px) {
+  header .wrap {display:block}
+  nav {justify-content:space-between; margin-top:5px}
+  .choices>strong {font-size:13px; margin:0}
+  .choices button {padding:7px 2px}
+  .kicker {row-gap:2px}
+  .kicker span {font-size:12px}
+  .pipe {grid-template-columns:1fr; gap:18px}
+  .pipe li {display:flex; justify-content:space-between; align-items:center; padding:8px 16px}
+  .pipe li:not(:last-child):after {display:block; content:"↓"; right:50%; top:auto; bottom:-18px; line-height:18px; transform:translateX(50%)}
+}
+@media print {
+  header,.choices,.controls,.tail {display:none}
+  .wrap {width:100%}
+  .hero,.chapter {padding-top:20px}
+  .lab,.paper,tr,pre,.pipe {break-inside:avoid}
+  body {font-size:11pt; print-color-adjust:exact}
+  pre {white-space:pre-wrap}
+}
+</style>
+</head>
+<body id="top">
+<header>
+  <div class="wrap">
+    <a class="brand" href="#top">
+      <svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+        <rect width="32" height="32" rx="9" fill="#1e54c4"/>
+        <path d="M7 17a9 9 0 0 1 15-8l2 2m0-5v5h-5M25 15a9 9 0 0 1-15 8l-2-2m0 5v-5h5" fill="none" stroke="white" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+        <circle cx="16" cy="16" r="2.6" fill="#8ff2cf"/>
+      </svg>
+      DSH / Agent Loop <span class="version">0.3.0-rc.5</span>
+    </a>
+    <nav aria-label="页内导航">
+      <a href="#loop">循环图解</a><a href="#session">步骤与队列</a><a href="#hooks">扩展点</a><a href="#examples">代码示例</a><a href="#bot">Bot 接入</a>
+    </nav>
+  </div>
+</header>
+<main class="wrap">
+  <section id="loop" aria-labelledby="title">
+    <div class="hero">
+      <div class="kicker">01 / DEEPSEEK HARNESS <span>0.3.0 系列 · 依据 0.3.0-rc.5</span></div>
+      <h1 id="title">DSH 的 Agent&nbsp;Loop 如何工作？</h1>
+      <p class="lead">Agent Loop 负责推进一轮对话。模型提出工具调用，DSH 执行并记录结果，再把结果交给模型判断。<strong>只要还有待处理的工具回执或下一步输入，这一轮就能继续。</strong></p>
+      <dl class="levels">
+        <div><dt>Session · 会话</dt><dd>跨轮记录消息、模型选择和工具回执。</dd></div>
+        <div><dt>Turn · 一轮</dt><dd>处理一批输入，直到本轮结束。一次提问可以走多步。</dd></div>
+        <div><dt>Step · 一步</dt><dd>确定模型和工具，完成一次推理及其整批工具调用。</dd></div>
+        <div class="attempt"><dt>Attempt · 尝试</dt><dd>向模型发起一次请求。失败后重试，仍属于同一个 Step。</dd></div>
+      </dl>
+    </div>
+    <figure class="lab" aria-label="默认循环的可逐步操作流程图">
+      <div class="choices" role="group" aria-label="选择演示情境">
+        <strong>演示场景</strong>
+        <button aria-pressed="true" data-case="tool">查询版本</button>
+        <button aria-pressed="false" data-case="switch">中途换模型</button>
+        <button aria-pressed="false" data-case="retry">请求重试</button>
+        <button aria-pressed="false" data-case="block">插件拒绝</button>
+        <button aria-pressed="false" data-case="fail">准备失败</button>
+        <button aria-pressed="false" data-case="extra">收尾复核</button>
+      </div>
+      <div class="board">
+        <div class="map">
+          <svg class="lines" viewBox="0 0 1000 258" preserveAspectRatio="none" role="img" aria-label="领取输入后准备步骤并请求模型。若有工具调用，执行并带回执返回准备步骤。可结束时检查收件箱，有新增输入则继续。">
+            <defs>
+              <marker id="arrow" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 7 3.5 0 7Z" fill="#6e88a4"/></marker>
+              <marker id="back" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 7 3.5 0 7Z" fill="#008573"/></marker>
+              <marker id="new" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0 0 7 3.5 0 7Z" fill="#3566ce"/></marker>
+            </defs>
+            <g fill="none" stroke-width="2" stroke="#6e88a4" marker-end="url(#arrow)">
+              <path d="M190 51H263"/><path d="M460 51H533"/><path d="M730 51H803"/>
+              <path d="M635 92V140"/>
+              <path d="M540 188H381Q365 188 365 172V99" stroke="#008573" marker-end="url(#back)"/>
+              <path d="M905 92V231Q905 245 891 245H341Q325 245 325 229V99" stroke="#3566ce" stroke-dasharray="6 5" marker-end="url(#new)"/>
+            </g>
+          </svg>
+          <div class="edge direct">可收尾</div>
+          <div class="edge call">有工具调用</div>
+          <div class="edge again">带回执进入下一步</div>
+          <div class="edge more">有新输入就继续</div>
+          <div class="branch"><strong>什么时候继续？</strong>有待解释的工具回执，或有新输入时，驱动器在同一轮里准备下一步。</div>
+          <div class="node active" data-id="inbox"><b>收件箱</b><small>Inbox</small></div>
+          <div class="node" data-id="prep"><b>准备步骤</b><small>model + ToolStep</small></div>
+          <div class="node" data-id="model"><b>请求模型</b><small>LLM · stream</small></div>
+          <div class="node" data-id="tool"><b>执行工具</b><small>tools.execute</small></div>
+          <div class="node" data-id="close"><b>检查收尾</b><small>next-step?</small></div>
+        </div>
+      </div>
+      <figcaption class="reader">
+        <div aria-live="polite" aria-atomic="true">
+          <div class="mono" id="where">01 / 08 · turn/start</div>
+          <h3 id="what">“这个项目最低支持哪个 Node.js 版本？”</h3>
+          <p id="why">用户通过 followup 提问。默认驱动器 ReactLoopAgent 在空闲时被唤醒，记录 turn/start，再从收件箱领取消息。</p>
+        </div>
+        <div class="controls">
+          <div class="progress" aria-hidden="true"></div>
+          <div class="actions"><button id="prev" disabled>上一步</button><button class="next" id="next">下一步 →</button></div>
+        </div>
+      </figcaption>
+    </figure>
+    <p class="note">点击「下一步」沿图走一遍。再对比「插件拒绝」和「准备失败」，观察输入最后去了哪里。图中使用预设数据，无需联网。</p>
+    <noscript>互动演示需要启用 JavaScript。下文保留了查询示例和分支说明。</noscript>
+  </section>
+
+  <section class="chapter" id="session">
+    <span class="index">02 / STEP &amp; ATTEMPT</span>
+    <h2>什么时候重试，什么时候进入下一步？</h2>
+    <p class="intro">插件提供了一个查询 <a href="../package.json">package.json</a> 中版本要求的工具 <code>project_node_range</code>。假设模型 A 第一次请求失败，重试时成功提出工具调用。期间用户切到模型 B。整轮只走两步，却发出了三次模型请求。</p>
+    <figure class="snapshot">
+      <div class="lane">
+        <div>
+          <b>Step 1　模型 A</b>
+          <p>本步选定 A 和工具后，用户切换到 B。</p>
+          <span class="tag retry">A · 尝试 1 失败</span> → <span class="tag">A · 尝试 2 成功</span>
+          <p>模型发出调用 c1，DSH 执行查询。</p>
+        </div>
+        <span class="path">c1 回执 ≥20</span>
+        <div>
+          <b>Step 2　模型 B</b>
+          <p>重新读取模型选择和工具，带上上一步的查询结果。</p>
+          <span class="tag done">B · 尝试 1 成功</span>
+          <p>模型回答「最低支持 Node.js 20」。</p>
+        </div>
+      </div>
+      <figcaption><strong>是哪一次请求换成了 B？</strong> 第三次。<code>agent.model.select()</code> 记录下一步的完整选择。当前步骤一旦读取了 A，即使后续重试也继续使用 A。</figcaption>
+    </figure>
+    <div class="pair">
+      <article class="paper">
+        <h3>每个 Step 准备一次</h3>
+        <ol class="trace">
+          <li><code>inbox.claim → agent.model.current()</code>领取消息，依次查找待生效的选择、最近使用的选择和 Agent 初始选项。找不到完整的提供方与模型就会准备失败。</li>
+          <li><code>ToolStep.capture → systemPrompt.assemble</code>记下该 Agent 此刻可用的工具定义。用这份清单和选定模型组装指令、变量、上下文及工具声明。</li>
+          <li class="result"><code>agent/pre-step → step/start</code>插件检查候选消息。允许进入后才打开步骤。第一步若没有任何入选消息，本轮可以直接结束。</li>
+        </ol>
+      </article>
+      <article class="paper">
+        <h3>每次 Attempt 都会做</h3>
+        <ol class="trace">
+          <li><code>agent/request → llm.prepareCall()</code>经过兼容钩子，校验调用配置，绑定适配器。随后刷新动态上下文。首次尝试到这里才提交入选的用户消息。</li>
+          <li><code>buildRequest → stream</code>用会话的有效历史、工具记录、配置和工具声明构造只读请求。界面通过 agent/assistant-stream 接收实时帧。</li>
+          <li class="result"><code>assistant/attempt 或 assistant/message</code>失败终态可交给请求错误钩子决定是否重试。成功则记录模型消息，随后检查有无工具调用。</li>
+        </ol>
+      </article>
+    </div>
+    <p class="hint"><strong>重试复用模型选择、工具定义和提示词组装结果。</strong> 它不会再领取输入、重跑 pre-step 或重复写入同一批用户消息。重试时仍会刷新动态事实。若期间发生上下文压缩，系统提示词服务可用本步捕获的指令重建系统消息。</p>
+    <h3 class="sub">模型实际看到什么？</h3>
+    <p class="intro">第二步调用 <code>session.deriveMessages()</code> 取得当前有效消息，另以 <code>session.toolHistory()</code> 提供工具记录。下表省略系统指令和其他上下文，保留这次问答最关键的三条消息。</p>
+    <table class="matrix">
+      <thead><tr><th>消息角色</th><th>Session 中的记录</th><th>传给模型的内容</th></tr></thead>
+      <tbody>
+        <tr><td>user</td><td><code>user/message</code></td><td>这个项目最低支持哪个 Node.js 版本？</td></tr>
+        <tr><td>assistant</td><td><code>assistant/message</code></td><td>请求调用 <code>project_node_range</code>，调用编号为 <code>c1</code>。</td></tr>
+        <tr><td>tool</td><td><code>tool/result</code></td><td>与 <code>c1</code> 对应的结果是 <code>&gt;=20</code>。模型据此回答。</td></tr>
+      </tbody>
+    </table>
+    <details>
+      <summary>在日志里，为什么有的步骤看不到新的 request/header？</summary>
+      <p><code>request/header</code> 保存配置和工具声明。首次请求、恢复、配置或工具变化、开始新请求序列时会记录。其余请求可以沿用已有记录。<code>request/context</code> 在模型、窗口等上下文信息变化时更新。工具名称增减还会通过 <code>developer/message</code> 留下变更记录。</p>
+      <p>判断请求次数时可统计 <code>agent/assistant-stream</code> 的 start 帧及其 attemptId。回放时看会话提交的 <code>assistant/message</code> 和 <code>assistant/attempt</code>，实时帧只在当前进程中发布。</p>
+    </details>
+    <h3 class="sub">消息在什么时候进入这一步？</h3>
+    <p class="intro">开启一轮时，先取走全部 <code>next-step</code> 输入，再取至多一条 <code>next-turn</code> 输入。同一轮内只继续领取前者。已经发给模型的请求不会被新消息改写。</p>
+    <table class="matrix">
+      <thead><tr><th>希望发生什么</th><th>Agent 方法与目标</th><th>实际效果</th></tr></thead>
+      <tbody>
+        <tr><td>另排一个问题</td><td><code>followup(msg)</code> → next-turn</td><td>唤醒空闲驱动器。若正在工作，新问题等到下一轮再领取。</td></tr>
+        <tr><td>补充当前要求</td><td><code>steer(msg)</code> → next-step</td><td>唤醒空闲驱动器。若当前请求已发出，补充内容要到下次准备步骤时才可见。</td></tr>
+        <tr><td>静默补充上下文</td><td><code>inject(msg)</code> → next-step</td><td>不主动唤醒。运行中也可能使本轮继续，因为收尾前会检查队列。</td></tr>
+        <tr><td>显式取消</td><td><code>cancel(cause, options)</code></td><td>向当前活动发出取消信号，默认清空待处理输入。传入 <code>keepInbox: true</code> 可保留队列。已发生的外部操作无法自动回滚。</td></tr>
+      </tbody>
+    </table>
+    <p class="note">例如，查询时收到 steer「只说版本号」和 followup「再查启动命令」。本轮下一步只回答版本号，启动命令留给下一轮。取消信号已经发出、驱动器尚未停稳时，新来的唤醒型输入会转到 next-turn。</p>
+    <h3 class="sub">已经领取的输入会不会丢？</h3>
+    <p class="intro"><code>agent/inbox/claimed</code> 说明消息已离开待处理队列。它和正式写入 <code>user/message</code> 之间还有一个关键节点 <code>step/start</code>。这决定了失败时能否自动退回输入。</p>
+    <table class="matrix">
+      <thead><tr><th>发生时机</th><th>发生了什么</th><th>输入的去向</th></tr></thead>
+      <tbody>
+        <tr><td>步骤开始前</td><td>准备抛错，或取消时保留队列</td><td>若未清空队列，尚未开步的整批消息按领取顺序放回 <code>next-turn</code> 队首。等待下一次唤醒，不会自动反复尝试。</td></tr>
+        <tr><td>步骤开始前</td><td>pre-step 返回 reject</td><td>明确拒绝会以 <code>blocked</code> 收尾。已领取的消息不会自动退回，也不会作为本步用户消息提交。</td></tr>
+        <tr><td>步骤开始后</td><td>请求准备阶段被取消</td><td>领取已确认，不会自动退回。此时若尚未写入用户消息，历史中也不会出现这批输入。</td></tr>
+        <tr><td>进程中断后恢复</td><td>上一轮已领取但还没开步</td><td>恢复会话时在 <code>agent/created</code> 之前放回这批消息。派生的子会话只继承排队内容，不会再领取父会话留下的这一批。</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="chapter" id="hooks">
+<span class="index">03 / EXTENSIONS</span>
+    <h2>插件能在哪些地方改变循环？</h2>
+    <p class="intro">从创建 Agent 开始，按代码执行顺序找接入位置。<code>ctx.agents</code> 负责创建和恢复，<code>agent.model</code> 与工具注册表决定下一步可用的能力，事件钩子让插件在特定时刻参与判断。</p>
+    <details>
+      <summary>创建和恢复 Agent 时，谁拥有会话？</summary>
+      <p>默认循环把工厂注册到 <code>ctx.agents</code>，并依赖 <code>ctx.sessionData</code> 提供会话数据。调用 <code>create()</code> 新建、<code>resume()</code> 恢复，或通过 <code>createFromData(data, { mode })</code> 移交已有的可写数据。后者由工厂接管数据的关闭责任。旧版 <code>agent-loop</code> 的 <code>agents</code> 配置不再创建实例。</p>
+      <p>新建和恢复都先准备 Session，执行 <code>setup(agentCtx, agent)</code>，再发布 Agent 并等待 <code>agent/created</code> 监听器。创建完成后再发送消息。调用方拿到的 <code>AgentHandle</code> 可以通过 <code>dispose()</code> 释放对应实例。<code>whenIdle()</code> 只等待当前活动停稳。</p>
+    </details>
+    <div class="legend" aria-label="事件分发方式">
+      <span><b>waterfall</b> 调用 next() 取得下游决定，再保留或替换</span>
+      <span><b>serial</b> 依次等待监听器</span>
+      <span><b>emit</b> 发出通知</span>
+    </div>
+    <table class="matrix">
+      <thead><tr><th>插件目标</th><th>接入位置</th><th>能做什么，何时生效</th></tr></thead>
+      <tbody>
+        <tr><td>只影响一个 Agent</td><td><code>ctx.agents.create({ setup })</code><br><code>agent.ctx</code></td><td>创建时在 setup 收到专属上下文和 Agent。用该上下文注册工具、提示词或监听器，避免影响其他会话。</td></tr>
+        <tr><td>切换模型或推理强度</td><td><code>agent.model.current()</code><br><code>agent.model.select()</code></td><td>在准备前传入完整的 provider 和 model。省略 <code>reasoningEffort</code> 表示跟随适配器默认值。恢复已有会话时，仅设置初始选项不会覆盖已记录的选择。</td></tr>
+        <tr><td>添加指令或动态事实</td><td><code>ctx.systemPrompt.section()</code><br><code>.variable()</code> · <code>.context()</code></td><td>用 section 贡献长期指令，用 variable 提供模板值。用 context 提供要在每次请求前刷新的事实。工具专属说明可随定义注册为 <code>guidance</code>。</td></tr>
+        <tr><td>检查步骤输入</td><td><code>agent/pre-step</code><br>waterfall</td><td>读取 <code>messages</code>、<code>modelSelection</code>、turn、step 和 signal。允许替换进入步骤的消息，或返回 <code>{ kind: 'reject' }</code>。此时本步模型与工具已经确定。</td></tr>
+        <tr><td>理解旧的请求监听器</td><td><code>agent/request</code><br>已弃用</td><td>现有插件仍可调整部分调用参数。这里更改提供方、模型或推理强度会导致步骤失败。新插件选模型用 <code>agent.model.select()</code>，输出上限用 <code>AgentOptions.maxTokens</code>。</td></tr>
+        <tr><td>接入模型服务</td><td><code>ctx.llm.registerAdapter()</code><br><code>llm/stream</code></td><td>注册提供方适配器，或在流式调用层接入中间件。它们负责一次请求的传输，循环仍决定何时再次发起请求。</td></tr>
+        <tr><td>恢复一次失败的请求</td><td><code>agent/request-error</code><br>waterfall</td><td>遇到模型请求的失败终态，插件可直接返回 <code>{ kind: 'retry' }</code>，在原 Step 内重试。无需重复领取消息或执行 pre-step。不接管时返回 <code>next()</code>。应限制次数并尊重取消信号。</td></tr>
+        <tr><td>新增或限制工具</td><td><code>ctx.tools.register()</code><br><code>ctx.tools.restrict()</code></td><td>注册带参数、输出和执行函数的工具。restrict 可缩小当前 Agent 继承的全局工具范围。一次具体调用是否获准，见下方执行流程。</td></tr>
+        <tr><td>结束前做一次复核</td><td><code>agent/turn-stopping</code><br>serial</td><td>已有结束条件且 next-step 为空时触发。监听器可用 <code>agent.steer()</code> 补充要求，驱动器会再查收件箱。每次都追加会使本轮无法自然结束。</td></tr>
+        <tr><td>显示进度或诊断问题</td><td><code>agent/status</code> · <code>agent/error</code><br><code>agent/assistant-stream</code><br><code>session/event</code></td><td>订阅状态、错误、模型实时帧或会话事件。通过 <code>agent/inbox/claimed</code> 能看出输入何时被领取。观察这些通知无需修改模型请求。</td></tr>
+      </tbody>
+    </table>
+    <h3 class="sub">从声明工具到执行工具，谁负责哪一步？</h3>
+    <p class="intro"><code>ToolStep.capture()</code> 从 Agent 选用的根注册表取得工具定义。提示词和执行器使用同一份定义。模型返回调用后，循环将完整批次和这份 ToolStep 交给 <code>ctx.tools.execute()</code>，由根注册表负责调度、取消和记录。下面是内置注册表执行一次获准调用的顺序。</p>
+    <ol class="pipe" aria-label="工具执行顺序">
+      <li><code>tools/pre-execute</code>允许、拒绝或询问</li>
+      <li><code>ctx.tools.guard</code>检查强制限制</li>
+      <li><code>tools/execute</code>包裹实际执行</li>
+      <li><code>tools/post-execute</code>检查或替换结果</li>
+      <li><code>finalizeContent</code>整理输出内容</li>
+      <li><code>tools/result</code>观察最终结果</li>
+    </ol>
+    <p><strong>如果模型生成期间，插件替换了同名工具呢？</strong> 新定义从下一步起可用。若本步已声明的定义被撤下，尚未开始的调用会以 <code>UNKNOWN_TOOL</code> 失败。执行时仍要经过权限检查，guard 的拒绝决定不能被后续监听器改回允许。</p>
+    <p class="hint">观察工具事件要注意单复数。<code>tools/result</code> 用于观察不可变的最终结果。<code>tool/result</code> 是会话里与调用编号配对的回执。</p>
+    <details>
+      <summary>想按 Agent 动态提供工具，或改变整批调用的执行方式？</summary>
+      <p>如果工具随 Agent 状态变化，可以用 <code>AgentToolRegistry</code> 管理定义，按 <code>set(agent, names)</code> 更新可用名称，并在步骤准备前完成更新。只需限制继承工具时，可在 Agent 作用域使用 <code>ctx.tools.restrict({ allow, deny })</code>。</p>
+      <p>要让当前作用域使用另一种工具分发方式，可通过 <code>ctx.tools.setRoot(registry)</code> 选定根注册表。原生模式直接暴露工具，程序调用模式可以通过 <code>run_code</code> 提供绑定。要为调用选择执行主机，可接入 <code>ctx.tools.setHosts(registry)</code>。普通业务工具只需注册定义。</p>
+    </details>
+    <details>
+      <summary>模型一次请求多个工具，会按什么顺序运行？</summary>
+      <p>允许并行的工具受 <code>maxParallelToolCalls</code> 限制，默认是 10，设为 1 时串行。调整从下个批次生效。独占调用要等前面的并行任务完成，后面的调用也要等它结束。默认驱动器按模型给出的顺序提交结果和附加上下文，完成得早的调用未必先写入会话。</p>
+      <p>工具可以通过 <code>additionalContexts</code> 把补充信息送入下一步，也可以通过 <code>concludesTurn</code> 表示本批结束后可收尾。后者仍要服从已排入 next-step 的输入。</p>
+    </details>
+    <details>
+      <summary>请求失败、工具报错和用户取消，有什么区别？</summary>
+      <p>请求失败时，<code>agent/request-error</code> 可以接管重试。普通工具报错通常会写成错误回执，供模型下一步判断。若步骤异常退出，驱动器会尝试补齐缺失回执，区分结果未知（<code>TOOL_OUTCOME_UNKNOWN</code>）和尚未开始（<code>TOOL_NOT_STARTED</code>）。结果未知时不要盲目重做有副作用的操作。</p>
+      <p>显式取消会触发当前活动的 <code>AbortSignal</code>。工具应响应它。被取消的流若已有对用户交付的正文，驱动器会保留已交付部分，并将消息标为 <code>interrupted</code>。达到模型输出上限则有单独的 <code>max-tokens</code> 结束原因。</p>
+    </details>
+  </section>
+
+  <section class="chapter" id="examples">
+    <span class="index">04 / PLUGIN EXAMPLES</span>
+    <h2>把版本查询接入 DSH</h2>
+    <p class="intro">下面四个片段展示宿主和插件如何分工。第一个由宿主调用，其余三个在目标 Agent 的 <code>setup</code> 中使用，<code>ctx</code> 指该 Agent 的专属上下文。导入语句放在模块顶层。</p>
+    <details open>
+      <summary>① 宿主创建 Agent，指定本次提问用的模型</summary>
+      <p>假设宿主已挂载默认循环、Session 数据服务、工具根注册表和适配器。调用方提供一个全新的 sessionId、可用的 provider 和 model，以及注册下方插件的 setup 函数。</p>
+      <pre><code>import { createUserMessage } from <em>'@deepseek-ai/dsh-llm'</em>
+
+async function askVersion(ctx, { sessionId, provider, model, setup }) {
+  const handle = await ctx.agents.create({
+    sessionId, agentOptions: { provider, model }, setup
+  })
+  try {
+    const { agent } = handle
+    agent.model.select({ provider, model })
+    agent.followup(createUserMessage({
+      source: { kind: 'user' },
+      content: [{ type: 'text', text: <em>'这个项目最低支持哪个 Node.js 版本？'</em> }]
+    }))
+    await agent.whenIdle()
+  } finally {
+    await handle.dispose()
+  }
+}</code></pre>
+      <p>这个一次性示例在空闲后释放 Agent，回答通过会话事件读取。若要继续对话，应保留句柄到会话结束。<code>agentOptions</code> 给出初始值，<code>select()</code> 演示如何在发送消息前明确记录选择。</p>
+    </details>
+    <details>
+      <summary>② 在第一步补充回答要求，保留下游插件的决定</summary>
+      <p>先取下游决定，拒绝或空批次直接传回。用消息工厂生成带来源和标识的新消息。若宿主需要自定义来源的类型声明，应在插件中扩展 MessageSourceMap。</p>
+      <pre><code>import { createUserMessage } from <em>'@deepseek-ai/dsh-llm'</em>
+
+ctx.on(<em>'agent/pre-step'</em>, async ({ step }, next) =&gt; {
+  const decision = await next()
+  if (step !== 1 || decision.kind !== 'enter' || !decision.messages.length) {
+    return decision
+  }
+  const note = createUserMessage({
+    source: { kind: 'project-guide' },
+    content: [{ type: 'text', text: <em>'回答版本问题时，请注明依据的配置字段。'</em> }]
+  })
+  return { ...decision, messages: [...decision.messages, note] }
+})</code></pre>
+      <p>这条补充会进入模型历史。如果只是想长期提供同一条指令，使用 <code>ctx.systemPrompt.section()</code> 可以避免每轮追加一条消息。</p>
+    </details>
+    <details>
+      <summary>③ 注册演示中使用的 project_node_range 工具</summary>
+      <p>假设插件初始化时已读取项目清单 <code>manifest</code>。这个工具不接受路径参数，只暴露一个字段。示例读取的是初始化时的快照。</p>
+      <pre><code>import { defineTool } from <em>'@deepseek-ai/dsh-tools'</em>
+
+ctx.tools.register(defineTool({
+  name: <em>'project_node_range'</em>,
+  description: '查询当前项目 package.json 中的 engines.node',
+  parameters: {},
+  output: {
+    schema: { type: 'string' },
+    render: (_args, value) =&gt; [{ type: 'text', text: value }]
+  },
+  async execute() {
+    return manifest.engines?.node ?? '项目没有声明 Node.js 版本'
+  }
+}))</code></pre>
+      <p>当工具可见并被模型选用时，宿主执行它，结果随工具回执进入后续请求。注册工具本身不会触发调用。</p>
+    </details>
+    <details>
+      <summary>④ 在需要验收时，每轮最多追加一次复核</summary>
+      <p>假设业务层提供同步函数 <code>needsReview(agent, turn)</code>，用于判断当前任务是否需要复核。记录每个 Agent 最近复核过的轮次，在再次来到收尾点时放行。</p>
+      <pre><code>import { createUserMessage } from <em>'@deepseek-ai/dsh-llm'</em>
+
+const reviewed = new WeakMap()
+ctx.on(<em>'agent/turn-stopping'</em>, ({ agent, turn, signal }) =&gt; {
+  if (signal.aborted || reviewed.get(agent) === turn) return
+  if (!needsReview(agent, turn)) return
+  reviewed.set(agent, turn)
+  agent.steer(createUserMessage({
+    source: { kind: 'project-review' },
+    content: [{ type: 'text', text: <em>'请核对版本结论和工具回执是否一致。'</em> }]
+  }))
+})</code></pre>
+      <p>复核发生在本轮内，已有输出可能已经展示。需要在操作发生前阻止它时，应选择工具执行前的权限检查。</p>
+    </details>
+  </section>
+
+  <section class="chapter" id="bot">
+    <span class="index">05 / REALTIME BOT</span>
+    <h2>本仓库的 Realtime Bot 接在哪一层？</h2>
+    <p class="intro">常规插件可以沿用默认驱动器。要在生成中途冻结输出，或在后台任务完成后唤醒同一轮，调度时机也得改变。Realtime Bot 的原生模式为此实现了 DSH 的 Agent 接口。</p>
+    <div class="compare">
+      <strong>默认 Agent</strong><span>ReactLoopAgent 在每步准备时取得模型选择与 ToolStep。</span><i aria-hidden="true">→</i><span>驱动器处理模型重试，调用 tools.execute 提交整批工具，再检查收件箱。</span>
+    </div>
+    <div class="compare bot">
+      <strong>Realtime Bot</strong><span>Bot 注册自定义 Agent，由 adaptive-loop.mjs 调度这一轮。</span><i aria-hidden="true">→</i><span>native-step.mjs 复用 DSH 的 Session、步骤钩子和模型服务，宿主工具仍经过权限检查。</span>
+    </div>
+    <p class="hint"><strong>Bot 的原生模式由自定义 Agent 推进这一个循环。</strong> 它显式调用 pre-step、request 和 turn-stopping 等钩子。若 pre-step 恢复了工具，Bot 适配器还会重新捕获工具并重新组装。默认驱动器则沿用准备时的 ToolStep。开发插件时要先确认当前使用哪种 Agent。</p>
+    <h3 class="sub">同样是“补充一句”，实时调度多做了什么？</h3>
+    <ol class="trace">
+      <li><strong>反馈抵达</strong>　普通反馈立即进入当前会话事件队列，由主模型理解。旧输出和未提交的工具调用立即冻结。显式排队、停止各走自己的路径。</li>
+      <li><strong>模型正在生成</strong>　默认最多再等 500 毫秒。若提前完成，马上处理反馈。连续插话不延后首次截止时间。超时仅中止当次请求，保留原目标、回执和任务关联。未发送草稿与私有推理不会当作聊天回复。</li>
+      <li><strong>工具正在运行</strong>　先合并已有回执，能转后台的调用交给宿主继续并保留编号。后续按编号接收结果，避免重复启动，也不让迟到结果覆盖新要求。</li>
+      <li class="result"><strong>只剩后台工作</strong>　Loop 显示等待状态，等完成、插话或单次等待到期事件。单次最长 10 分钟，到期由主模型复核，可以继续等待。明确停止才取消整轮。</li>
+    </ol>
+    <p class="refs"><strong>沿源码阅读</strong>　<a href="../src/realtime/runtime.mjs">挂载 Agent</a> → <a href="../src/realtime/fast-agent.mjs">接收消息</a> → <a href="../src/realtime/adaptive-loop.mjs">推进与打断</a> → <a href="../src/realtime/native-step.mjs">准备原生步骤</a> → <a href="../src/realtime/host-tools.mjs">执行宿主工具</a></p>
+    <h3 class="sub">核对 0.3.0-rc.5 源码</h3>
+    <p class="refs">本文以 <code>@deepseek-ai/dsh-agent-loop@0.3.0-rc.5</code> 及同版本依赖为准。建议从 <code>turn()</code> 看外层循环，再读 <code>preStep()</code> 和 <code>step()</code>。示例里的工具名、模型 A 和模型 B 都用于说明流程。下方官方源码链接需要联网。</p>
+    <div class="sources">
+      <a href="https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.5">官方版本记录</a>
+      <a href="https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/core/agent-loop/src/agent.ts">默认循环 agent.ts</a>
+      <a href="https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/core/agent-loop/src/inbox.ts">消息队列 inbox.ts</a>
+      <a href="https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/core/agent/src/runtime-types.ts">Agent 钩子契约</a>
+      <a href="https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/core/tools/src/step.ts">工具定义 ToolStep</a>
+      <a href="https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.5/packages/core/system-prompt/src/index.ts">提示词组装</a>
+    </div>
+  </section>
+  <footer class="tail">
+    <a href="realtime-agent.html">继续看 Realtime Bot 运行图解 →</a>
+    <a href="README.md">文档目录</a><a href="#top">回到顶部 ↑</a>
+  </footer>
+</main>
+<script>
+(() => {
+  const find = selector => document.querySelector(selector)
+  const all = selector => document.querySelectorAll(selector)
+  const start = ['inbox', 'turn/start', find('#what').textContent, find('#why').textContent]
+  const prepare = ['prep', 'Step 1 · model.current() → ToolStep.capture()', '确定模型 A 和本步可用的工具',
+    '驱动器读取模型选择，从根注册表捕获工具定义。示例插件提供 project_node_range，负责查询 package.json 的 engines.node。']
+  const admit = ['prep', 'Step 1 · agent/pre-step → step/start', '插件允许这批消息进入第一步',
+    '指令、上下文和工具组装完成后，插件返回 enter。驱动器记录 step/start，这批输入的领取就此确认。']
+  const ask = ['model', 'Step 1 · Attempt 1 · assistant/message', '模型 A 请求查询版本范围',
+    '请求准备成功，驱动器写入用户消息并派生请求。模型返回一个工具调用块，名称是 project_node_range，编号是 c1。查询还没有执行。']
+  const result = ['tool', 'Step 1 · tool/call → tool/result → step/end', '工具回执 c1 给出 “>=20”',
+    '驱动器把整批调用交给 ctx.tools.execute()。本批仅有 c1，通过权限检查后得到结果。工具没有声明可以收尾，驱动器继续下一步。']
+  const read = ['prep', 'Step 2 · agent/pre-step → step/start', '即使没有新消息，也要读一次回执',
+    '驱动器重新读取模型选择和工具，准备第二步。session.deriveMessages() 现在包含用户问题、调用 c1 和对应回执。']
+  const answer = ['model', 'Step 2 · Attempt 1 · assistant/message → step/end', '“项目最低支持 Node.js 20。”',
+    '模型依据 engines.node 解读版本范围，没有提出新调用。若 next-step 为空，驱动器就会通知收尾插件。']
+  const finish = ['close', 'agent/turn-stopping → turn/end', '本轮完成，会话记录保留',
+    '收尾插件没有追加要求，驱动器再次确认 next-step 为空，写入 turn/end。若还有 next-turn 消息，就开始下一轮。否则回到空闲状态。']
+  const known = ['inbox', 'turn/start', '“engines.node 写着 >=20，是什么意思？”',
+    '问题里已有版本范围，模型可以直接解释。驱动器记录新一轮开始并领取输入。']
+  const direct = ['model', 'Step 1 · assistant/message → step/end', '“要求 Node.js 版本不低于 20。”',
+    '模型直接给出答案，没有工具调用。假设此时下一步队列为空，驱动器进入收尾检查。']
+  const cases = {
+    tool: [start, prepare, admit, ask, result, read, answer, finish],
+    switch: [start, prepare,
+      ['prep', 'Step 1 · agent.model.select()', '用户选了 B，这一步仍然用 A',
+        '第一步已经读取模型 A。此时 select() 记录新选择 B。即便它发生在 pre-step 监听器运行期间，也要等下次准备步骤才生效。'],
+      admit, ask, result,
+      ['prep','Step 2 · agent.model.current() → B','第二步读取到模型 B',
+        '重新准备步骤时，待生效的 B 优先于上次请求的 A。驱动器用 B 准备新的请求，保留同一会话的工具回执。'],
+      answer, finish],
+    retry: [known, prepare, admit,
+      ['model','Step 1 · Attempt 1 · agent/request-error','第一次请求遇到临时错误',
+        '记录 assistant/attempt。示例恢复插件直接返回 { kind: "retry" }。未被处理的失败会结束本轮。'],
+      ['model','Step 1 · Attempt 2 · prepareCall()','重新准备一次调用，步骤编号不变',
+        '复用模型 A、ToolStep 和已提交的用户输入。刷新动态上下文，再发一次请求。agent/pre-step 没有被重复执行。'],
+      direct, finish],
+    block: [start, prepare,
+      ['prep','agent/pre-step → turn/end · blocked','插件主动拒绝，本轮结束',
+        'pre-step 返回 { kind: "reject" }。没有 step/start、模型请求或工具调用。已领取的消息不会自动退回队列。对比「准备失败」。']],
+    fail: [start,
+      ['prep','preStep() · step/start 之前','组装提示词时发生异常',
+        '假设指令引用了一个未注册的变量。驱动器已经领取输入，尚未打开步骤。此时会进入本轮的异常处理。'],
+      ['inbox','returnClaims() → turn/end · error','输入退回 next-turn 队首',
+        '队列没有被清空，未开步的输入按领取顺序退回。修复变量后，下一次正常唤醒就能取到它。和明确返回 reject 的结果不同。']],
+    extra: [known, prepare, admit, direct,
+      ['close','agent/turn-stopping → agent.steer()','插件要求补一个例子',
+        '监听器用 steer 追加「请举一个符合版本范围的例子」。驱动器重新检查 next-step，发现有新输入，暂不写入 turn/end。'],
+      ['prep','Step 2 · agent/pre-step → step/start','补充要求进入同一轮',
+        '驱动器领取新要求。前一步的回答仍在会话历史里，模型可以接着举例。'],
+      ['model','Step 2 · assistant/message → step/end','“例如，Node.js 22 满足这个要求。”',
+        '复核插件已记录这一轮的复核，下一次收尾时不会重复追加。'],finish]
+  }
+  const pad = n => String(n).padStart(2,'0')
+  let active = 'tool'
+  let at = 0
+  function render() {
+    const path = cases[active]
+    const [node, event, title, explanation] = path[at]
+    all('[data-id]').forEach(el => el.classList.toggle('active', el.dataset.id === node))
+    all('[data-case]').forEach(el => el.setAttribute('aria-pressed', String(active === el.dataset.case)))
+    find('#where').textContent = pad(at + 1) + ' / ' + pad(path.length) + ' · ' + event
+    find('#what').textContent = title
+    find('#why').textContent = explanation
+    find('#prev').disabled = at === 0
+    find('#next').textContent = at === path.length - 1 ? '重新演示' : '下一步 →'
+    find('.progress').replaceChildren(...path.map((_, i) => {
+      const bar = document.createElement('i')
+      if (i <= at) bar.className = 'on'
+      return bar
+    }))
+  }
+  all('[data-case]').forEach(button => button.addEventListener('click', () => {
+    active = button.dataset.case
+    at = 0
+    render()
+  }))
+  find('#next').addEventListener('click', () => { at = (at + 1) % cases[active].length; render() })
+  find('#prev').addEventListener('click', () => { at = Math.max(0, at - 1); render() })
+  render()
+
+  const sections = [...all('main section')]
+  const links = [...all('nav a')]
+  function markSection() {
+    const current = sections.filter(el => el.getBoundingClientRect().top <= 130).pop() || sections[0]
+    links.forEach(link => {
+      if (link.hash === '#' + current.id) link.setAttribute('aria-current','location')
+      else link.removeAttribute('aria-current')
+    })
+  }
+  markSection()
+  addEventListener('scroll', markSection, {passive:true})
+  addEventListener('resize', markSection)
+  let closed = []
+  addEventListener('beforeprint', () => {
+    closed = [...all('details:not([open])')]
+    closed.forEach(el => { el.open = true })
+  })
+  addEventListener('afterprint', () => closed.forEach(el => { el.open = false }))
+})()
+</script>
+</body>
+</html>
