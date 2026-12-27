@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { safeId, record, encodeDocument, parseDocument, compareVersions, MAX_DOCUMENT_BYTES } from './memory-document.mjs'
 import { memoryGraph } from './memory-graph.mjs'
+import { memoryLifecycle } from './memory-lifecycle.mjs'
 
 const kinds = new Set(['workspaces','bots','tasks','users'])
 const fold = value => String(value).normalize('NFKC').toLowerCase()
@@ -201,10 +202,12 @@ export function createMemoryStore({ dir, log = () => {}, loadGraph = () => impor
     return withBucket(kind,scope,(_,rows) => rows.filter(e=>visible(e,options.inWorkspace)).map(meta),false,true)
   }
 
-  function read(kind,scope,id,inWorkspace) {
-    return withBucket(kind,scope,(_,rows) => {
+  function read(kind,scope,id,inWorkspace,tool = false) {
+    return withBucket(kind,scope,async (_,rows) => {
       const key = safeId(id)
-      return rows.find(e=>e.id===key && visible(e,inWorkspace)) || null
+      const entry = rows.find(e=>e.id===key && visible(e,inWorkspace)) || null
+      if (tool && entry) await lifecycle.touch(kind,scope,entry).catch(error=>log('memory usage unavailable',error))
+      return entry
     })
   }
 
@@ -220,6 +223,7 @@ export function createMemoryStore({ dir, log = () => {}, loadGraph = () => impor
       ...old, ...input, id, tags:input.tags ?? old?.tags, relations:input.relations ?? old?.relations,
       topic:input.topic ?? old?.topic, workspaceId:kind==='bots' ? binding : null,
       source:input.source || old?.source, createdAt:old?.createdAt || now, updatedAt:now,
+      evidenceAt:input.evidenceAt || 0,
       history:[old?.revision,remote?.revision,...(old?.history || []),...(remote?.history || [])]
     })
     const target = fileOf(folder,entry)
@@ -243,16 +247,22 @@ export function createMemoryStore({ dir, log = () => {}, loadGraph = () => impor
     return withBucket(kind,scope,(folder,rows) => save(folder,rows,kind,input),true)
   }
 
+  async function erase(folder,rows,entry) {
+    await unlink(fileOf(folder,entry))
+    summaries.delete(fileOf(folder,entry))
+    await forgetLegacy(folder,entry.id).catch(error=>log('legacy memory index cleanup failed',error))
+    await index(folder,rows.filter(e=>e!==entry),{rebuild:true,previousTopic:entry.topic})
+  }
+
+  const lifecycle = memoryLifecycle({dir,withBucket,save,erase,directory,writeAtomic,log})
+
   function remove(kind,scope,entryId,expectedRevision) {
     return withBucket(kind,scope,async (folder,rows) => {
       const id = safeId(entryId)
       const entry = rows.find(e=>e.id===id)
       if (!entry) return false
       if (expectedRevision && entry.revision !== expectedRevision) throw changed()
-      await unlink(fileOf(folder,entry))
-      summaries.delete(fileOf(folder,entry))
-      await forgetLegacy(folder,id).catch(error=>log('legacy memory index cleanup failed',error))
-      await index(folder,rows.filter(e=>e!==entry),{rebuild:true,previousTopic:entry.topic})
+      await erase(folder,rows,entry)
       return true
     })
   }
@@ -302,16 +312,17 @@ export function createMemoryStore({ dir, log = () => {}, loadGraph = () => impor
 
   return {
     search, read, write, remove, exportDocument, transfer,
+    archive:lifecycle.archive, history:lifecycle.history, resolve:lifecycle.resolve, reconcile:lifecycle.reconcile,
     listWorkspace:(id,options)=>list('workspaces',id,options),
-    readWorkspace:(id,key)=>read('workspaces',id,key),
+    readWorkspace:(id,key,tool)=>read('workspaces',id,key,undefined,tool),
     writeWorkspace:(id,input)=>write('workspaces',id,input),
-    deleteWorkspace:(id,key)=>remove('workspaces',id,key),
+    deleteWorkspace:(id,key,revision)=>remove('workspaces',id,key,revision),
     listBot:(id,options)=>list('bots',id,options),
-    readBot:(id,key,ws)=>read('bots',id,key,ws),
+    readBot:(id,key,ws,tool)=>read('bots',id,key,ws,tool),
     writeBot:(id,input)=>write('bots',id,input),
-    deleteBot:(id,key)=>remove('bots',id,key),
+    deleteBot:(id,key,revision)=>remove('bots',id,key,revision),
     listUser:(id,options)=>list('users',id,options),
-    readUser:(id,key)=>read('users',id,key),
+    readUser:(id,key,tool)=>read('users',id,key,undefined,tool),
     writeUser:(id,input)=>write('users',id,input),
     deleteUser:(id,key)=>remove('users',id,key),
     workspacePrompt:(id,limit=20)=>prompt('workspaces',id,'【当前工作区公共记忆索引】',{},limit),

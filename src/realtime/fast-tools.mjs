@@ -426,10 +426,10 @@ async function executeTool(name, rawArgs, env) {
       case 'fast_memory_read': {
         if (!memory) return '记忆服务未启用。'
         const entry = args.scope === 'user'
-          ? await memory.readUser(userId, args.id)
+          ? await memory.readUser(userId, args.id, true)
           : args.scope === 'workspace'
-          ? (workspaceId ? await memory.readWorkspace(workspaceId, args.id) : null)
-          : (bot?.id ? await memory.readBot(bot.id, args.id, workspaceId) : null)
+          ? (workspaceId ? await memory.readWorkspace(workspaceId, args.id, true) : null)
+          : (bot?.id ? await memory.readBot(bot.id, args.id, workspaceId, true) : null)
         if (!entry) return `未找到记忆条目 ${args.id}。`
         return describeEntry(entry)
       }

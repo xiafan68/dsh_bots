@@ -59,7 +59,7 @@ export async function runTaskMemory(memory,taskId,args,botId) {
     return '已保存任务记忆 '+row.id
   }
   if (args.action==='read') {
-    const row = await memory.read('tasks',taskId,args.id)
+    const row = await memory.read('tasks',taskId,args.id,undefined,true)
     return row ? describeEntry(row) : '未找到任务记忆。'
   }
   const {entries} = await memory.search('tasks',taskId,{query:args.query,related_to:args.related_to})
@@ -102,6 +102,7 @@ export function record(input) {
     revision, history: [...new Set(history)].slice(0,32),
     workspaceId: input.workspaceId ? safeId(input.workspaceId, true) : null,
     createdAt: Number(input.createdAt) || 0, updatedAt: Number(input.updatedAt) || 0,
+    evidenceAt: Number(input.evidenceAt) || 0,
     source: input.source ? String(input.source).slice(0,120) : null,
     updatedBy: String(input.updatedBy || 'human').slice(0,80) }
 }
@@ -111,7 +112,7 @@ export function encodeDocument(entry, portable = false) {
   const meta = { version: 2, ...fields, history: entry.history }
   if (!portable) Object.assign(meta, {
     workspaceId: entry.workspaceId, createdAt: entry.createdAt, updatedAt: entry.updatedAt,
-    source: entry.source, updatedBy: entry.updatedBy
+    source: entry.source, updatedBy: entry.updatedBy, evidenceAt:entry.evidenceAt
   })
   return '---\n' + HEADER + JSON.stringify(meta) + '\n---\n' + content
 }

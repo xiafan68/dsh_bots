@@ -29,8 +29,21 @@ export const MEMORY_POLICY_PROMPT = `## 记忆策略
 - 只有用户明确要求“记住、保存到记忆、以后按此执行”等语义时，才可以在当前回合主动调用记忆写入工具。普通聊天、一次性事实、临时任务细节和没有未来复用价值的内容不要写入。
 - 记忆必须有未来指导意义，并选择正确类型。\`fact\` 是可核实事实，\`preference\` 是偏好，\`guidance\` 是可复用经验，\`decision\` 是已确认决定。不要把猜测、未验证结论或整段对话存进去。
 - 范围要严格区分。\`user\` 保存跨项目的用户偏好，\`workspace\` 保存项目事实和决定，\`bot\` 保存特定 Bot 的经验，任务临时信息留在任务范围。用户范围只在用户明确要求时写入。
-- 每条记忆应简短、可独立理解，写明适用范围或证据来源。发现已有条目能表达同一内容时先读取并更新它，不要制造重复条目。
-- 轮次结束后系统可能在后台独立评估本轮是否产生值得保留的记忆。这个评估不构成当前回合的写入授权，也不要为了触发它而调用记忆工具。`
+- 每条只写一个可独立理解的事实或行动规则，优先用一句话说明适用条件和做法，不写对话回顾。发现已有条目能表达同一内容时先读取并更新它，不要制造重复条目。
+- 系统仅在每日整理或用户点击整理时批量评估对话。整理不构成当前回合的写入授权，也不要为了触发它而调用记忆工具。`
+
+// The editor needs the active role and custom constraints, not two copies of
+// the chat tool instructions or the foreground memory-writing policy.
+export function memoryReviewContext(bot) {
+  const runtime = bot?.runtime || {}
+  const single = runtime.realtimeMode === 'native' || runtime.adaptive?.enabled
+  const custom = single ? [runtime.adaptive?.prompt] : [runtime.fastPrompt,runtime.slowPrompt]
+  return JSON.stringify({
+    mode: single ? '单主模型，DSH 工具和实时调度' : 'Fast 交互，Slow 思考与任务执行',
+    instructions: [...new Set([bot?.systemPrompt,...custom].filter(v=>typeof v==='string' && v.trim()))]
+      .map(v=>v.trim().slice(0,800)),
+  })
+}
 
 function resolveTierSection(defaultText, customText, mode = 'append') {
   const clean = typeof customText === 'string' ? customText.trim() : ''

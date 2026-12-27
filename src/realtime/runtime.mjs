@@ -1,3 +1,4 @@
+import { adaptiveActor } from './adaptive-loop.mjs'
 import { userCommands } from './supervisor.mjs'
 import { botDirectory } from './assignments.mjs'
 import { recentActivity } from './progress.mjs'
@@ -13,7 +14,7 @@ import { createRealtimeFastAgent } from './fast-agent.mjs'
 import { createFastScheduler } from './fast-budget.mjs'
 import { createSlowEventBridge } from './slow-bridge.mjs'
 import { createMemoryMaintenance } from './memory-maintenance.mjs'
-import { composeFastSystemPrompt, composeSlowSystemPrompt } from './prompts.mjs'
+import { memoryReviewContext } from './prompts.mjs'
 
 /**
  * Top-level Realtime Agent Runtime Coordinator for `dsh-bots`:
@@ -53,25 +54,32 @@ export function createRealtimeRuntime({
   })
   const memoryMaintenance = createMemoryMaintenance({
     memory, store, service, storageDir, log,
-    currentLogicFor: ({ bot }) => [
-      'Fast Runtime system prompt:',
-      composeFastSystemPrompt({ bot }),
-      'Slow Runtime system prompt:',
-      composeSlowSystemPrompt({ bot }),
-    ].join('\n\n'),
+    sessionFor: async id => {
+      const live = liveSessions.get(id)?.session
+      if (live) return live
+      const log = await ctx.get('sessionQuery', false)?.readSession(id)
+      if (!log) return null
+      return { inheritedEventCount: log.inheritedEventCount, snapshotEvents: (from,to) => log.events.slice(from,to) }
+    },
+    currentLogicFor: ({ bot }) => memoryReviewContext(bot),
     review: async ({ bot, systemText, data }) => {
       // A host-provided stream is commonly a deterministic foreground/test
       // transport. Never consume it from an invisible maintenance job.
       if (llmStream) return ''
+      const entry = [...liveSessions.values()].find(item => item.botId === bot.id && item.kind === 'private')
+      const selection = entry?.agent?.model?.current?.()
+      const rt = bot.runtime
+      const actor = rt?.realtimeMode === 'native' || rt?.adaptive?.enabled ? adaptiveActor(bot, rt.adaptive || {}) : bot
+      const modelRoute = await policy.resolveFastModelRoute(actor, selection)
       const result = await policy.streamModel({
-        bot, systemText, tools: [], signal: undefined,
+        bot, systemText, modelRoute, tools: [], signal: AbortSignal.timeout(90000),
         messages: [{ role: 'user', content: [{ type: 'text', text: data }] }],
       })
       // Maintenance requires a complete JSON response. Preserve the round
       // when the model is unavailable or returns no usable text so a manual
       // retry can process it later.
       const text = typeof result?.text === 'string' ? result.text.trim() : ''
-      return text || null
+      return text && !result.toolCalls?.length ? { text, route: result.route } : null
     },
   })
   const slowBridge = createSlowEventBridge({ ctx, store, eventBus, contextManager, log,
@@ -437,7 +445,6 @@ export function createRealtimeRuntime({
         getBot: () => store.getBot(bot.id),
         getPeerContext: buildPeerContext,
         log,
-        onRoundEnd: (info) => memoryMaintenance.observeRound(info),
       })
 
       const hostTools = await mountHostTools(ctx, agent, service, warn, {

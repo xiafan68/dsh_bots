@@ -4,6 +4,7 @@
 
 | 页面 | 讲什么 | 适合谁读 |
 | --- | --- | --- |
+| [记忆提炼与评测](memory-review.md) | 会话切分、证据复核、历史回放结果和复测步骤 | 想了解哪些内容会被记住或改进提示词的人 |
 | [Bots 优化方案](optimization/README.md) | 六个优化方向的现状、目标、边界和验收场景 | 规划、实现或验证 Realtime Bot 与 Coding Harness 改进的人 |
 | [Realtime Bot 运行图解](realtime-agent.html) | Realtime Bot 原生 Agent Loop 的交互时间线、工具回执、插话提醒与后台等待。下载或在本地用浏览器打开 | 想看懂聊天与后台工作如何协同的人 |
 | [requirements.md](requirements.md) | 需求文档（草案 v0.2）：要解决什么问题、边界在哪、参考了哪个实现 | 想知道「为什么长这样」的人 |

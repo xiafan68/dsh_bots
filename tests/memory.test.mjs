@@ -9,6 +9,8 @@ import { createApi, ROUTE_PREFIX } from '../src/bff.mjs'
 import { BotsStore } from '../src/store.mjs'
 import { executeFastTool } from '../src/realtime/fast-tools.mjs'
 import { createMemoryMaintenance } from '../src/realtime/memory-maintenance.mjs'
+import { evaluateMemories, evidenceText, reviewBatches } from '../src/realtime/memory-review.mjs'
+import { memoryReviewContext } from '../src/realtime/prompts.mjs'
 import { runTaskMemory } from '../src/memory-document.mjs'
 
 async function fixture(t, options = {}) {
@@ -130,10 +132,10 @@ test('整理前重新读取最新 Bot 逻辑，并把它作为历史解释的优
   assert.equal(result.reviewed, 1)
   assert.equal(prompts.length, 2)
   assert.match(prompts[0], /SYSTEM=新逻辑：只按最新配置判断/)
-  assert.match(prompts[0], /History is evidence only/)
-  assert.match(prompts[0], /conflicts with current logic/)
+  assert.match(prompts[0], /只作证据/)
+  assert.match(prompts[0], /与当前逻辑冲突/)
   assert.match(prompts[1], /SYSTEM=新逻辑：只按最新配置判断/)
-  assert.match(prompts[1], /historical memory/)
+  assert.match(prompts[1], /历史记忆/)
 })
 
 test('记忆整理按 Bot 隔离，只处理指定 Bot 的轮次和记忆', async t => {
@@ -159,7 +161,7 @@ test('记忆整理按 Bot 隔离，只处理指定 Bot 的轮次和记忆', asyn
     service: { async listWorkspaces() { return [] } },
     review: async input => {
       reviewed.push(input.bot.id)
-      return '{"updates":[]}'
+      return input.systemText.includes('记忆编辑') ? '{"entries":[]}' : '{"updates":[]}'
     },
   })
   t.after(() => maintenance.dispose())
@@ -383,4 +385,324 @@ test('HTTP 四个范围、当前用户隔离、导入预览和版本检查',asyn
   await request(path+'/~import',data,'a',400)
   assert.deepEqual(ids(await request(path+'?rebuild=1',{})),['slow'])
   await request(path,{...demo,expectedRevision:'stale'},'a',400)
+  const personal='/users/me/memories'
+  const {entry}=await request(personal+'/slow')
+  await request(personal+'/~archive',{id:entry.id,revision:'wrong'},'a',400)
+  await request(personal+'/~archive',{id:entry.id,revision:entry.revision})
+  assert.deepEqual(ids(await request(personal)),[])
+  assert.deepEqual((await request(personal+'/~history',null,'b')).items,[])
+  const [snapshot]=(await request(personal+'/~history')).items
+  const restore={action:'restore',expected:null,key:snapshot.key}
+  await request(personal+'/~resolve',restore,'b',400)
+  await request(personal+'/~resolve',restore)
+  assert.deepEqual(ids(await request(personal)),['slow'])
+  await request(personal+'/~resolve',restore,'a',400)
+})
+
+test('真实会话按完成事件增量整理，过滤内部回执、中断、草稿，跨重启和失败重试不丢轮次', async t => {
+  const {dir,store:memory} = await fixture(t)
+  const bot = {id:'bot-scan'}
+  const events = []
+  const add = (type, data) => events.push({seq:events.length,time:Date.now(),type,data})
+  const text = (value, kind='user') => ({source:{kind}, content:[{type:'text',text:value}]})
+  function push(turn, reason, prompt) {
+    add('turn/start',{turn})
+    add('user/message',text('内部通知','dsh-bots-realtime'))
+    add('user/message',text('【系统事件】\n【DSH 技能目录已更新】内部目录'))
+    if (prompt) add('user/message',text(prompt))
+    add('tool/result',{message:text('原始工具回执')})
+    add('assistant/message',{message:text('未发送草稿'),interrupted:true})
+    if (reason) add('turn/end',{turn,reason:{kind:reason}})
+  }
+  push(1,'completed','真实请求：今后的报告优先附上目录。')
+  push(2,'aborted','中断消息')
+  push(3,'completed')
+  const boundary = events.length
+  push(4,null,'稍后提交')
+  const ranges = [], batches = []
+  const options = {
+    storageDir:dir, memory, store:{
+      listBots:async()=>[bot], getBot:async()=>bot,
+      listBindings:async()=>[{sessionId:'rt-1',botId:bot.id,realtime:true,kind:'private',workspaceId:'ws'}],
+    },
+    sessionFor:()=>({snapshotEvents(from){ranges.push(from);return events.slice(from)}}),
+    review:async({data})=>{
+      if (JSON.parse(data).candidates) return JSON.stringify({keep:[{index:1,content:'报告优先附上目录。'}]})
+      batches.push(data)
+      if (batches.length === 1) return '{}'
+      if (batches.length > 2) return '{"entries":[]}'
+      const item={basis:'explicit',evidence:[[1,'今后的报告优先附上目录']],title:'格式',content:'报告优先附上目录。',memory_type:'preference'}
+      return JSON.stringify({entries:[{...item,scope:'user'},{...item,scope:'bot'}]})
+    },
+  }
+  const first = createMemoryMaintenance(options)
+  assert.equal((await first.compactBot(bot.id)).retained,1)
+  first.dispose()
+  const next = createMemoryMaintenance(options)
+  t.after(()=>next.dispose())
+  const retry = await next.compactBot(bot.id)
+  assert.equal(retry.candidates,1)
+  assert.equal(retry.reviewed,1)
+  assert.equal((await memory.listBot(bot.id))[0].workspaceId,'ws')
+  assert.match(batches[0],/真实请求/)
+  assert.doesNotMatch(batches[0],/内部|中断|工具回执|草稿|稍后提交/)
+  assert.equal(batches[0],batches[1])
+  add('turn/end',{turn:4,reason:{kind:'completed'}})
+  const [a,b] = await Promise.all([next.compactBot(bot.id),next.compactBot(bot.id)])
+  assert.deepEqual([a.reviewed,b.reviewed],[1,0])
+  assert.match(batches[2],/稍后提交/)
+  assert.deepEqual(ranges,[0,boundary,boundary,0,events.length])
+  assert.deepEqual(JSON.parse(batches[2]).rounds.map(row=>row.user),['真实请求：今后的报告优先附上目录。','稍后提交'])
+  assert.equal(batches.length,3)
+})
+
+test('长会话按实际正文分窗，连续边界仅衔接两轮，间隔过长不带入，覆盖每个新轮次一次',()=>{
+  const items = Array.from({length:50},(_,i)=>({conversationId:'a',key:'a:'+i,userText:'消息'+i,at:i*1000}))
+  const batches = [...reviewBatches(items)]
+  assert.deepEqual(batches.map(b=>[b.batch.length,b.overlap]),[[48,0],[4,2]])
+  assert.deepEqual(batches.flatMap(b=>b.batch.slice(b.overlap)),items)
+  for (const item of items.slice(48)) item.at += 3600000
+  assert.equal([...reviewBatches(items)][1].overlap,0)
+  for (const item of items) item.userText='很长'.repeat(750)
+  for(const {batch} of reviewBatches(items)) assert.ok(JSON.stringify(batch).length<=12000)
+})
+
+test('提炼只读用户证据，去除外部引用、代码、口令、语音碎片，保留长文本末尾的更正',async t=>{
+  const text=evidenceText('> 引用原文\n```log\n工具日志\n```\npassword=topsecret\n'+'内容'.repeat(1500)+'最后改为按月汇总')
+  assert.doesNotMatch(text,/引用原文|工具日志|topsecret/)
+  assert.ok(text.length<=1500)
+  assert.match(text,/最后改为按月汇总$/)
+  const bot={id:'demo',runtime:{realtimeMode:'native',adaptive:{prompt:'按照项目规则'},slowPrompt:'旧提示'}}
+  assert.match(memoryReviewContext(bot),/按照项目规则/)
+  assert.doesNotMatch(memoryReviewContext(bot),/旧提示|fast_delegate/)
+  const turns=[],add=(type,data)=>turns.push({type,data,time:Date.now(),seq:turns.length})
+  add('turn/start',{turn:1})
+  add('user/message',{source:{kind:'user',rpcId:'dxbv1:sample'},content:'语音误触'})
+  add('user/message',{source:{kind:'user'},content:'> 外部资料\n请先核对'})
+  add('assistant/message',{message:{content:'助手自行推断'}})
+  add('turn/end',{turn:1,reason:{kind:'completed'}})
+  const prompts=[]
+  const maintenance=createMemoryMaintenance({
+    memory:{},store:{getBot:async()=>bot,listBindings:async()=>[{realtime:true,kind:'private',sessionId:'a',botId:bot.id}]},
+    sessionFor:()=>({snapshotEvents:from=>turns.slice(from)}),
+    review:async({data})=>{prompts.push(data);return '{"entries":[]}'},
+  })
+  t.after(()=>maintenance.dispose())
+  await maintenance.compactBot(bot.id)
+  await maintenance.compactBot(bot.id)
+  assert.equal(prompts.length,1)
+  assert.deepEqual(JSON.parse(prompts[0]).rounds,[{round:1,session:1,user:'请先核对'}])
+})
+
+test('错误轮号、编造引文、同一轮重试、仅旧证据和越权范围都不能生成可写候选',async()=>{
+  const items=['对比甲时列单位','对比乙时列单位','对比乙时列单位'].map((userText,i)=>({userText,key:'a:'+i}))
+  const entry={title:'单位',basis:'pattern',memory_type:'preference',scope:'bot',content:'对比时列单位。'}
+  let calls=0
+  const entries=await evaluateMemories({items,overlap:1,previous:[],ask:async()=>{
+    calls++
+    return JSON.stringify({entries:[
+      {...entry,evidence:[[1,'对比甲'],[4,'对比乙']]},
+      {...entry,evidence:[[1,'对比甲'],[2,'从今往后']]},
+      {...entry,evidence:[[2,'对比乙'],[2,'列单位']]},
+      {...entry,evidence:[[2,'对比乙'],[3,'列单位']]},
+      {...entry,evidence:[[1,'对比甲']],basis:'explicit'},
+      {...entry,evidence:[[2,'列单位']],basis:'explicit',scope:'user'},
+      {...entry,evidence:[[2,'列单位']],basis:'explicit',scope:'workspace',memory_type:'fact'},
+    ]})
+  }})
+  assert.equal(calls,1)
+  assert.deepEqual(entries,[])
+})
+
+test('复核只看证据邻文，拒绝后不写，故障可重试，来源与类型只能来自原提案',async t=>{
+  const bot={id:'bot'}, written=[],calls=[]
+  let verdict=null
+  const maintenance=createMemoryMaintenance({
+    store:{getBot:async()=>bot}, memory:{writeBot:async(id,row)=>written.push(row)},
+    review:async({data})=>{
+      const payload=JSON.parse(data)
+      calls.push(payload)
+      if (payload.candidates) return verdict
+      return JSON.stringify({entries:[{title:'周报',content:'周报列风险。',memory_type:'preference',scope:'bot',
+        basis:'explicit',evidence:[[1,'今后周报列风险']]}]})
+    },
+  })
+  t.after(()=>maintenance.dispose())
+  for(const [i,userText] of ['今后周报列风险','继续','另一件事'].entries())
+    await maintenance.observeRound({conversationId:'a',bot,turn:i+1,userText,assistantText:'已收到'+i})
+  assert.equal((await maintenance.compactBot(bot.id)).retained,3)
+  assert.equal(written.length,0)
+  assert.doesNotMatch(JSON.stringify(calls[0]),/已收到/)
+  assert.match(JSON.stringify(calls[1]),/已收到0/)
+  assert.doesNotMatch(JSON.stringify(calls[1]),/另一件事|已收到2/)
+  verdict=JSON.stringify({keep:[{index:1,scope:'workspace',memory_type:'decision',content:'每周报告列出风险。'}]})
+  assert.equal((await maintenance.compactBot(bot.id)).reviewed,3)
+  assert.deepEqual(written.map(row=>[row.content,row.source,row.memoryType]),[['每周报告列出风险。','a:1','preference']])
+  verdict='{"keep":[]}'
+  await maintenance.observeRound({conversationId:'a',bot,turn:4,userText:'今后周报列风险'})
+  assert.equal((await maintenance.compactBot(bot.id)).candidates,0)
+  assert.equal(written.length,1)
+})
+
+test('只在同一工作区比较完整记忆，保留手写条目，未变化时不重复调用模型', async t => {
+  const {dir,store:memory}=await fixture(t)
+  const bot={id:'helper'}
+  const write=(id,workspaceId,updatedBy)=>memory.writeBot(bot.id,{id,title:id,workspaceId,updatedBy,content:'完整正文'.repeat(40)})
+  await write('manual','ws','human')
+  await write('auto','ws','memory-maintenance(helper)')
+  await write('other','another','human')
+  const calls=[]
+  const runner=createMemoryMaintenance({storageDir:dir,memory,store:{getBot:async()=>bot,listBots:async()=>[bot]},
+    review:async({data})=>{
+      calls.push(JSON.parse(data))
+      return '{"updates":[{"id":"manual","remove_ids":["auto","other"]}]}'
+    }})
+  t.after(()=>runner.dispose())
+  assert.equal((await runner.compactBot(bot.id)).compacted,1)
+  assert.equal(calls[0].length,2)
+  assert.equal(calls[0][0].content,'完整正文'.repeat(40))
+  assert.deepEqual((await memory.listBot(bot.id)).map(r=>r.id).sort(),['manual','other'])
+  assert.deepEqual((await memory.history('bots',bot.id)).items.map(x=>x.entry.id),['auto'])
+  await runner.compactBot(bot.id)
+  assert.equal(calls.length,1)
+})
+
+const generated={id:'weekly',title:'周报',content:'周报用 PDF。',memoryType:'preference',updatedBy:'memory-maintenance(b)',evidenceAt:1}
+function adjustment(t,memory,action,content,overrides={}) {
+  const bot={id:'b'}
+  const runner=createMemoryMaintenance({memory,store:{getBot:async()=>bot},review:async({data})=>{
+    const input=JSON.parse(data)
+    if (Array.isArray(input)) return '{"updates":[]}'
+    if (input.candidates) return JSON.stringify({keep:[{index:1,action,target:1,content,...overrides.review}]})
+    return JSON.stringify({entries:[{action,target:1,basis:'explicit',scope:'bot',memory_type:'preference',
+      title:'周报',content,evidence:[[1,content]],...overrides.entry}]})
+  }})
+  t.after(()=>runner.dispose())
+  return async()=>{
+    await runner.observeRound({bot,conversationId:'session',turn:2,userText:content,workspaceId:overrides.workspaceId||null})
+    return runner.compactBot(bot.id)
+  }
+}
+
+test('明确更正留旧版，用原 ID 更新，恢复时先备份，不覆盖上一次查看后发生的修改',async t=>{
+  const {store:m,dir}=await fixture(t)
+  await m.writeBot('b',generated)
+  const run=adjustment(t,m,'replace','以后周报改用 HTML。')
+  assert.equal((await run()).updated,1)
+  assert.match(await m.botPrompt('b'),/HTML/)
+  assert.doesNotMatch(await m.botPrompt('b'),/PDF/)
+  assert.deepEqual(ids(await m.search('bots','b',{query:'PDF'})),[])
+  const reopened=createMemoryStore({dir})
+  const [old]=(await reopened.history('bots','b')).items
+  assert.equal(old.entry.content,generated.content)
+  assert.equal(old.reason,'replace')
+  await m.writeBot('b',{...generated,content:'周报用表格。',updatedBy:'human'})
+  await assert.rejects(m.resolve('bots','b',{...old,action:'restore'},'管理者'),/刷新/)
+  const [fresh]=(await m.history('bots','b')).items
+  await m.resolve('bots','b',{...fresh,action:'restore'},'管理者')
+  assert.equal((await m.readBot('b','weekly')).content,generated.content)
+  assert.equal((await m.history('bots','b')).items[0].entry.content,'周报用表格。')
+})
+
+test('废止退出索引并可恢复，模型省略目标编号时保留原轮次',async t=>{
+  const {store:m}=await fixture(t)
+  await m.writeBot('b',generated)
+  const content='以后取消周报格式要求。'
+  assert.equal((await adjustment(t,m,'retire',content,{entry:{target:null}})()).retained,1)
+  assert.equal((await adjustment(t,m,'retire',content)()).retired,1)
+  assert.equal(await m.botPrompt('b'),'')
+  assert.equal(await m.readBot('b','weekly'),null)
+  const [item]=(await m.history('bots','b')).items
+  assert.equal(item.reason,'retire')
+  await m.resolve('bots','b',{...item,action:'restore'},'管理者')
+  assert.match(await m.botPrompt('b'),/PDF/)
+})
+
+test('模糊冲突待确认，保留手写和更新证据，显式采纳和忽略分别生效',async t=>{
+  for (const [action,fields] of [['conflict',{}],['replace',{updatedBy:'管理员'}],['merge',{evidenceAt:Date.now()+60000}]]) {
+    const {store:m}=await fixture(t)
+    await m.writeBot('b',{...generated,...fields})
+    const run=adjustment(t,m,action,'周报改成网页。')
+    assert.equal((await run()).pending,1)
+    await run()
+    const {items}=await m.history('bots','b')
+    assert.equal(items.length,1)
+    assert.doesNotMatch(await m.botPrompt('b'),/网页/)
+    const accept=action==='conflict'
+    await m.resolve('bots','b',{...items[0],action:accept?'accept':'dismiss'},'管理者')
+    assert.equal((await m.readBot('b','weekly')).content,accept?'周报改成网页。':generated.content)
+    assert.equal((await m.history('bots','b')).items.length,accept?1:0)
+  }
+})
+
+test('跨范围、审核目标不一致和被引用的条目不能被自动覆盖',async t=>{
+  const {store:m}=await fixture(t)
+  await m.writeBot('b',generated)
+  for (const opts of [{workspaceId:'ws'},{review:{target:2}},{entry:{memory_type:'guidance'}}]) {
+    const result=await adjustment(t,m,'replace','改用网页。',opts)()
+    assert.equal(result.updated+result.pending+result.candidates,0)
+  }
+  await m.writeBot('b',{title:'引用',content:'链接',relations:['RELATED:weekly']})
+  const old=await m.readBot('b','weekly')
+  const fields={title:'周报',content:'周报用网页。'}
+  assert.equal((await m.reconcile('bots','b',{target:old,fields,action:'replace',evidenceAt:2})).pending,1)
+  await m.writeBot('b',{...generated,content:'已修改。'})
+  const [stale]=(await m.history('bots','b')).items
+  assert.equal(stale.stale,true)
+  await assert.rejects(m.resolve('bots','b',{...stale,action:'accept'},'人'),/刷新/)
+  await assert.rejects(m.reconcile('bots','b',{target:old,fields,action:'replace',evidenceAt:3}),/刷新/)
+})
+
+test('互补的短记忆合并后两份原文都可恢复，未变更不再请求',async t=>{
+  const {store:m}=await fixture(t)
+  await m.writeBot('b',generated)
+  await m.writeBot('b',{...generated,id:'risks',content:'周报首页列风险。'})
+  await m.writeBot('b',{...generated,id:'other',content:'故障复盘用表格。'})
+  let calls=0
+  const runner=createMemoryMaintenance({memory:m,store:{getBot:async()=>({id:'b'})},review:async()=>{
+    calls++
+    return JSON.stringify({updates:[{id:'weekly',remove_ids:['risks'],content:'周报用 PDF，首页列风险。'}]})
+  }})
+  t.after(()=>runner.dispose())
+  assert.equal((await runner.compactBot('b')).compacted,1)
+  assert.equal((await m.readBot('b','weekly')).content,'周报用 PDF，首页列风险。')
+  assert.equal((await m.history('bots','b')).items.length,2)
+  await runner.compactBot('b')
+  assert.equal(calls,1)
+})
+
+test('仅工具读取自动经验才延后复查，扫描、索引、管理页和长期偏好不参与计时',async t=>{
+  const {store:m,dir}=await fixture(t)
+  const {updatedAt}=await m.writeBot('b',{...generated,memoryType:'guidance'})
+  await m.writeBot('b',{...generated,id:'pref'})
+  const now=updatedAt+90*86400000
+  const idle=async()=>(await m.history('bots','b',now)).idle.map(r=>r.entry.id)
+  await m.botPrompt('b')
+  await m.readBot('b','weekly')
+  await m.search('bots','b',{query:'PDF',rebuild:true})
+  await readFile(join(dir,'bots','b','weekly.md'))
+  assert.deepEqual(await idle(),['weekly'])
+  assert.equal(await m.readBot('b','missing',null,true),null)
+  assert.deepEqual(await idle(),['weekly'])
+  await m.readBot('b','weekly',null,true)
+  assert.deepEqual(await idle(),[])
+  assert.equal((await m.listBot('b')).length,2)
+})
+
+test('两条已有记忆冲突时只提示，冲突优先于同一批的合并请求，选择后归档另一条',async t=>{
+  const {store:m}=await fixture(t)
+  await m.writeBot('b',generated)
+  await m.writeBot('b',{...generated,id:'other',content:'周报只用 HTML。'})
+  const runner=createMemoryMaintenance({memory:m,store:{getBot:async()=>({id:'b'})},review:async()=>
+    JSON.stringify({conflicts:[['other','weekly']],updates:[{id:'weekly',remove_ids:['other']}]})})
+  t.after(()=>runner.dispose())
+  const result=await runner.compactBot('b')
+  assert.equal(result.pending,1)
+  assert.equal(result.compacted,0)
+  assert.equal((await m.listBot('b')).length,2)
+  const [item]=(await m.history('bots','b')).items
+  assert.equal(item.suggestion.action,'compare')
+  await m.resolve('bots','b',{...item,action:'keepFirst'},'管理者')
+  assert.deepEqual((await m.listBot('b')).map(r=>r.id),[item.entry.id])
+  assert.equal((await m.history('bots','b')).items[0].entry.id,item.other.id)
 })

@@ -750,14 +750,21 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
         const rt = realtime || (typeof service.realtime === 'function' ? service.realtime() : null)
         if (!rt?.memoryMaintenance?.compactBot) return sendJson(res, 409, { error: '记忆整理服务未启用' })
         const result = await rt.memoryMaintenance.compactBot(botId, { all: true })
-        const inspected = Number(result?.inspected || 0)
-        const changed = Number(result?.candidates || 0) + Number(result?.compacted || 0)
-        const pending = Number(result?.retained || 0) + Number(result?.failed || 0)
-        let message
-        if (pending) message = `记忆整理未完全完成，仍有 ${pending} 条待整理，请稍后重试`
-        else if (changed) message = `记忆整理已完成，检查 ${inspected} 条，处理 ${changed} 条`
-        else if (inspected) message = `记忆整理已完成，检查 ${inspected} 条，没有发现重复或冲突`
-        else message = '没有待整理的记忆'
+        const pending = (result.retained || 0) + (result.failed || 0) + (result.unavailable || 0)
+        const message = [
+          '扫描 ' + (result.sessions || 0) + ' 个会话',
+          result.rounds ? '评估 ' + result.reviewed + ' 轮' : '没有新完成的对话需要评估',
+          result.reviewed && '发现 ' + (result.proposals || 0) + ' 条候选',
+          '新增 Bot 记忆 ' + ((result.candidates || 0) - (result.workspaceWrites || 0)) + ' 条、工作区记忆 ' + (result.workspaceWrites || 0) + ' 条',
+          '已有 Bot 记忆 ' + (result.inspected || 0) + ' 条，合并 ' + (result.compacted || 0) + ' 条',
+          result.updated && '更新 ' + result.updated + ' 条，旧版可恢复',
+          result.retired && '归档失效记忆 ' + result.retired + ' 条',
+          result.pending && result.pending + ' 条待确认，请在对应 Bot 或工作区的「待确认与归档」中查看',
+          ...Object.entries(result.models || {}).map(([name, count]) => name + ' 返回 ' + count + ' 次'),
+          result.unavailable && '有 ' + result.unavailable + ' 个会话暂时无法读取',
+          result.retained && '有 ' + result.retained + ' 轮评估失败，已保留待重试',
+          result.failed && '有 ' + result.failed + ' 条记忆查重失败，请重试',
+        ].filter(Boolean).join('。')
         return sendJson(res, 200, { ok: pending === 0, ...result, message })
       }
       const mem = path.match(/^\/(workspaces|bots|tasks|users)\/([^/]+)\/memories(?:\/([^/]+))?(?:\/(export))?$/)
@@ -777,6 +784,15 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
           }
           if (mem[4] && method === 'GET') {
             return sendJson(res,200,{document:await memory.exportDocument(kind,scope,key)})
+          }
+          if (key === '~history' && method === 'GET') return sendJson(res,200,await memory.history(kind,scope))
+          if ((key === '~archive' || key === '~resolve') && method === 'POST') {
+            const body = await readBody(req, 4096)
+            const result = key === '~archive'
+              ? await memory.archive(kind,scope,body.id,body.revision)
+              : await memory.resolve(kind,scope,body,actor.name)
+            notify(result.id,key === '~archive' || result.deleted)
+            return sendJson(res,200,{ok:true})
           }
           if (key === '~preview' || key === '~import') {
             if (method !== 'POST') return sendJson(res,405,{error:'需要 POST'})

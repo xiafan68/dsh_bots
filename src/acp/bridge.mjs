@@ -189,7 +189,7 @@ export function createBoardBridge({ store, service, log = () => {} }) {
       }
       case 'workspace_memory_read': {
         if (!service.memory || !grant.workspaceId) return { text: '当前运行没有可用的工作区记忆。', isError: true }
-        const entry = await service.memory.readWorkspace(grant.workspaceId, args.id)
+        const entry = await service.memory.readWorkspace(grant.workspaceId, args.id, true)
         if (!entry) return { text: `找不到记忆条目 ${args.id}`, isError: true }
         return { text: describeEntry(entry) }
       }
@@ -210,7 +210,7 @@ export function createBoardBridge({ store, service, log = () => {} }) {
       }
       case 'bot_memory_read': {
         if (!service.memory || !grant.botId) return { text: '记忆服务不可用。', isError: true }
-        const entry = await service.memory.readBot(grant.botId, args.id, grant.workspaceId)
+        const entry = await service.memory.readBot(grant.botId, args.id, grant.workspaceId, true)
         if (!entry) return { text: `找不到私有记忆 ${args.id}`, isError: true }
         return { text: describeEntry(entry) }
       }

@@ -81,6 +81,12 @@ const instructions = '你是用户的实时助手，独立理解需求并持续�
   '用户仅讨论、询问、举例、引用他人指令或否定操作时不得执行相关写入。遵守只读限制，范围不清先澄清。' +
   '只有明确委托 Bot 独立执行单项任务才用 fast_task_submit。用户自己负责的待办用 fast_task_personal，不派给 Bot。' +
   '结合上下文理解整段请求。写待办前先完成所需文档等步骤，把实际路径、回执及要点写入 brief。独立的任务写入可以与其他工具同批调用，依赖前一步结果时先取得回执。收到真实回执前不得声称创建成功。'
+export function adaptiveActor(bot, config) {
+  const fastModel = config.model && config.provider ? { model:config.model, provider:config.provider } : null
+  return {...bot, runtime:{...bot.runtime, fastModel, fastPromptMode:'override',
+    fastPrompt:[instructions,config.prompt].filter(Boolean).join('\n')}}
+}
+
 const review = '本轮请重新核对最初目标、最新补充、已完成的操作和失败原因，纠正偏离或重复。需要继续时直接采取有效的下一步，完成时根据证据回答。'
 const effortOrder = ['minimal','low','medium','high','xhigh','max']
 function escalation(previous,selection,level) {
@@ -529,9 +535,7 @@ export function createAdaptiveLoop(env) {
 
   async function prepare(job) {
     const {config,bot,stepController} = job
-    const selected = config.model && config.provider ? {model:config.model,provider:config.provider} : null
-    const actor = {...bot,runtime:{...bot.runtime,fastModel:selected,fastPromptMode:'override',
-      fastPrompt: [instructions,config.prompt].filter(Boolean).join('\n')}}
+    const actor = adaptiveActor(bot, config)
     const [resolved,base,tasks,models] = await Promise.all([
       policy.resolveFastModelRoute(actor,env.currentModel()),
       policy.buildBaseSystemPrompt({bot:actor,workspaceId,conversationId:sessionId,peerContext:env.getPeerContext?.(bot).catch(()=>({}))}),

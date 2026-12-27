@@ -693,7 +693,7 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
       if (!ctxArg.service.memory) return '记忆服务未启用。'
       const wsId = await resolveCurrentWorkspaceId(ctxArg)
       if (!wsId) return '无法确定当前工作区。'
-      const entry = await ctxArg.service.memory.readWorkspace(wsId, ctxArg.args.id)
+      const entry = await ctxArg.service.memory.readWorkspace(wsId, ctxArg.args.id, true)
       if (!entry) return `工作区 ${wsId} 下没有记忆条目 ${ctxArg.args.id}。`
       return describeEntry(entry)
     },
@@ -752,7 +752,7 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
       if (!service.memory) return '记忆服务未启用。'
       if (!bot) return '当前会话未绑定 Bot。'
       const inWorkspace = (await store.bindingFor(sessionId))?.workspaceId || bot.workspaceId || null
-      const entry = await service.memory.readBot(bot.id, args.id,inWorkspace)
+      const entry = await service.memory.readBot(bot.id, args.id,inWorkspace, true)
       if (!entry) return `没有找到私有记忆 ${args.id}。`
       return describeEntry(entry)
     },
