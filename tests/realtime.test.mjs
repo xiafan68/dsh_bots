@@ -7142,7 +7142,7 @@ test('AIF 前导文字和转义伪调用跨切片时显示未执行，工具回�
   await f.flush()
   const recent=JSON.stringify(f.agent.activitySnapshot().recent)
   assert.match(recent,/文本形式的调用/)
-  assert.match(recent,/已授权 1 个标签/)
+  assert.match(recent,/当前会话有 1 个标签/)
   assert.doesNotMatch(recent,/网页私有标题/)
   const snapshot=f.agent.activitySnapshot()
   assert.doesNotMatch(JSON.stringify(snapshot),/网页私有标题/)

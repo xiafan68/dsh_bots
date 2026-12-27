@@ -34,7 +34,7 @@ export function toolReceipt(name, output, failed = false) {
     const receipt = JSON.parse(output)
     const data = receipt?.untrustedPageData
     if (name === 'aif_authorization') {
-      if (data?.tabs && data.page) return '跨页' + (data.tabs.granted?'已授权':'未授权') +
+      if (data?.tabs && data.page) return '跨页' + (data.tabs.granted?'可用':'不可用') +
         ' · 网页' + (data.page.granted?'已授权':data.page.available?'未授权':'不可用')
       if (receipt?.status==='pending') return '等待用户确认'
     }
@@ -49,7 +49,7 @@ export function toolReceipt(name, output, failed = false) {
       if (data?.webAccess === 'text') return '可读当前网页文字'
       if (data?.webAccess === 'states') return '网页已开放状态读取'
       if (data?.webAccess === 'empty') return '网页未开放可读状态'
-      if (Array.isArray(data?.tabs)) return '已授权 ' + data.tabs.length + ' 个标签'
+      if (Array.isArray(data?.tabs)) return '当前会话有 ' + data.tabs.length + ' 个标签'
     }
     if (name === 'aif_snapshot' && typeof data?.tree === 'string')
       return data.tree ? (data.clipped ? '已读取部分网页结构' : '已读取网页结构') : '当前视口没有可见节点'

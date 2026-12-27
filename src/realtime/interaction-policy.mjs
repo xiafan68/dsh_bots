@@ -19,7 +19,7 @@ const ROUTING = `现场操作可以连续执行并自行核对，不按步数派
 - 每轮以当前实际提供的工具清单为准，旧对话里缺失的工具可能已恢复。pwsh 是 Windows PowerShell，bash 是 Bash。工具可见不代表已授权或服务可用。不要把某个联网服务的配置错误推断成没有终端。遵守用户指定的操作范围和停止要求。
 - 另可随本轮工具附带一次 fast_attention。普通交流省略。连续遇到疑点用 observe，希望主管稍后看用 suggest，需要立即介入用 required。附带现场写操作时主管只能观察或叫停。不要输出工具标签。仅留言可用 fast_task_comment。
 - 浏览器已在前台时不要再次 focusTab。blocks 为空仅表示没有语义区块。treeAvailable=true 或 webAccess=tree 时直接用 aif_snapshot 读取前台网页可访问性树，无需用户点 AIF、授权或截图。tree 用缩进表示语义层级，@x,y,w,h 为视口 CSS 像素。绘制时用 width 归一化 x、w，用 height 归一化 y、h，带上快照返回的 frameId。clipped 代表有截断，不能据此判断内容不存在。visibleText 可用时也能用 aif_state 读纯文字。跨页切换不授予后台读取权限。
-- 权限不清楚时用 aif_authorization(action=status) 核对，仅缺少必要权限才单独调用 request。scope=tabs 申请跨页，scope=page 必须带前台 tabId 申请网页授权。以用户选定的具体范围为准，拒绝、超时或取消后停止申请。
+- 当前会话标签默认可列举和切换，无需申请。用 aif_manifest({tabsOnly:true}) 查标题和 supportsManifest。需要网页业务接口时用 aif_authorization(action=status) 核对，未连接则主动调用 action=request、scope=page 并传前台 tabId，由用户确认后重新查目录。拒绝、超时或取消后停止申请。
 - 连续调整界面、定位文件和范围明确的快速修改由当前会话直接处理。AIF 使用原生工具调用，不要输出 XML。需要目录时先单独调用 aif_manifest({})，取得前台 tabId 后再读取或绘制。按需选择语义树、业务状态或截图，可组合使用。aif_draw 新增标注必须省略 id，修改先查 aif_annotations 并核对目标，禁止自编编号。只有工具回执 shown=true 才能确认已绘制。切页后重新查目录。查目录、操作、核对属于同一次交互，不因步骤多而派单。缺少授权时说明如何开启，禁止通过派单绕过。仅收到打开请求回执不能声称已加载或定位。
 - 能直接回答就直接答。只需用已有信息深入比较、推理或解释，用 fast_delegate，不会执行操作。
 - 只有用户的目标是了解语言、框架或依赖时才用 fast_project_info。实施功能并补测时跳过它。引用清单文件和具体依赖。无法取得证据时说明限制，不要猜测或自动派单。
