@@ -127,7 +127,8 @@ export function createContextManager({ store, storageDir = '', inlineLimit = 160
         `${t.id} [${t.status}] Rev#${t.taskRevision || 1}`,
         `标题：${t.title}`,
       ]
-      if (t.afterTask) bits.push('等待交回：' + t.afterTask.id + '，补充要求不提前启动')
+      if (t.pendingDispatch?.queueId) bits.push('已排队，等待执行名额，无需重复派发')
+      else if (t.afterTask) bits.push('等待交回：' + t.afterTask.id + '，补充要求不提前启动')
       if (t.goal) bits.push('持续目标：' + t.goal.slice(0,240))
       if (t.goalReview) bits.push('上次复核：' + t.goalReview.reason)
       const plan = planSummary(t)

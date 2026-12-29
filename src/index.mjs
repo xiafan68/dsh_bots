@@ -88,7 +88,7 @@ export function apply(ctx, config = {}) {
   let restoring
   for (const storage of ['sessionData', 'sessionPersistence']) {
     ctx.inject(['sessions', storage, 'workspaceRegistry', 'agents'], () => {
-      restoring ??= realtime.restore().catch(error => {
+      restoring ??= realtime.restore().then(service.scheduleDispatches).catch(error => {
         restoring = null
         warn('dsh-bots: realtime restore failed', error)
       })

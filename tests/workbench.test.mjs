@@ -41,6 +41,83 @@ async function setup(t) {
   return {store,service,bot,registry,calls,prompts,host,agents,work}
 }
 
+async function waitForDispatch(check) {
+  for (let i=0; i<300; i++) {
+    if (await check()) return
+    await wait(10)
+  }
+  assert.fail('排队任务未按预期启动')
+}
+
+test('DSH 任务跨 Bot 和工作区共享五个名额，排队可补充、取消，旧回执不释放新名额', async t=>{
+  const {store,service,bot,host,calls,prompts}=await setup(t)
+  host.sessionController.state=()=>({running:true})
+  const other=await store.createBot({name:'复核'})
+  const tasks=await Promise.all(Array.from({length:9},(_,i)=>store.createTask({
+    title:'检查'+i,workspaceId:i%2?'work':'home',assignee:i%2?bot.id:other.id,status:'todo',
+  })))
+  const results=await Promise.all(tasks.map(task=>service.dispatchTask(task.id,{byBotId:bot.id})))
+  const active=results.filter(r=>r.roundId)
+  assert.equal(active.length,5)
+  assert.equal(results.filter(r=>r.ok && r.queued).length,4)
+  assert.equal(calls.length,5)
+  assert.equal(prompts.length,5)
+  const waiting=(await store.listTasks()).filter(t=>t.pendingDispatch?.queueId)
+    .sort((a,b)=>a.pendingDispatch.queueId-b.pendingDispatch.queueId)
+  assert.equal(waiting.length,4)
+  assert.ok(waiting.every(t=>!t.sessionId && !t.activeRoundId))
+  const [first,canceled,next,last]=waiting
+  assert.equal((await service.dispatchTask(first.id.toLowerCase())).queued,true)
+  await store.addTaskSupplement(first.id,{text:'额外核实配置'})
+  assert.equal((await service.steerTask(first.id,'额外核实配置')).mode,'recorded')
+  await store.updateTask(canceled.id,{status:'canceled'})
+  await service.finishRound(active[0].taskId,{expectedRoundId:active[0].roundId,silent:true})
+  await waitForDispatch(()=>prompts.length===6)
+  assert.match(prompts[5].content[0].text,/额外核实配置/)
+  assert.equal((await store.getTask(first.id)).pendingDispatch,undefined)
+  assert.equal(await service.finishRound(active[0].taskId,{expectedRoundId:active[0].roundId,silent:true}),null)
+  await service.stopRound(active[1].taskId,{silent:true})
+  await waitForDispatch(()=>prompts.length===7)
+  assert.ok((await store.getTask(next.id)).activeRoundId)
+  assert.equal((await store.getTask(canceled.id)).status,'canceled')
+  assert.equal((await service.stopRound(last.id)).ok,true)
+  await service.finishRound(active[2].taskId,{status:'failed',silent:true})
+  assert.equal((await store.getTask(last.id)).pendingDispatch,undefined)
+  assert.equal((await store.listTasks()).filter(t=>t.activeRoundId).length,4)
+  assert.equal(calls.length,7)
+  await service.dispose()
+})
+
+test('重载后恢复排队，启动失败继续补位，ACP 不占用 DSH 名额', async t=>{
+  const {store,service,bot,host,prompts}=await setup(t)
+  host.sessionController.state=()=>({running:true})
+  const create=title=>store.createTask({title,workspaceId:'work',assignee:bot.id,status:'todo'})
+  const external=await create('外部')
+  await store.bindSession({sessionId:'external',botId:bot.id,taskId:external.id,kind:'task',acp:true})
+  await store.startRound({taskId:external.id,botId:bot.id,sessionId:'external',runtimeType:'acp'})
+  const running=[]
+  for (let i=0;i<5;i++) running.push(await service.dispatchTask((await create('检查'+i)).id))
+  assert.equal(prompts.length,5)
+  const failed=await create('启动故障'), next=await create('稍后启动')
+  for (const task of [failed,next]) assert.equal((await service.dispatchTask(task.id)).queued,true)
+  await service.dispose()
+  await store.finishRound(running[0].taskId,{status:'failed'})
+  const restored=new BotsStore({dir:store.dir})
+  await restored.load()
+  const resumed=createService({ctx:{get:name=>host[name]},store:restored,log:()=>{}})
+  const launch=host.sessionController.create
+  host.sessionController.create=async req=>{
+    host.sessionController.create=launch
+    throw new Error('模拟启动失败')
+  }
+  resumed.scheduleDispatches()
+  await waitForDispatch(()=>prompts.length===6)
+  assert.equal((await restored.getTask(failed.id)).status,'blocked')
+  assert.ok((await restored.getTask(next.id)).activeRoundId)
+  assert.equal((await restored.listTasks()).filter(t=>t.activeRoundId).length,6)
+  await resumed.dispose()
+})
+
 test('任务用标题命名，私聊保留 Bot 名，只有精确匹配的旧自动标题才更新',async t=>{
   const {store,service,bot,host,agents}=await setup(t)
   const titles=new Map()

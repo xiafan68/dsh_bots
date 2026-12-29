@@ -5882,7 +5882,14 @@ test('同一计划没有进展时仅提醒一次，审批、改口、失败、�
   const todos=[{content:'调查',status:'in_progress'},{content:'验证',status:'pending'}]
   const jobs=[]
   for (const kind of ['repeat','approval','change','error','aborted','question','stage','toolError']) {
-    const {task,sessionId:workerId,roundId}=await rt.coordinator.submitSlowTask({conversationId:sessionId,bot,title:kind,brief:kind})
+    const receipt=await rt.coordinator.submitSlowTask({conversationId:sessionId,bot,title:kind,brief:kind})
+    assert.equal(receipt.ok,true)
+    const {task}=receipt
+    const {sessionId:workerId,roundId}=receipt.queued ? await waitFor(async()=>{
+      const live=await store.getTask(task.id)
+      return live.activeRoundId && host.slowPrompts.some(p=>p.sessionId===live.sessionId) &&
+        {sessionId:live.sessionId,roundId:live.activeRoundId}
+    }) : receipt
     const session=host.liveAgents.get(workerId).session
     const prompts=()=>host.slowPrompts.filter(p=>p.sessionId===workerId)
     session.append('turn/start',{turn:1})

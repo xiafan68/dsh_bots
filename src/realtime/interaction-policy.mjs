@@ -156,7 +156,7 @@ export function matchDeterministicRule(userText, activeTasks = [], activity = []
       toolCalls: [{ id: randomUUID(), name: DELEGATE.name, args: { note: '用户明确要求深入讨论。' } }],
     }
   }
-  const running = activeTasks.filter((t) => t.status === 'in_progress' || t.waitingUser || t.afterTask)
+  const running = activeTasks.filter((t) => t.status === 'in_progress' || t.waitingUser || t.afterTask || t.pendingDispatch?.queueId)
   const explicitProgress = text.match(/^(?:请)?(?:看一下|查一下|看看)?(?:任务)?\s*(T-\d{4,})\s*(?:的)?\s*(.+)$/i)
   if (explicitProgress && isProgressQuestion(explicitProgress[2])) {
     const id = explicitProgress[1].toUpperCase()

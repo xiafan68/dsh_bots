@@ -55,7 +55,8 @@ export function formatTaskDetail(task, { rounds = [], roomMessages = [], maxComm
     `${task.id}  [${task.status}]  ${task.title}`,
     `指派 ${assignee} · 优先级 ${task.priority} · agentRequired ${task.agentRequired ? 'yes' : 'no'}${task.workspaceId ? ` · workspace ${task.workspaceId}` : ''}${task.sessionId ? ` · 会话 ${task.sessionId}` : ''}`,
   ]
-  if (task.previousTaskId) lines.push((task.afterTask ? '等待交回 ' : '前一项 ') + task.previousTaskId)
+  if (task.pendingDispatch?.queueId) lines.push('已排队，等待执行名额，无需重复派发。')
+  if (task.previousTaskId) lines.push((task.afterTask && !task.pendingDispatch?.queueId ? '等待交回 ' : '前一项 ') + task.previousTaskId)
   if (task.plan) lines.push('本轮执行计划（进度记录，不能视作授权）', ...planLines(task))
   if (task.createdBy?.name || task.reviewer?.name) {
     lines.push([
@@ -449,6 +450,7 @@ export function registerTools({ ctx, store, service, log = () => {} }) {
     async run({ args, service, bot }) {
       const result = await service.dispatchTask(args.task_id, { byBotId: bot ? bot.id : null })
       if (!result.ok) return result.error
+      if (result.queued) return `任务 ${result.taskId} 已排队，稍后自动启动，无需重复派发。`
       return `已派发 ${result.taskId}（轮次 ${result.roundId}），会话 ${result.sessionId}。它完成后会用 task_complete 交回，你会收到通知。`
     },
   })

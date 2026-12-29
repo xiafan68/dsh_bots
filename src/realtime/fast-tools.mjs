@@ -335,6 +335,7 @@ async function executeTool(name, rawArgs, env) {
         })
         if (res.task?.id) env.onTask?.(res.task.id, res.ok && roomId && res.cardPosted)
         if (!res.ok) return (res.task?.id || '') + '「' + args.title + '」派发失败，' + res.error
+        if (res.queued) return res.task.id + '「' + res.task.title + '」已排队，有空位后自动启动。'
         if (res.task.afterTask) return res.task.id + '「' + res.task.title + '」已排在 ' + res.task.afterTask.id + ' 之后，尚未开始。'
         return '已启动 ' + res.task.id + '「' + res.task.title + '」'
       }
@@ -367,6 +368,7 @@ async function executeTool(name, rawArgs, env) {
         })
         if (!res.ok) return `目标修订失败：${res.error}`
         env.onTask?.(res.taskId || args.task_id)
+        if (res.queued) return `任务 ${res.taskId} 已升级至 Rev#${res.taskRevision}，新轮次已排队。`
         return `已将任务 ${res.taskId} 升级至 Rev#${res.taskRevision}，旧执行已隔离中止，新轮次 ${res.roundId || ''} 已启动。`
       }
 

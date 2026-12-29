@@ -38,7 +38,7 @@ export async function changePriority(request, { tasks, conversationId, store, re
     }
   }
   const label = task.id + '「' + task.title + '」'
-  if (task.afterTask) return say(label + (priority === 'urgent' ? '已标为紧急' : '已恢复普通优先级') +
+  if (task.afterTask && !task.pendingDispatch?.queueId) return say(label + (priority === 'urgent' ? '已标为紧急' : '已恢复普通优先级') +
     '，仍需等 ' + task.afterTask.id + ' 交回后启动。',[task.id])
   return say(label + (priority === 'urgent' ? '已标为紧急，优先展示进展。其他任务仍按原计划执行。' :
     '已恢复普通优先级。') + (task.waitingUser ? '\n仍需你确认 · ' + task.waitingUser.question : ''), [task.id])

@@ -699,8 +699,8 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
             !task.waitingUser.options.includes(note))) {
           return sendJson(res, 409, { error:'问题或选项已更新，请查看最新提问。' })
         }
-        const queued = body.afterRoundId !== undefined
-        if (queued && (!task.afterTask || task.afterTask.roundId !== body.afterRoundId))
+        const queued = body.afterRoundId !== undefined || body.queueId !== undefined
+        if (queued && (body.queueId !== task.pendingDispatch?.queueId || body.afterRoundId !== task.afterTask?.roundId))
           return sendJson(res,409,{error:'等待状态已变化，请确认最新进度后再补充。'})
         const expectedUpdatedAt = answering || queued ? task.updatedAt : undefined
         const rt = realtime || (typeof service.realtime === 'function' ? service.realtime() : null)

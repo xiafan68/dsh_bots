@@ -165,6 +165,7 @@ function settleFollowing(db, task, roundId, canFollow = false) {
     if (!ready) {
       blocked.add(next.id)
       delete next.afterTask
+      if (next.pendingDispatch?.queueId) delete next.pendingDispatch
       next.status = 'blocked'
       next.result = task.id + ' 未按原计划交回可用结果，后续任务尚未启动，请确认是否继续。'
       next.updatedAt = Math.max(Date.now(), next.updatedAt + 1)
@@ -517,6 +518,10 @@ export class BotsStore {
         throw new Error('正在等待前一项交回，请用补充要求调整，或取消后重新安排。')
       const changedGoal = ['title','brief','workspaceId','taskRevision','conversationId'].some(key =>
         patch[key] !== undefined && patch[key] !== task[key])
+      if (task.pendingDispatch?.queueId && (changedGoal || (patch.status && patch.status !== 'todo') ||
+          (patch.assignee !== undefined && normalizeAssignee(patch.assignee)?.id !== task.assignee?.id))) {
+        delete task.pendingDispatch
+      }
       if (changedGoal || ['canceled','blocked'].includes(patch.status) || patch.activeRoundId === null)
         settleFollowing(db, task, task.activeRoundId || task.deliveryRoundId)
       if (task.goal && changedGoal) {
@@ -678,6 +683,7 @@ export class BotsStore {
       const previousRoundId = task.activeRoundId || null
       settleFollowing(db,task,previousRoundId || task.deliveryRoundId)
       task.taskRevision = previousRevision + 1
+      if (task.pendingDispatch?.queueId) delete task.pendingDispatch
       delete task.goal
       delete task.goalReview
       delete task.plan
@@ -706,11 +712,12 @@ export class BotsStore {
 
   // ---------------------------------------------------------------- rounds
 
-  async startRound({ taskId, botId, sessionId, startSeq, runtimeType = 'dsh', afterRoundId }) {
+  async startRound({ taskId, queueId, botId, sessionId, startSeq, runtimeType = 'dsh', afterRoundId }) {
     return this.write((db) => {
       const task = db.tasks.find((item) => item.id === taskId)
       if (!task) return null
       if (['canceled','done'].includes(task.status)) return null
+      if (queueId !== task.pendingDispatch?.queueId || task.activeRoundId) return null
       if (afterRoundId || task.afterTask) {
         const ref = task.afterTask
         const parent = db.tasks.find(t=>t.id===ref?.id)
@@ -721,6 +728,7 @@ export class BotsStore {
           return null
         delete task.afterTask
       }
+      if (queueId) delete task.pendingDispatch
       const round = {
         id: roundIdOf(nextSeq(db, 'round')),
         ...(Number.isSafeInteger(startSeq) ? { startSeq } : {}),
@@ -759,13 +767,21 @@ export class BotsStore {
     }, {refreshTaskControls:Boolean(afterRoundId)})
   }
 
-  // A dispatch requested while a round is running is remembered on the task and
-  // replayed once that round finishes, instead of being rejected outright.
+  // Same-task retries wait for their own round. Capacity waiters share a
+  // persistent FIFO and keep their identity until startRound commits.
   async queueDispatch(taskId, info = {}) {
     return this.write((db) => {
       const task = db.tasks.find((item) => item.id === taskId)
       if (!task) return null
-      task.pendingDispatch = { at: Date.now(), botId: info.botId || null }
+      if (info.capacity) {
+        if (task.activeRoundId || task.updatedAt !== info.expectedUpdatedAt) return null
+        task.pendingDispatch = { at: Date.now(), queueId: nextSeq(db,'dispatch'),
+          byBotId:info.byBotId, afterRoundId:info.afterRoundId, resuming:info.resuming }
+        task.status = 'todo'
+      } else {
+        if (!task.activeRoundId) return null
+        task.pendingDispatch = { at: Date.now(), botId: info.botId || null }
+      }
       task.updatedAt = Math.max(Date.now(), task.updatedAt + 1)
       return task.pendingDispatch
     })
@@ -774,7 +790,7 @@ export class BotsStore {
   async takePendingDispatch(taskId) {
     return this.write((db) => {
       const task = db.tasks.find((item) => item.id === taskId)
-      if (!task || !task.pendingDispatch) return null
+      if (!task || !task.pendingDispatch || task.pendingDispatch.queueId) return null
       const pending = task.pendingDispatch
       delete task.pendingDispatch
       return pending

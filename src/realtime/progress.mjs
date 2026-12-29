@@ -98,7 +98,8 @@ export function progressReply(text, activeTasks, activity = [], progress = []) {
     const frame = current(t)
     const pending = frame?.stage === 'approval_pending'
     const state = pending ? '等你审批' : t.waitingUser || needsReview(t) ? '等你确认' :
-      t.afterTask ? '等待 ' + t.afterTask.id + ' 交回' : goals && t.status === 'in_progress' && !frame ? '上次记录为执行中' : labels[t.status] || t.status
+      t.pendingDispatch?.queueId ? '已排队，等待执行名额' : t.afterTask ? '等待 ' + t.afterTask.id + ' 交回' :
+      goals && t.status === 'in_progress' && !frame ? '上次记录为执行中' : labels[t.status] || t.status
     const plan = !pending && !t.waitingUser && planSummary(t)
     const review = !pending && !t.waitingUser && (needsReview(t) || t.activeRoundId && t.goalReview?.decision === 'more')
       ? '上次复核 · ' + t.goalReview.reason : ''

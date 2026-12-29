@@ -192,7 +192,7 @@ export function createRealtimeRuntime({
       }
       const fresh = await Promise.all(tasks.map(t=>store.getTask(t.id)))
       return {taskIds:tasks.map(t=>t.id),output:fresh.map(t=>{
-        const state = t.afterTask ? '等待 '+t.afterTask.id+' 交回' :
+        const state = t.pendingDispatch?.queueId ? '已排队，等待执行名额' : t.afterTask ? '等待 '+t.afterTask.id+' 交回' :
           t.status==='blocked' ? '未启动，'+(messages.get(t.id) || t.result || '请查看任务详情') :
           t.status==='canceled' ? '已取消' : t.activeRoundId ? '已启动' : '已登记'
         return t.id+'「'+t.title+'」'+state
@@ -245,6 +245,7 @@ export function createRealtimeRuntime({
         task,
         assigneeId,
         cardPosted: dispatchRes.cardPosted,
+        queued: dispatchRes.queued,
         roundId: dispatchRes.roundId || null,
         sessionId: dispatchRes.sessionId || null,
       }
@@ -320,6 +321,7 @@ export function createRealtimeRuntime({
         taskId: existing.id,
         taskRevision: revised.task.taskRevision,
         roundId: dispatched?.roundId || null,
+        queued: dispatched?.queued,
       }
     },
 

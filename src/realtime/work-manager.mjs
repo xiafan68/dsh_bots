@@ -443,7 +443,7 @@ export function createWorkManager({ eventBus, policy, env, current }) {
     }
     const choice = clarifications.get(speaker)
     clarifications.delete(speaker)
-    const other = tasks.filter(t => t.status === 'in_progress' || t.waitingUser || t.afterTask)
+    const other = tasks.filter(t => t.status === 'in_progress' || t.waitingUser || t.afterTask || t.pendingDispatch?.queueId)
     if (choice && !replyTask && !replyResult && !replyOrigin) {
       const response = choose(choice, text, choice.action === 'inspect' ? tasks : other, progress)
       if (response) return response

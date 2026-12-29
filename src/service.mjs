@@ -4,6 +4,8 @@ import { ensureTaskWorktree } from './worktree.mjs'
 import { composeSlowSystemPrompt } from './realtime/prompts.mjs'
 import { randomUUID } from 'node:crypto'
 
+const MAX_DSH_TASKS = 5
+
 const MEMORY_AND_HISTORY_TOOLS = [
   'task_list', 'task_search', 'task_get', 'room_read', 'room_post',
   'task_memory', 'workspace_memory_list', 'workspace_memory_read', 'workspace_memory_write',
@@ -1149,6 +1151,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
   async function steerTask(taskId, note, { wasWaiting = false } = {}) {
     const task = await store.getTask(taskId)
     if (!task) return { ok: false, error: `任务 ${taskId} 不存在` }
+    if (task.pendingDispatch?.queueId) return {ok:true,mode:'recorded'}
     if (task.afterTask) return {ok:true,mode:'waiting'}
     const text = `【用户增量补充 · 任务 ${task.id} (Rev#${task.taskRevision || 1})】\n${String(note || '').trim()}`
     if (task.activeRoundId && task.sessionId) {
@@ -1435,6 +1438,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
   async function finishRound(taskId, options = {}) {
     const finished = await store.finishRound(taskId, options)
     if (!finished || finished.continueGoal) return finished
+    scheduleDispatches()
     // Run the queued dispatch on a later tick: this whole call chain usually
     // lives inside the finishing agent's own turn, and we must not await a new
     // session start from inside it.
@@ -1513,9 +1517,10 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
 
   async function drainQueue(taskId) {
     const task = await store.getTask(taskId)
-    if (!task || !task.pendingDispatch || task.activeRoundId) return
+    if (!task || !task.pendingDispatch || task.pendingDispatch.queueId || task.activeRoundId) return
     if (task.status === 'done' || task.status === 'canceled') return
     const pending = await store.takePendingDispatch(taskId)
+    if (!pending) return
     trace('draining queued dispatch for ' + taskId)
     const result = await dispatchTask(taskId, { byBotId: pending && pending.botId })
     if (!result.ok) {
@@ -1527,15 +1532,74 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
   }
 
   const launching = new Set()
-  async function dispatchTask(taskId, options = {}) {
-    if (launching.has(taskId)) return {ok: false, error: '该任务正在派发，请稍候。'}
-    launching.add(taskId)
-    try { return await dispatchOnce(taskId, options) }
-    finally { launching.delete(taskId) }
+  // Reserve synchronously before creating worktrees or sessions. Once a round
+  // starts, its task counts exactly once even while prompt delivery is pending.
+  const starting = new Set()
+  function capacity() {
+    return store.peek(({tasks, bindings}) => {
+      const occupied = new Set(starting)
+      const waiting = []
+      for (const task of tasks) {
+        if (task.activeRoundId) {
+          if (!bindings?.some(b => b.sessionId === task.sessionId && b.acp)) occupied.add(task.id)
+        } else if (task.pendingDispatch?.queueId && !launching.has(task.id)) {
+          waiting.push(task)
+        }
+      }
+      return { free: MAX_DSH_TASKS - occupied.size, waiting }
+    })
   }
 
-  async function dispatchOnce(taskId, { byBotId = null, expectedUpdatedAt, resuming = false, afterRoundId } = {}) {
+  let scheduled = false
+  function scheduleDispatches() {
+    if (scheduled || serviceDisposed) return
+    scheduled = true
+    setTimeout(() => {
+      scheduled = false
+      if (serviceDisposed) return
+      const {free, waiting} = capacity()
+      if (free <= 0) return
+      waiting.sort((a,b) => a.pendingDispatch.queueId - b.pendingDispatch.queueId)
+      for (const task of waiting.slice(0, free)) {
+        void dispatchTask(task.id, task.pendingDispatch).catch(error => log('dsh-bots: queued startup failed', error))
+      }
+    }, 0)
+  }
+
+  async function reportQueuedFailure(taskId, queueId, error) {
     const task = await store.getTask(taskId)
+    if (task?.pendingDispatch?.queueId !== queueId || serviceDisposed) return
+    const note = '排队任务启动失败，' + error
+    const blocked = await store.updateTask(taskId, {status:'blocked', result:note, expectedUpdatedAt:task.updatedAt})
+    if (blocked?.conversationId && realtimeRuntime?.slowBridge) {
+      await realtimeRuntime.slowBridge.notifyRoundFinished(blocked, null, {status:'failed', note})
+    } else {
+      await notifyOrchestrator(taskId + ' ' + note, {taskId, urgent:true})
+    }
+  }
+
+  async function dispatchTask(taskId, options = {}) {
+    taskId = String(taskId).toUpperCase()
+    if (launching.has(taskId)) return {ok: false, error: '该任务正在派发，请稍候。'}
+    launching.add(taskId)
+    try {
+      if (!options.queueId) return await dispatchOnce(taskId, options)
+      starting.add(taskId)
+      const result = await dispatchOnce(taskId, options).catch(error => ({ok:false,error:error.message}))
+      if (!result.ok) await reportQueuedFailure(taskId, options.queueId, result.error)
+      return result
+    } finally {
+      launching.delete(taskId)
+      starting.delete(taskId)
+      scheduleDispatches()
+    }
+  }
+
+  async function dispatchOnce(taskId, { queueId, byBotId = null, expectedUpdatedAt, resuming = false, afterRoundId } = {}) {
+    const task = await store.getTask(taskId)
+    if (queueId && task?.pendingDispatch?.queueId !== queueId) return {ok:false,error:'排队安排已变更。'}
+    if (!queueId && task?.pendingDispatch?.queueId)
+      return {ok:true,queued:true,taskId,queuedAt:task.pendingDispatch.at}
     if (expectedUpdatedAt !== undefined && task?.updatedAt !== expectedUpdatedAt) {
       return { ok: false, error: '任务刚刚更新，请先确认最新的主责和工作区。' }
     }
@@ -1550,6 +1614,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     if (task.status === 'done' || task.status === 'canceled') return { ok: false, error: `任务 ${task.id} 已结束（${task.status}）` }
     if (task.activeRoundId) {
       const pending = await store.queueDispatch(task.id, { botId: task.assignee && task.assignee.kind === 'bot' ? task.assignee.id : null })
+      if (!pending) return {ok:false,error:'任务轮次已变化，请重新派发。'}
       trace('queued dispatch for ' + task.id + ' behind ' + task.activeRoundId)
       return { ok: true, queued: true, taskId: task.id, queuedAt: pending && pending.at }
     }
@@ -1561,8 +1626,20 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     try {
       scope = await workspaceScope(await listWorkspaces(), task.workspaceId || bot.workspaceId, task.additionalWorkspaceIds)
       if (task.workspaceId !== scope.workspaceId) {
-        await store.updateTask(task.id, { workspaceId: scope.workspaceId, expectedUpdatedAt: task.updatedAt })
+        const updated = await store.updateTask(task.id, { workspaceId: scope.workspaceId, expectedUpdatedAt: task.updatedAt })
+        task.updatedAt = updated.updatedAt
         task.workspaceId = scope.workspaceId
+      }
+      if (queueId && isAcpBot(bot)) return {ok:false,error:'执行方已切换为外部代理，请重新派发。'}
+      if (!isAcpBot(bot) && !queueId) {
+        const {free, waiting} = capacity()
+        if (free <= waiting.length) {
+          const pending = await store.queueDispatch(task.id, {capacity:true, byBotId, afterRoundId, resuming,
+            expectedUpdatedAt:task.updatedAt})
+          if (!pending) return {ok:false,error:'任务安排已变化，未排队。'}
+          return {ok:true,queued:true,taskId,queuedAt:pending.at}
+        }
+        starting.add(task.id)
       }
       if (task.worktree?.enabled && storageDir) {
         const wt = await ensureTaskWorktree({
@@ -1619,11 +1696,14 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     // that the task session is bound to this bot.
     await rebind(sessionId)
     const since = taskAgent?.session?.seq ?? await lastSessionSeq(sessionId)
-    const round = await store.startRound({ taskId: task.id, botId: bot.id, sessionId, startSeq: since, afterRoundId })
+    if (serviceDisposed) return {ok:false,error:'服务已停止。'}
+    const round = await store.startRound({ taskId: task.id, queueId, botId: bot.id, sessionId, startSeq: since, afterRoundId })
     if (!round) return {ok:false,error:'任务安排已变化，未启动。'}
-    if (afterRoundId) {
+    starting.delete(task.id)
+    if (afterRoundId || queueId) {
       const latest = await store.getTask(task.id)
-      if (latest?.activeRoundId!==round.id || latest.status!=='in_progress') return {ok:false,error:'后续任务已停止。'}
+      if (latest?.activeRoundId!==round.id || latest.status!=='in_progress') return {ok:false,error:'任务已停止。'}
+      delete task.pendingDispatch
       task.supplements = latest.supplements
       task.priority = latest.priority
     }
@@ -1633,7 +1713,8 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     try {
       await deliver(sessionId, taskPrompt(task, bot, scope))
     } catch (error) {
-      await finishRound(task.id, { status: 'failed', note: `投递失败：${error && error.message ? error.message : error}`, silent: true })
+      await finishRound(task.id, { expectedRoundId:round.id, status:'failed',
+        note:`投递失败：${error && error.message ? error.message : error}`, silent:!queueId })
       return { ok: false, error: `无法把任务投递到 ${bot.name} 的会话：${error && error.message ? error.message : error}` }
     }
 
@@ -1706,6 +1787,10 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
   async function stopRound(taskId, { reason = '人工中止', silent = false } = {}) {
     const task = await store.getTask(taskId)
     if (!task) return { ok: false, error: `任务 ${taskId} 不存在` }
+    if (task.pendingDispatch?.queueId) {
+      await store.updateTask(task.id, {status:'blocked',result:reason,expectedUpdatedAt:task.updatedAt})
+      return {ok:true,taskId:task.id}
+    }
     if (!task.activeRoundId) return { ok: false, error: `任务 ${task.id} 当前没有进行中的轮次` }
     const roundId = task.activeRoundId
     if (task.sessionId) {
@@ -2227,6 +2312,7 @@ export function createService({ ctx, store, log, botSkills, memory = null, stora
     setWorkspaceBot,
     openBotChat,
     dispatchTask,
+    scheduleDispatches,
     newTaskSession,
     openTaskSession,
     workspacePathFor,
