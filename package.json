@@ -57,6 +57,7 @@
     "node": ">=20"
   },
   "optionalDependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.358",
     "@grafeo-db/js": "0.6.4"
   },
   "dsh": {
@@ -71,7 +72,7 @@
     }
   },
   "scripts": {
-    "test": "node tests/chat-flow.test.mjs && node tests/store.test.mjs && node tests/roster.test.mjs && node tests/notify.test.mjs && node tests/acp.test.mjs && node --test tests/memory.test.mjs tests/workbench.test.mjs tests/bot-skills.test.mjs tests/bot-mention.test.mjs tests/collab-v2.test.mjs tests/realtime.test.mjs tests/voice.test.mjs tests/speech.test.mjs",
+    "test": "node tests/chat-flow.test.mjs && node tests/store.test.mjs && node tests/roster.test.mjs && node tests/notify.test.mjs && node tests/acp.test.mjs && node --test tests/native-agents.test.mjs plugins/dsh-agent-acp/tests/transport.test.mjs tests/memory.test.mjs tests/workbench.test.mjs tests/bot-skills.test.mjs tests/bot-mention.test.mjs tests/collab-v2.test.mjs tests/realtime.test.mjs tests/voice.test.mjs tests/speech.test.mjs",
     "test:api": "node tests/e2e-chat-api.mjs",
     "test:rooms": "node tests/e2e-rooms.mjs",
     "test:ui": "node tests/e2e-ui-chat.mjs",

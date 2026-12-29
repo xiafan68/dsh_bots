@@ -11,7 +11,7 @@ import { DEFAULT_FAST_PROMPT, DEFAULT_SLOW_PROMPT } from './realtime/prompts.mjs
 
 export const ROUTE_PREFIX = '/dsh-bots/api'
 
-export const BUILD = 'v64-room-workspace'
+export const BUILD = 'v65-native-agents'
 
 function sendJson(res, status, payload) {
   const body = JSON.stringify(payload === undefined ? null : payload)
@@ -321,6 +321,17 @@ export function createApi({ ctx, store, service, memory = null, rooms = null, re
           botId: url.searchParams.get('botId'),
         })
         return sendJson(res, 200, catalog)
+      }
+
+      if (path === '/agents/history' && method === 'POST') {
+        if (!['127.0.0.1','::1','::ffff:127.0.0.1'].includes(req.socket?.remoteAddress) ||
+            actor.source === 'gateway' || req.headers['x-forwarded-for'] || req.headers.forwarded ||
+            !/^application\/json\b/i.test(req.headers['content-type'] || '')) {
+          return sendJson(res, 403, { error: '仅可在 DSH 主机上查看或接续原生会话。' })
+        }
+        const { botId, action, id } = await readBody(req, 4096)
+        try { return sendJson(res, 200, await service.acp().history(botId, action, id)) }
+        catch (error) { return sendJson(res, 409, { error: error.message }) }
       }
 
       if (path === '/agents' && method === 'GET') {

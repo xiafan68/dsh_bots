@@ -110,13 +110,15 @@ try {
   await check('探测结果结构稳定（不依赖本机装了哪些 CLI）', async () => {
     const data = await detectAgents({ includeVersions: false })
     assert.equal(data.ok, true)
-    assert.equal(data.agents.length, 20)
+    for (const id of ['codex', 'claude', 'codex-native', 'claude-native']) {
+      assert.equal(data.agents.filter(row => row.id === id).length, 1)
+    }
     for (const row of data.agents) {
       assert.equal(typeof row.installed, 'boolean')
       assert.equal(typeof row.ready, 'boolean')
-      if (row.ready) assert.ok(row.command && row.command.file)
+      if (row.ready && row.id !== 'claude-native') assert.ok(row.command && row.command.file)
     }
-    assert.match(data.summary, /ACP agent|没有发现/)
+    assert.match(data.summary, /外部 agent|没有发现/)
   })
 
   await check('approval=auto 透传引擎免确认启动参数且保留 normalizeRuntime 校验', async () => {

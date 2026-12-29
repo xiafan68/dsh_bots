@@ -15,6 +15,14 @@ export const isWindows = process.platform === 'win32'
 // through npx so no global install of the adapter is required.
 export const AGENTS = [
   {
+    id: 'codex-native', label: 'Codex · 原生', hint: 'Codex app-server',
+    bins: ['codex'], launch: { type: 'direct', args: ['app-server', '--listen', 'stdio://'] },
+  },
+  {
+    id: 'claude-native', label: 'Claude Code · 原生', hint: 'Claude Agent SDK',
+    bins: [], launch: { type: 'sdk' },
+  },
+  {
     id: 'claude',
     label: 'Claude Code',
     hint: 'Anthropic Claude Code via the claude-agent-acp adapter',
@@ -283,7 +291,21 @@ export async function detectAgents({ includeVersions = false, npx = null, timeou
 
   const rows = await Promise.all(
     AGENTS.map(async (agent) => {
+      if (agent.id === 'claude-native') {
+        const ready = await import('@anthropic-ai/claude-agent-sdk').then(sdk => !!sdk.query, () => false)
+        return { id: agent.id, label: agent.label, hint: agent.hint, installed: ready, ready,
+          transport: agent.hint, note: ready ? '使用 Claude Code 登录信息，支持排队和停止。' : '请安装插件的可选依赖 @anthropic-ai/claude-agent-sdk。' }
+      }
       let hit = await resolveExecutable(agent.bins)
+      if (agent.id === 'codex-native' && !hit) {
+        const exe = isWindows ? 'codex.exe' : 'codex'
+        hit = await resolveExecutable([
+          ...(privateBin ? [join(privateBin, exe)] : []),
+          join(homedir(), '.local', 'bin', exe),
+          ...(isWindows && process.env.APPDATA ? [join(process.env.APPDATA, 'Agents Anywhere', 'connector',
+            '.venv', 'Lib', 'site-packages', 'codex_cli_bin', 'bin', exe)] : []),
+        ])
+      }
       if (agent.id === 'antigravity' && !hit) {
         const exe = isWindows ? 'agy.exe' : 'agy'
         hit = await resolveExecutable([join(homedir(), '.local', 'bin', exe), ...(privateBin ? [join(privateBin, exe)] : [])])
@@ -335,6 +357,10 @@ export async function detectAgents({ includeVersions = false, npx = null, timeou
         }
       }
 
+      if (agent.id === 'codex-native') {
+        if (launch.shell) { row.note = '请安装可直接执行的 Codex CLI。'; return row }
+        row.note = '使用 Codex 登录信息，支持插话、排队和停止。'
+      }
       row.ready = true
       row.command = { file: launch.file, args: launch.args, shell: launch.shell }
       if (includeVersions) row.version = await versionOf(hit.path)
@@ -351,8 +377,8 @@ export async function detectAgents({ includeVersions = false, npx = null, timeou
     agents: rows,
     ready: installed.length,
     summary: installed.length
-      ? `${installed.length} 个可用的 ACP agent：${installed.map((row) => row.label).join('、')}`
-      : '没有发现可用的 ACP agent；先安装 Claude Code / Codex / Gemini CLI 等工具，或手动填写启动命令。',
+      ? `${installed.length} 个可用的外部 agent：${installed.map((row) => row.label).join('、')}`
+      : '没有发现可用的外部 agent；先安装 Claude Code / Codex / Gemini CLI 等工具，或手动填写启动命令。',
   }
 }
 
@@ -400,6 +426,10 @@ export async function launchFor(runtime, { detected = null } = {}) {
   }
   const rows = detected || (await detectAgents())
   const row = (rows.agents || []).find((item) => item.id === runtime.agentId)
+  if (row?.ready && ['codex-native', 'claude-native'].includes(row.id)) {
+    return { ...row.command, label: row.label, source: row.id, native: row.id,
+      model: runtime.model, effort: runtime.effort, approval: runtime.approval }
+  }
   if (row && row.ready && row.command) {
     return applyAutoApprove({ label: row.label, file: row.command.file, args: [...row.command.args], shell: row.command.shell, source: row.id }, runtime)
   }

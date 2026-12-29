@@ -71,7 +71,24 @@ export class AcpAgent {
   }
 
   followup(message) { this.send(message, 'next-turn', true) }
-  steer(message) { this.send(message, 'next-turn', true) }
+  steer(message) {
+    const client = this.client
+    if (!client?.canSteer || this.control?.signal.aborted) return this.send(message, 'next-turn', true)
+    const signal = this.control.signal
+    const turn = this.turn
+    this.send(message, 'next-step', false)
+    this.inbox.splice('next-step', this.inbox.nextStep.length - 1, 1, [], turn)
+    this.session.append('user/message', message, { surfaceOp: 'append' })
+    // Claim before the RPC. A lost acknowledgement must never turn into a second send.
+    this.steering = Promise.resolve(this.steering).then(async () => {
+      const parts = await promptBlocks(this.ctx, client, [message], signal)
+      signal.throwIfAborted()
+      await this.ctx.sessions.flush(this.session)
+      await client.steer(parts, message.id)
+    }).catch(error => {
+      if (!signal.aborted) this.events.emit('agent/error', { error, turn, step: 1 })
+    })
+  }
   inject(message) { this.send(message, 'next-step', false) }
   send(message, target, wakeup) {
     if (this.stopping) throw new Error('ACP agent is stopping')
@@ -128,13 +145,20 @@ export class AcpAgent {
     const launch = this.binding.prepare ? await this.binding.prepare() : this.binding
     if (signal.aborted) { launch.release?.(); signal.throwIfAborted() }
     let client
-    try { client = this.client = new AcpConnection(launch) }
+    try {
+      client = this.client = launch.createClient ? launch.createClient({
+        ...launch, saveNativeId: async id => {
+          await this.binding.saveId(id)
+          this.binding.acpId = id
+        },
+      }) : new AcpConnection(launch)
+    }
     catch (error) { launch.release?.(); throw error }
     const abort = () => client.close()
     signal.addEventListener('abort', abort, { once: true })
     try {
       const id = await client.open(this.binding.cwd, this.binding.acpId, launch)
-      if (!this.binding.acpId) {
+      if (!this.binding.acpId && id) {
         await this.binding.saveId(id)
         this.binding.acpId = id
       }
@@ -189,6 +213,7 @@ export class AcpAgent {
       this.recordSelection()
       const prompt = await promptBlocks(this.ctx, client, messages, signal)
       const result = await client.prompt(prompt, undefined, signal, {
+        messageId: messages.at(-1)?.id,
         update: event => stream.update(event),
         permission: request => this.permission(request, permissionSignal),
       })
@@ -201,6 +226,8 @@ export class AcpAgent {
         : { kind: 'error', error: { code: 'UNKNOWN', message: String(error.message || error) } }
     } finally {
       lifetime.abort()
+      await this.steering
+      this.steering = undefined
     }
     const finish = reason.kind === 'error' ? { kind: 'error', failure: reason.error }
       : reason.kind === 'aborted' ? { kind: 'aborted', failure: { code: 'ABORTED', message: 'Canceled' } }

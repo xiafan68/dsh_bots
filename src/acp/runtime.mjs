@@ -6,6 +6,7 @@ import { workspaceScope } from '../workspaces.mjs'
 import { fileURLToPath } from 'node:url'
 import { createBoardBridge } from './bridge.mjs'
 import { agentLabel, detectAgents, launchFor } from './agents.mjs'
+import { NativeConnection, nativeHistory } from './native.mjs'
 
 const BOARD_MCP = fileURLToPath(new URL('./board-mcp.mjs', import.meta.url))
 const TASK_TIMEOUT_MS = Number(process.env.DSH_BOTS_ACP_TASK_TIMEOUT_MS || 60 * 60 * 1000)
@@ -170,6 +171,7 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
         })
         return {
           ...launch, ...scope, persona, mcpServers: mcpServersFor(token),
+          ...(launch.native && { createClient: options => new NativeConnection(options) }),
           timeout: taskId ? TASK_TIMEOUT_MS : CHAT_TIMEOUT_MS,
           idleTimeout: IDLE_TIMEOUT_MS,
           onReady(mode) { delivery.mode = mode; deliveries.set(botId, delivery) },
@@ -195,17 +197,37 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
     attached.add(id)
   }
 
-  async function create(bot, kind, scope, task) {
+  async function create(bot, kind, scope, task, externalId) {
     const registry = await ready()
     const { model, effort, approval } = bot.runtime
     const record = {
       ...scope, sessionId: 'acp-' + randomUUID(), acp: true, botId: bot.id, kind,
       taskId: task?.id || null, roomId: task?.roomId || null, additionalWorkspaceIds: task?.additionalWorkspaceIds || [],
       engineKey: engineKey(bot), label: agentLabel(bot.runtime), title: task?.title || bot.name,
+      ...(externalId && { externalId }),
       defaults: { model, effort, deny: approval === 'never', autoApprove: approval === 'auto' },
     }
     await attach(registry, record, true)
     return { sessionId: record.sessionId, botId: bot.id, workspaceId: scope.workspaceId, created: true }
+  }
+
+  async function history(botId, action, id) {
+    const bot = await store.getBot(botId)
+    if (!bot || bot.archived) throw new Error('Bot 不存在或已停用。')
+    const launch = await resolveLaunch(bot)
+    if (!launch?.native) throw new Error('请先配置可用的原生引擎。')
+    const scope = await workspaceScope(await service.listWorkspaces(), bot.chatWorkspaceId)
+    if (action === 'fork') {
+      const registry = await ready()
+      if (bot.sessionId && await registry.busy(bot.sessionId)) throw new Error('请等当前私聊空闲后再接续。')
+    }
+    const result = await nativeHistory({ ...launch, ...scope }, action, id)
+    if (action !== 'fork') return result
+    const current = await store.getBot(botId)
+    if (!current || current.archived || current.updatedAt !== bot.updatedAt) throw new Error('Bot 已变更，请刷新。')
+    const created = await create(bot, 'private', scope, null, result.externalId)
+    await store.updateBot(botId, { sessionId: created.sessionId, chatWorkspaceId: scope.workspaceId })
+    return created
   }
 
   async function openPrivate(bot, options) {
@@ -282,7 +304,7 @@ export function createAcpRuntime({ store, service, log = () => {}, storageDir })
 
   return {
     start: () => bridge.start(), mount, unmount, ready, create, openPrivate, dispatch,
-    scan, cachedScan, readRunFile, listRunsForBot,
+    scan, cachedScan, history, readRunFile, listRunsForBot,
     invalidate: id => driver?.invalidate(id),
     state: () => ({ ready: !!driver, deliveries: Object.fromEntries(deliveries) }),
     async dispose() {
