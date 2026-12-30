@@ -104,7 +104,14 @@ export async function mountHostTools(ctx, agent, service, log) {
     // would bypass per-conversation task ownership and duplicate dispatch.
     const owned = new Set([...(service.WORKER_TOOLS || []), ...(service.ORCHESTRATOR_TOOLS || []),
       'bot_create', 'bot_update'])
-    const allowed = name => !owned.has(name) && !/^(fast_|task_)/.test(name)
+    // DSH's registry.restrict covers inherited tools only. An opt-in per-agent
+    // limit must also cover this scope's own tools, including deferred targets.
+    const limits = new Map()
+    const allowed = name => {
+      if (owned.has(name) || /^(fast_|task_)/.test(name)) return false
+      for (const names of limits.keys()) if (!names.has(name)) return false
+      return true
+    }
     const deferral = () => agent.ctx.get('toolDeferral', false)
     const supportsProxy = () => !legacy && typeof deferral()?.resolveActivatedTool === 'function'
     // Keep the proxy's wire protocol but use DSH's pipeline for the actual
@@ -195,6 +202,12 @@ export async function mountHostTools(ctx, agent, service, log) {
     return {
       preset: mounted?.id || preset,
       schemas,
+      get dedicated() { return [...limits.values()].includes(true) },
+      restrictTo(names, {dedicated=false}={}) {
+        const limit = new Set(names)
+        limits.set(limit,dedicated)
+        return () => limits.delete(limit)
+      },
       preview:text=>agent.ctx.get('codingResults',false)?.preview?.(agent,text),
       jobs:jobs?.start && jobs?.wait ? jobs : undefined,
       parallel,

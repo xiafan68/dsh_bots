@@ -23,6 +23,19 @@ export function toolReceipt(name, output, failed = false) {
   if (failed) return '调用失败'
   if (typeof output !== 'string') return '收到回执'
   if (output.startsWith('此操作已执行过')) return '跳过重复调用'
+  if (name === 'office_python' || name === 'office_layout' || name === 'office_selection') {
+    try {
+      const receipt = JSON.parse(output)
+      if (receipt.status === 'preview') return 'Office 排版检查完成，未写入'
+      if (receipt.status === 'review') return 'Office 已修改，版面需复核'
+      if (receipt.status === 'blocked') return 'Office 未执行，目标或范围无效'
+      if (receipt.status === 'unchanged') return 'Office 属性已符合要求，未写入'
+      if (receipt.status === 'verified' && Number.isSafeInteger(receipt.verifiedAt)) {
+        return receipt.formatPreserved === false ? 'Office 内容已修改，格式需核对' : 'Office 已修改并回读核对'
+      }
+    } catch { /* Never display raw document data. */ }
+    return 'Office 结果待核对'
+  }
   if (!name.startsWith('aif_')) return '收到回执'
   const error = toolFailure(name,output)
   if (error === 'NOT_CONNECTED') return '未连接，请检查 AIF 授权'

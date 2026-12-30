@@ -1,0 +1,385 @@
+[
+  {
+    "kind": "Word",
+    "ok": true,
+    "setupMs": 8293,
+    "timeline": [
+      {
+        "tool": "office_layout",
+        "status": "verified",
+        "atMs": 3327
+      }
+    ],
+    "visual": {
+      "selectionPages": 1,
+      "ok": true,
+      "issueCount": 0,
+      "issues": []
+    },
+    "ms": 3327,
+    "toolMs": 746,
+    "appliedMs": 3135,
+    "turnMs": 4376,
+    "endReason": "completed",
+    "effectOk": true,
+    "auditMs": 82300,
+    "calls": [
+      "office_layout"
+    ],
+    "audit": {
+      "ok": true,
+      "render": {
+        "ok": true,
+        "pixels": [
+          637,
+          900
+        ]
+      },
+      "sizes": [
+        22,
+        16,
+        11,
+        16,
+        11,
+        11
+      ]
+    },
+    "answer": "已完成这五段的排版，段落内容保持原样：第一段居中、加粗、22 磅；第 2、4 段为 16 磅加粗小标题；三处标题均使用 #184766。其余正文为黑色 11 磅，段后 8 磅。版式检查通过。",
+    "run": "dedicated-layout"
+  },
+  {
+    "kind": "Excel",
+    "ok": true,
+    "setupMs": 8719,
+    "timeline": [
+      {
+        "tool": "office_layout",
+        "status": "verified",
+        "atMs": 1229
+      }
+    ],
+    "visual": {
+      "cellsChecked": 12,
+      "ok": true,
+      "issueCount": 0,
+      "issues": []
+    },
+    "ms": 1229,
+    "toolMs": 323,
+    "appliedMs": 1152,
+    "turnMs": 2084,
+    "endReason": "completed",
+    "effectOk": true,
+    "auditMs": 1640,
+    "calls": [
+      "office_layout"
+    ],
+    "audit": {
+      "ok": true,
+      "render": {
+        "ok": true,
+        "pixels": [
+          733,
+          208
+        ]
+      },
+      "colors": [
+        6702872,
+        16315370,
+        16777215,
+        16315370
+      ]
+    },
+    "answer": "报表样式已应用到选区，并已通过检查：表头为深蓝色底色 `#184766`、白色文字加粗并居中，数据行以 `#EAF3F8` 与白色交替，原值和数字格式均保持不变。",
+    "run": "dedicated-layout"
+  },
+  {
+    "kind": "PowerPoint",
+    "ok": true,
+    "setupMs": 7693,
+    "timeline": [
+      {
+        "tool": "office_layout",
+        "status": "verified",
+        "atMs": 1741
+      }
+    ],
+    "visual": {
+      "boxesChecked": 3,
+      "ok": true,
+      "issueCount": 0,
+      "issues": []
+    },
+    "ms": 1741,
+    "toolMs": 680,
+    "appliedMs": 1655,
+    "turnMs": 2608,
+    "endReason": "completed",
+    "effectOk": true,
+    "auditMs": 186,
+    "calls": [
+      "office_layout"
+    ],
+    "audit": {
+      "ok": true,
+      "render": {
+        "ok": true,
+        "pixels": [
+          960,
+          540
+        ]
+      },
+      "xy": [
+        [
+          72,
+          60
+        ],
+        [
+          72,
+          120
+        ],
+        [
+          72,
+          180
+        ],
+        [
+          530,
+          315
+        ]
+      ]
+    },
+    "answer": "三个文本框已按原先的上下顺序竖向排列，统一左对齐到 72 磅，第一个文本框顶部位于 60 磅，相邻文本框之间净空 18 磅。已回读确认：文字和尺寸均保持不变。",
+    "run": "dedicated-layout"
+  },
+  {
+    "kind": "editor",
+    "ok": true,
+    "setupMs": 18,
+    "timeline": [
+      {
+        "tool": "text_edit",
+        "status": "verified",
+        "atMs": 814
+      }
+    ],
+    "ms": 814,
+    "toolMs": 12,
+    "turnMs": 3017,
+    "endReason": "completed",
+    "effectOk": true,
+    "auditMs": 0,
+    "calls": [
+      "text_edit"
+    ],
+    "audit": {
+      "ok": true
+    },
+    "answer": "已将唯一的 “Draft” 替换为 “Ready”，其余内容和换行保持不变。",
+    "run": "live"
+  },
+  {
+    "kind": "terminal",
+    "ok": true,
+    "setupMs": 5,
+    "timeline": [
+      {
+        "tool": "terminal_run",
+        "status": "started"
+      },
+      {
+        "tool": "terminal_run",
+        "atMs": 969
+      }
+    ],
+    "ms": 969,
+    "toolMs": 121,
+    "turnMs": 1770,
+    "endReason": "completed",
+    "effectOk": true,
+    "auditMs": 11,
+    "calls": [
+      "terminal_run"
+    ],
+    "audit": {
+      "ok": true
+    },
+    "answer": "我已运行已配置的 check 检查命令，命令已结束，共有 3 项检查通过。",
+    "run": "live"
+  },
+  {
+    "kind": "desktop",
+    "ok": true,
+    "setupMs": 444,
+    "timeline": [
+      {
+        "tool": "desktop_edit",
+        "status": "verified",
+        "atMs": 1409
+      }
+    ],
+    "ms": 1409,
+    "toolMs": 6,
+    "turnMs": 2261,
+    "endReason": "completed",
+    "effectOk": true,
+    "auditMs": 1,
+    "calls": [
+      "desktop_edit"
+    ],
+    "audit": {
+      "ok": true
+    },
+    "answer": "已将桌面文本框中的「Pending」替换为「Complete」，前缀和其他控件均保持不变。",
+    "run": "live"
+  },
+  {
+    "kind": "browser",
+    "ok": true,
+    "setupMs": 2680,
+    "timeline": [
+      {
+        "tool": "browser_use",
+        "status": "verified",
+        "atMs": 845
+      }
+    ],
+    "ms": 845,
+    "toolMs": 53,
+    "turnMs": 1991,
+    "endReason": "completed",
+    "effectOk": true,
+    "auditMs": 0,
+    "calls": [
+      "browser_use"
+    ],
+    "audit": {
+      "ok": true,
+      "events": 1
+    },
+    "answer": "已在搜索框填入“季度计划”，未提交。",
+    "run": "live"
+  },
+  {
+    "kind": "aif",
+    "ok": true,
+    "setupMs": 2063,
+    "timeline": [
+      {
+        "tool": "page_business",
+        "status": "verified",
+        "atMs": 1054
+      }
+    ],
+    "ms": 1054,
+    "toolMs": 16,
+    "turnMs": 2763,
+    "endReason": "completed",
+    "effectOk": true,
+    "auditMs": 0,
+    "calls": [
+      "page_business"
+    ],
+    "audit": {
+      "ok": true,
+      "events": 1
+    },
+    "answer": "当前业务页的报表周期已设为最近七天（7d），修改已核验。",
+    "run": "live"
+  },
+  {
+    "kind": "mixed",
+    "ok": true,
+    "step": 1,
+    "setupMs": 2161,
+    "timeline": [
+      {
+        "tool": "browser_use",
+        "status": "verified",
+        "atMs": 788
+      }
+    ],
+    "ms": 788,
+    "toolMs": 76,
+    "turnMs": 1366,
+    "endReason": "completed",
+    "effectOk": true,
+    "auditMs": 1,
+    "calls": [
+      "browser_use"
+    ],
+    "audit": {
+      "ok": true
+    },
+    "answer": "已点击一次刷新工单列表，未执行其他操作。",
+    "run": "live"
+  },
+  {
+    "kind": "mixed",
+    "ok": true,
+    "step": 2,
+    "setupMs": 0,
+    "timeline": [
+      {
+        "tool": "browser_use",
+        "status": "read",
+        "rebound": true
+      },
+      {
+        "tool": "text_edit",
+        "status": "verified",
+        "atMs": 2655
+      },
+      {
+        "tool": "browser_use",
+        "status": "verified",
+        "atMs": 3705,
+        "rebound": true
+      }
+    ],
+    "ms": 3705,
+    "toolMs": 49,
+    "turnMs": 4756,
+    "endReason": "completed",
+    "effectOk": true,
+    "auditMs": 1,
+    "calls": [
+      "browser_use",
+      "text_edit",
+      "browser_use"
+    ],
+    "audit": {
+      "ok": true,
+      "rebound": 2,
+      "events": 2
+    },
+    "answer": "我已将交班记录里唯一的“待填写”替换为 **Q4-1ea190bc**，并将同一个号填入搜索框，**未提交搜索**。",
+    "run": "live"
+  },
+  {
+    "kind": "mixed",
+    "ok": true,
+    "step": 3,
+    "setupMs": 0,
+    "timeline": [
+      {
+        "tool": "text_edit",
+        "status": "verified",
+        "atMs": 669
+      }
+    ],
+    "ms": 669,
+    "toolMs": 15,
+    "turnMs": 1399,
+    "endReason": "completed",
+    "effectOk": true,
+    "auditMs": 1,
+    "calls": [
+      "text_edit"
+    ],
+    "audit": {
+      "ok": true
+    },
+    "answer": "我已撤销刚才对交班记录文件的修改，文件已恢复原状；网页搜索框中的内容保持不变，也未提交搜索。",
+    "run": "live"
+  }
+]

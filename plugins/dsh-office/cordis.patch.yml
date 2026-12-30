@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-office
+      name: '@dsh-external/dsh-office'
+      config: {}

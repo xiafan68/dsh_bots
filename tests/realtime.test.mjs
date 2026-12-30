@@ -3352,7 +3352,7 @@ async function nativeFixture(t,stream,options={}) {
       return {tools:agent.ctx.get('tools').getAll(agent),sections:[{name:'test',text:'runtime-marker'}],systemUpdates:()=>events().some(e=>e.type==='system/message')
         ? []:[{message:modules.llm.createSystemMessage('memory-marker'),intent:{surfaceOp:'append'}}]}
     },refreshContext:a=>a},
-    llm:{prepareCall:async config=>{
+    llm:{providerRetryPolicy:()=>options.retryPolicy,prepareCall:async config=>{
       let used=false
       return {config,stream:req=>{
         assert.equal(used,false,'prepared call must be used only once')
@@ -3378,6 +3378,83 @@ async function nativeFixture(t,stream,options={}) {
   agent.hostTools={schemas:()=>hostTools,execute:options.execute || (async()=> 'verified-932')}
   return {...f,hooks,events,requests}
 }
+
+const liveRetryPolicy={mode:'normal',maxRetries:3,retryableCodes:['TRANSPORT'],initialDelayMs:1,maxDelayMs:100}
+test('专用会话：在连接重试前插话，下一次推理只按合并后的要求启动',async t=>{
+  let closed=false
+  const f=await nativeFixture(t,async function*(_,n){
+    if(n===1) {
+      try { yield {type:'finish',reason:{kind:'error',failure:{code:'TRANSPORT'}}} }
+      finally { closed=true }
+    } else yield {type:'text-delta',text:'收到更正'}
+  },{retryPolicy:{...liveRetryPolicy,initialDelayMs:100}})
+  f.agent.hostTools.dedicated=true
+  f.send('检查原文件')
+  await waitFor(()=>closed)
+  f.send('只查副本')
+  await f.flush()
+  assert.equal(f.requests.length,2)
+  assert.match(JSON.stringify(f.requests[1].messages),/检查原文件.*只查副本/)
+  assert.deepEqual(f.replies(),['收到更正'])
+  assert.equal(f.events().filter(e=>e.type==='turn/start').length,1)
+})
+test('专用原生会话：仅在首个模型块之前按提供方策略恢复一次，单轮单条入站消息',async t=>{
+  const f=await nativeFixture(t,async function*(_,n){
+    if(n===1) yield {type:'finish',reason:{kind:'error',failure:{code:'TRANSPORT'}}}
+    else yield {type:'text-delta',text:'恢复成功'}
+  },{retryPolicy:liveRetryPolicy})
+  f.agent.hostTools.dedicated=true
+  f.send('继续')
+  await f.flush()
+  assert.equal(f.requests.length,2)
+  assert.deepEqual(f.replies(),['恢复成功'])
+  for(const name of ['user/message','turn/start','turn/end']) assert.equal(f.events().filter(e=>e.type===name).length,1)
+})
+test('专用原生会话：半截工具参数、非重试错误和过长等待不能触发重试，连续错误只重试一次',async t=>{
+  for(const [partial,code,wait,count] of [[true,'TRANSPORT',0,1],[false,'QUOTA',0,1],[false,'TRANSPORT',5000,1],[false,'TRANSPORT',0,2]]) {
+    const f=await nativeFixture(t,async function*(){
+      if(partial) yield {type:'tool-call-delta',index:0,name:'inspect',argumentsDelta:'{'}
+      yield {type:'finish',reason:{kind:'error',failure:{code,providerRetryAfterMs:wait}}}
+    },{retryPolicy:liveRetryPolicy,execute:()=>assert.fail('partial tool')})
+    f.agent.hostTools.dedicated=true
+    f.send('查看')
+    await f.flush()
+    assert.equal(f.requests.length,count)
+    assert.equal(f.events().findLast(e=>e.type==='turn/end').data.reason.kind,'error')
+  }
+})
+
+test('原生步骤：工具完成后上游返回失败，保留回执且不得标记整轮成功或自动重放',async t=>{
+  let executions=0
+  const f=await nativeFixture(t,async function*(_,n){
+    if(n===1) yield {type:'tool-call',name:'inspect',id:'one',args:{}}
+    else if(n===2) yield {type:'finish',reason:{kind:'error',failure:{code:'TRANSPORT'}}}
+    else yield {type:'text-delta',text:'已核对回执'}
+  },{retryPolicy:liveRetryPolicy,execute:async()=>{executions++;return 'verified-932'}})
+  f.agent.hostTools.dedicated=true
+  f.send('查一下')
+  await f.flush()
+  assert.equal(executions,1)
+  assert.equal(f.events().findLast(e=>e.type==='turn/end').data.reason.kind,'error')
+  f.send('只核对刚才的结果')
+  await f.flush()
+  assert.equal(executions,1)
+  assert.match(JSON.stringify(f.requests.at(-1).messages),/verified-932/)
+  assert.equal(f.events().findLast(e=>e.type==='turn/end').data.reason.kind,'completed')
+})
+
+test('专用原生会话：看似任务板操作的消息、引用与追问均原样交给同一主模型',async t=>{
+  const f=await nativeFixture(t,async function*(_,n){yield {type:'text-delta',text:'model-'+n}})
+  f.agent.hostTools.dedicated=true
+  const inputs=['把它改为完成','查看 T-1234 的状态','只是转述“停止当前处理”，不要执行。','刚才做到哪一步了？']
+  for (const [i,input] of inputs.entries()) {
+    f.send(input)
+    await f.flush()
+    assert.equal(f.requests.length,i+1)
+    assert.equal(f.replies().at(-1),'model-'+(i+1))
+    assert.ok(f.requests.at(-1).messages.some(m=>m.role==='user' && m.content.some(c=>c.text===input)))
+  }
+})
 
 test('旧 Coding 配置和会话沿用原生步骤，工具加载跟随 Agent，未安装插件仍可用',async t=>{
   const {normalizeAdaptive}=await import('../src/realtime/adaptive-config.mjs')

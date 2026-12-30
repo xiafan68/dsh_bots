@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import { isDeepStrictEqual } from 'node:util'
 import { randomUUID } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
 import { appendUserSurfaceMessage, isStoredSkillNotice } from './session-visibility.mjs'
 
 // The desktop loads external plugins from a different node_modules tree. Use
@@ -129,7 +130,7 @@ export function createNativeStep(agent,ctx,loop) {
     if (!isDeepStrictEqual(context,session.requestContext())) session.append('request/context',context)
   }
 
-  async function prepare({signal,selection,incoming,local,host,refreshHost,draftBefore}) {
+  async function prepare({signal,selection,incoming,local,host,refreshHost,draftBefore,canRetry,onRetry}) {
     signal.throwIfAborted()
     loop.closeStep()
     const pos = {turn:loop.turn,step:loop.nextStep}
@@ -203,6 +204,7 @@ export function createNativeStep(agent,ctx,loop) {
     let dispatched = false
     const stream = async function*({messages,tools,signal}) {
       signal.throwIfAborted()
+      const firstAttempt = !dispatched
       // Prepared DSH calls are single-use, including format/length retries.
       const call = dispatched ? await llm.prepareCall(config,signal) : prepared
       signal.throwIfAborted()
@@ -233,13 +235,35 @@ export function createNativeStep(agent,ctx,loop) {
       const request = markAgentLoopRequest(Object.freeze({...call.config,
         messages:Object.freeze(input),toolHistory,tools,sessionId:session.id,signal}))
       let usage
+      let received = false, retryCode
       try {
         for await (const chunk of call.stream(request)) {
           signal.throwIfAborted()
+          // Only retry a transport failure before the first model block. The
+          // provider owns eligibility and delay. Never resume a partial call.
+          if (firstAttempt && !received && chunk.type==='finish' && chunk.reason?.kind==='error' && canRetry?.()) {
+            const failure = chunk.reason.failure
+            const policy = call.retryPolicy ?? llm.providerRetryPolicy?.(config.provider)
+            const allowed = policy?.mode==='normal' && policy.maxRetries>0 &&
+              policy.retryableCodes.includes(failure?.code) &&
+              ['TIMEOUT','TRANSPORT','SERVER','STREAM_CLOSED','HTTP_502','HTTP_503','HTTP_504'].includes(failure?.code)
+            const ms = Math.max(policy?.initialDelayMs ?? 0,failure?.providerRetryAfterMs ?? 0)
+            if (allowed && ms<=Math.min(policy.maxDelayMs,2000)) {
+              retryCode = {code:failure.code,ms}
+              break
+            }
+          }
+          if (chunk.type!=='start' && chunk.type!=='usage') received = true
           if (chunk.type==='usage') usage = chunk.usage
           yield chunk
         }
       } finally { account(usage) }
+      if (retryCode && canRetry()) {
+        await delay(retryCode.ms,undefined,{signal})
+        if (!canRetry()) return
+        onRetry?.(retryCode.code)
+        yield* stream({messages,tools,signal})
+      }
     }
     return {tools,stream,effort:prepared.config.reasoningEffort}
   }

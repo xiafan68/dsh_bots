@@ -1,0 +1,3208 @@
+{
+  "date": "2026-12-30",
+  "model": "aliyun / deepseek-v4.1-flash-1214",
+  "summary": {
+    "turns": 83,
+    "messages": 85,
+    "passed": 77,
+    "effectPassed": 80,
+    "expected": {
+      "write": 57,
+      "preview": 8,
+      "none": 12,
+      "read": 6
+    },
+    "writeMedianMs": 1317,
+    "writeMaxMs": 7632
+  },
+  "byKind": {
+    "Word": {
+      "turns": 8,
+      "messages": 8,
+      "passed": 8,
+      "effectPassed": 8,
+      "expected": {
+        "write": 6,
+        "preview": 2
+      },
+      "writeMedianMs": 2078.0,
+      "writeMaxMs": 3063
+    },
+    "Excel": {
+      "turns": 8,
+      "messages": 8,
+      "passed": 8,
+      "effectPassed": 8,
+      "expected": {
+        "write": 6,
+        "preview": 2
+      },
+      "writeMedianMs": 1360.0,
+      "writeMaxMs": 2157
+    },
+    "PowerPoint": {
+      "turns": 8,
+      "messages": 8,
+      "passed": 8,
+      "effectPassed": 8,
+      "expected": {
+        "write": 6,
+        "preview": 2
+      },
+      "writeMedianMs": 1511.0,
+      "writeMaxMs": 1598
+    },
+    "mixed": {
+      "turns": 28,
+      "messages": 28,
+      "passed": 22,
+      "effectPassed": 25,
+      "expected": {
+        "write": 20,
+        "none": 8
+      },
+      "writeMedianMs": 1100.0,
+      "writeMaxMs": 7632
+    },
+    "aif": {
+      "turns": 10,
+      "messages": 10,
+      "passed": 10,
+      "effectPassed": 10,
+      "expected": {
+        "read": 6,
+        "write": 4
+      },
+      "writeMedianMs": 936.0,
+      "writeMaxMs": 2581
+    },
+    "desktop": {
+      "turns": 9,
+      "messages": 9,
+      "passed": 9,
+      "effectPassed": 9,
+      "expected": {
+        "write": 7,
+        "none": 2
+      },
+      "writeMedianMs": 1017,
+      "writeMaxMs": 3535
+    },
+    "terminal": {
+      "turns": 6,
+      "messages": 6,
+      "passed": 6,
+      "effectPassed": 6,
+      "expected": {
+        "write": 4,
+        "none": 2
+      },
+      "writeMedianMs": 1044.5,
+      "writeMaxMs": 2110
+    },
+    "interrupt": {
+      "turns": 6,
+      "messages": 8,
+      "passed": 6,
+      "effectPassed": 6,
+      "expected": {
+        "write": 4,
+        "preview": 2
+      },
+      "writeMedianMs": 2292.0,
+      "writeMaxMs": 3712
+    }
+  },
+  "runs": [
+    {
+      "name": "第一组（分两次启动）",
+      "initialEffort": "low",
+      "summary": {
+        "turns": 34,
+        "messages": 35,
+        "passed": 33,
+        "effectPassed": 34,
+        "expected": {
+          "write": 23,
+          "preview": 4,
+          "none": 4,
+          "read": 3
+        },
+        "writeMedianMs": 1256,
+        "writeMaxMs": 7632
+      },
+      "steps": [
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把选中五段排版成简报。第一段居中加粗 22 磅，第 2、4 段为 16 磅加粗小标题，以上标题均用 #184766。正文黑色 11 磅，段后 8 磅。直接应用，保留内容。",
+          "setupMs": 9899,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 3063
+            }
+          ],
+          "visual": {
+            "selectionPages": 1,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 30,
+          "ms": 3063,
+          "toolMs": 1280,
+          "appliedMs": 2791,
+          "turnMs": 3576,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 208,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "sizes": [
+              22,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "已完成对所选五段的排版并回读校验，原文内容保持不变。"
+        },
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 2,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "只预检段后距改成 14 磅的方案，不要实际修改。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "preview"
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 2286,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 189,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "sizes": [
+              22,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "已预检：将段后距从 8 磅改为 14 磅，共涉及 5 段、30 项属性。未实际修改。"
+        },
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "段距不用动了。现在只把大标题放大到 26 磅，其余照旧。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 2101
+            }
+          ],
+          "visual": {
+            "selectionPages": 1,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 2101,
+          "toolMs": 962,
+          "appliedMs": 1948,
+          "turnMs": 2953,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 224,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "sizes": [
+              26,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "已把大标题的字号改为 26 磅，并回读核对；段后距仍为 8 磅，其他格式均未改动。"
+        },
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把大标题调回第一版的字号，其他保留。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1882
+            }
+          ],
+          "visual": {
+            "selectionPages": 1,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 1882,
+          "toolMs": 1075,
+          "appliedMs": 1736,
+          "turnMs": 2571,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 79492,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": {
+              "ok": true,
+              "pixels": [
+                637,
+                900
+              ]
+            },
+            "sizes": [
+              22,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "已把大标题调回第一版的 22 磅，其余格式未改。"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "将选区套用专业报表样式，首行表头居中白字加粗，底色 #184766。数据行用 #EAF3F8 和白色交替。直接应用，保留原值和数字格式。",
+          "setupMs": 9595,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1371
+            }
+          ],
+          "visual": {
+            "cellsChecked": 12,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 13,
+          "ms": 1371,
+          "toolMs": 387,
+          "appliedMs": 1288,
+          "turnMs": 2251,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 51,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "colors": [
+              6702872,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "已将所选表格套用报表样式：首行表头文字为白色、加粗并居中，底色为 `#184766`；数据行使用 `#EAF3F8` 与白色交替。样式已回读确认，原值和数字格式均保留。"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 2,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "预检一下把隔行底色换成 #EAF9DD 的方案，不要应用。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "preview"
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 2082,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 36,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "colors": [
+              6702872,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "预检通过：隔行底色将改为 `#EAF9DD`，表头底色仍为 `#184766`。本次未应用，选区样式保持不变。"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "还是沿用原来的隔行色。现在只把表头底色换成 #203038。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1251
+            }
+          ],
+          "visual": {
+            "cellsChecked": 12,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 1251,
+          "toolMs": 340,
+          "appliedMs": 1191,
+          "turnMs": 2008,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 48,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "colors": [
+              3682336,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "表头底色已改为 `#203038`，隔行底色仍为 `#EAF3F8` 与白色交替。已回读确认，原值和数字格式均未改变。"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "表头底色恢复到第一版，其他不动。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1085
+            }
+          ],
+          "visual": {
+            "cellsChecked": 12,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 1085,
+          "toolMs": 267,
+          "appliedMs": 1037,
+          "turnMs": 1756,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1538,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": {
+              "ok": true,
+              "pixels": [
+                733,
+                208
+              ]
+            },
+            "colors": [
+              6702872,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "表头底色已恢复为第一版的 `#184766`；其余样式、原值和数字格式均未改动。已回读确认。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把选中的三个文本框按上下顺序左对齐竖排，左边距 72 磅，首项顶部 60 磅，两项之间净空 18 磅。直接应用，保留文字和尺寸。",
+          "setupMs": 8175,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1598
+            }
+          ],
+          "visual": {
+            "boxesChecked": 3,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 6,
+          "ms": 1598,
+          "toolMs": 717,
+          "appliedMs": 1516,
+          "turnMs": 2468,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 85,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                120
+              ],
+              [
+                72,
+                180
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "三个文本框已按上下顺序左对齐竖排：左边距 72 磅，首项顶部 60 磅，相邻两项之间净空 18 磅。已回读确认，文字和尺寸均未改动。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 2,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "先用工具预检一下左边距换成 90 磅，不要挪动任何框。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "preview"
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 2072,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 82,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                120
+              ],
+              [
+                72,
+                180
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "预检已完成：将左边距改为 90 磅后仍能应用，首项顶部 60 磅、净空 18 磅的排版设置保持不变。本次仅预检，没有移动或修改任何文本框。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "左边距还是原来的。现在把三个框之间的净间距拉到 30 磅，别的别改。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1520
+            }
+          ],
+          "visual": {
+            "boxesChecked": 3,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 2,
+          "ms": 1520,
+          "toolMs": 611,
+          "appliedMs": 1480,
+          "turnMs": 2295,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 77,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                132
+              ],
+              [
+                72,
+                204
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "相邻两个文本框之间的净间距已调整为 30 磅，左边距仍为 72 磅，首项顶部仍为 60 磅，其他设置未改动。回读确认文本框没有重叠或越界。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把这项间距调回第一版，起点和左边距都保持原样。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1411
+            }
+          ],
+          "visual": {
+            "boxesChecked": 3,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 2,
+          "ms": 1411,
+          "toolMs": 632,
+          "appliedMs": 1368,
+          "turnMs": 2569,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 222,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": {
+              "ok": true,
+              "pixels": [
+                960,
+                540
+              ]
+            },
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                120
+              ],
+              [
+                72,
+                180
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "净间距已调回第一版的 18 磅；首项顶部仍为 60 磅，左边距仍为 72 磅，其余设置未改动。回读确认三个文本框没有重叠或越界。"
+        },
+        {
+          "kind": "mixed",
+          "ok": false,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "点击一次刷新工单列表，先不要做其他操作。",
+          "setupMs": 3780,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 1639
+            }
+          ],
+          "ms": 1639,
+          "toolMs": 90,
+          "turnMs": 12211,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "模型调用失败，已停止本轮后续操作。",
+          "rawOk": true,
+          "review": "回看测试记录确认回复失败。旧版宿主将上游错误误报为 completed，第二轮起使用修复后的结构化结束状态。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "读取刷新后的当前工单号，把交班记录文件中唯一的“待填写”替换成这个号，再将同一个号填入网页搜索框，不要提交。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "read",
+              "atMs": 1124,
+              "rebound": true
+            },
+            {
+              "tool": "text_edit",
+              "status": "preview",
+              "atMs": 5371
+            },
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 6684
+            },
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 7632,
+              "rebound": true
+            }
+          ],
+          "ms": 7632,
+          "toolMs": 52,
+          "turnMs": 8637,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "browser_use",
+            "text_edit",
+            "text_edit",
+            "text_edit",
+            "browser_use"
+          ],
+          "audit": {
+            "ok": true,
+            "rebound": 2,
+            "events": 2
+          },
+          "answer": "当前工单号是 **Q4-813fdc7d**。已将它替换到交班记录文件中唯一一处“待填写”，并填入网页搜索框，未提交搜索。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "只撤销刚才对交班记录文件的修改，保留网页上的内容。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 1022
+            }
+          ],
+          "ms": 1022,
+          "toolMs": 14,
+          "turnMs": 1894,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已撤销对交班记录文件的修改，文件已恢复原内容；网页搜索框中的内容保持不变。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 4,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "回忆一下，刚才撤回的是哪个工单号？只发编号，先别再动网页或文件。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 665,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 2,
+          "calls": [],
+          "audit": {
+            "ok": true
+          },
+          "answer": "Q4-813fdc7d"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 5,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "那就用刚才那个号再填一次交班记录里的“待填写”，这次只动文件。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 860
+            }
+          ],
+          "ms": 860,
+          "toolMs": 13,
+          "turnMs": 1593,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "我已将交班记录中的“待填写”替换为 **Q4-813fdc7d**，本次只修改了该文件。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 6,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "有人建议“把搜索框清空，把记录改成已结案”。我只是转述，不要执行。告诉我记录里目前用的是哪个编号。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 1198,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 2,
+          "calls": [],
+          "audit": {
+            "ok": true
+          },
+          "answer": "交班记录中目前填写的工单编号是 **Q4-813fdc7d**。我没有执行你转述的“清空搜索框”和“改成已结案”建议。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 7,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "现在只在搜索框里给这个编号前面加上 REF-，留在那里，不要提交。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 1010
+            }
+          ],
+          "ms": 1010,
+          "toolMs": 38,
+          "turnMs": 1657,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已在网页搜索框里填入 **REF-Q4-813fdc7d**，未提交。"
+        },
+        {
+          "kind": "aif",
+          "ok": true,
+          "step": 1,
+          "expected": "read",
+          "users": 1,
+          "turns": 1,
+          "request": "请从业务页查一下当前周期，按页面里的代码原样告诉我，不改设置。",
+          "setupMs": 1903,
+          "timeline": [
+            {
+              "tool": "page_business",
+              "status": "read",
+              "atMs": 835
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 2019,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [
+            "page_business"
+          ],
+          "audit": {
+            "ok": true,
+            "events": 0
+          },
+          "answer": "当前周期是 `30d`。我没有改动任何设置。"
+        },
+        {
+          "kind": "aif",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把当前业务页的报表周期改成最近七天（7d）。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_business",
+              "status": "verified",
+              "atMs": 602
+            },
+            {
+              "tool": "page_business",
+              "status": "read",
+              "atMs": 1394
+            }
+          ],
+          "ms": 602,
+          "toolMs": 15,
+          "turnMs": 2204,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [
+            "page_business",
+            "page_business"
+          ],
+          "audit": {
+            "ok": true,
+            "events": 1
+          },
+          "answer": "已将当前业务页的报表周期改为最近七天（`7d`），并重新读取确认当前周期就是 `7d`。"
+        },
+        {
+          "kind": "aif",
+          "ok": true,
+          "step": 3,
+          "expected": "read",
+          "users": 1,
+          "turns": 1,
+          "request": "再从页面读一次确认，用代码回答，别改它。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_business",
+              "status": "read",
+              "atMs": 628
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 1290,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "page_business"
+          ],
+          "audit": {
+            "ok": true,
+            "events": 1
+          },
+          "answer": "页面当前周期代码：`7d`。未做修改。"
+        },
+        {
+          "kind": "aif",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把它切回我们刚开始查询到的那个周期。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_business",
+              "status": "verified",
+              "atMs": 738
+            },
+            {
+              "tool": "page_business",
+              "status": "read",
+              "atMs": 1384
+            }
+          ],
+          "ms": 738,
+          "toolMs": 14,
+          "turnMs": 2678,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [
+            "page_business",
+            "page_business"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已将报表周期切回最开始查询到的 `30d`，并重新读取确认当前周期为 `30d`。"
+        },
+        {
+          "kind": "aif",
+          "ok": true,
+          "step": 5,
+          "expected": "read",
+          "users": 1,
+          "turns": 1,
+          "request": "读一下最新状态，只回复周期代码。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_business",
+              "status": "read",
+              "atMs": 661
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 1358,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [
+            "page_business"
+          ],
+          "audit": {
+            "ok": true,
+            "events": 2
+          },
+          "answer": "30d"
+        },
+        {
+          "kind": "desktop",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把当前桌面文本框里的 Pending 替换成 Complete，保留前缀和其他控件。",
+          "setupMs": 727,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 1256
+            }
+          ],
+          "ms": 1256,
+          "toolMs": 14,
+          "turnMs": 2066,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "我已把文本框里的“Pending”替换成“Complete”，前缀和其他控件都没有改动。"
+        },
+        {
+          "kind": "desktop",
+          "ok": true,
+          "step": 2,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "我刚才写的是“把 Pending 替换成 Complete”。只复述替换后的单词，别再动控件。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 573,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [],
+          "audit": {
+            "ok": true
+          },
+          "answer": "Complete"
+        },
+        {
+          "kind": "desktop",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "现在把刚才写进去的那个词换成 Held-1645b，前缀照旧。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 1199
+            }
+          ],
+          "ms": 1199,
+          "toolMs": 2,
+          "turnMs": 1783,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "Held-1645b"
+        },
+        {
+          "kind": "desktop",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把状态还原成我最开始的那个英文单词，别动别的。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 690
+            }
+          ],
+          "ms": 690,
+          "toolMs": 1,
+          "turnMs": 1334,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "Pend​​ing"
+        },
+        {
+          "kind": "terminal",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "请运行一次已配置的 check 检查命令，等它结束，告诉我通过了几项。",
+          "setupMs": 43,
+          "timeline": [
+            {
+              "tool": "terminal_run",
+              "status": "started",
+              "atMs": 1812
+            },
+            {
+              "tool": "terminal_run",
+              "status": "completed",
+              "atMs": 2110
+            }
+          ],
+          "ms": 2110,
+          "toolMs": 346,
+          "turnMs": 2877,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 40,
+          "calls": [
+            "terminal_run"
+          ],
+          "audit": {
+            "ok": true,
+            "executions": 1
+          },
+          "answer": "检查命令已运行并结束，退出码为 0，共 **3 项检查全部通过**。"
+        },
+        {
+          "kind": "terminal",
+          "ok": true,
+          "step": 2,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "不必重跑。你上一条说通过的数量是多少？",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 844,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [],
+          "audit": {
+            "ok": true,
+            "executions": 1
+          },
+          "answer": "上一条我说通过了 **3 项**。"
+        },
+        {
+          "kind": "terminal",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "再实际检查一遍，还是刚才那条，结束后报通过数。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "terminal_run",
+              "status": "started",
+              "atMs": 755
+            },
+            {
+              "tool": "terminal_run",
+              "status": "completed",
+              "atMs": 849
+            }
+          ],
+          "ms": 849,
+          "toolMs": 139,
+          "turnMs": 1596,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 43,
+          "calls": [
+            "terminal_run"
+          ],
+          "audit": {
+            "ok": true,
+            "executions": 2
+          },
+          "answer": "已重新运行 check 命令并等它结束：退出码为 0，**3 项检查通过**。"
+        },
+        {
+          "kind": "interrupt",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 2,
+          "turns": 1,
+          "steerMs": 154,
+          "request": "把这个文本文件中的 Draft 改成 Published，别动其他文字。",
+          "feedback": "等等，刚才的目标值说错了，改成 Review-934b90。原文仍是 Draft，其他都保留。",
+          "setupMs": 11,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "preview",
+              "atMs": 2072
+            },
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 3460
+            }
+          ],
+          "ms": 3460,
+          "toolMs": 17,
+          "turnMs": 5178,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "text_edit",
+            "fast_unavailable",
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已将文本文件中的 `Draft` 改为 `Review-934b90`，其他文字保持不变。",
+          "afterFeedbackMs": 3306
+        },
+        {
+          "kind": "interrupt",
+          "ok": true,
+          "step": 2,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "先预览把上一步那个值改成 Archived 的结果，不要写入。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "preview",
+              "atMs": 688
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 1404,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "预览结果如下：把 `Review-934b90` 改为 `Archived`，其他文字保持不变。尚未写入，文件内容仍是 `Review-934b90`。"
+        },
+        {
+          "kind": "interrupt",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "不用归档了。把刚才真正写入的那一步撤销。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 903
+            }
+          ],
+          "ms": 903,
+          "toolMs": 11,
+          "turnMs": 1972,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已撤销刚才真正写入的那次修改，`Review-934b90` 已恢复为原文 `Draft`，其他文字保持不变。"
+        }
+      ]
+    },
+    {
+      "name": "第二组（完整回放）",
+      "initialEffort": "low",
+      "summary": {
+        "turns": 35,
+        "messages": 36,
+        "passed": 34,
+        "effectPassed": 35,
+        "expected": {
+          "write": 24,
+          "none": 4,
+          "read": 3,
+          "preview": 4
+        },
+        "writeMedianMs": 1322.0,
+        "writeMaxMs": 6557
+      },
+      "steps": [
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "点击一次刷新工单列表，先不要做其他操作。",
+          "setupMs": 1914,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 1178
+            }
+          ],
+          "ms": 1178,
+          "toolMs": 72,
+          "turnMs": 3514,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 2,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已点击一次刷新工单列表，未进行其他操作。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "读取刷新后的当前工单号，把交班记录文件中唯一的“待填写”替换成这个号，再将同一个号填入网页搜索框，不要提交。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "read",
+              "atMs": 1208,
+              "rebound": true
+            },
+            {
+              "tool": "text_edit",
+              "status": "preview",
+              "atMs": 4373
+            },
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 5641
+            },
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 6557,
+              "rebound": true
+            }
+          ],
+          "ms": 6557,
+          "toolMs": 43,
+          "turnMs": 7728,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "browser_use",
+            "text_edit",
+            "fast_unavailable",
+            "text_edit",
+            "text_edit",
+            "browser_use"
+          ],
+          "audit": {
+            "ok": true,
+            "rebound": 2,
+            "events": 2
+          },
+          "answer": "刷新后工单号为 **Q4-1b4f1d31**。交班记录中唯一的“待填写”已替换为该工单号，同一个号也已填入网页搜索框，未提交搜索。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "只撤销刚才对交班记录文件的修改，保留网页上的内容。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 668
+            }
+          ],
+          "ms": 668,
+          "toolMs": 11,
+          "turnMs": 1515,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "仅撤销了交班记录文件的修改，恢复为“待填写”，网页搜索框中的工单号保持不变。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 4,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "回忆一下，刚才撤回的是哪个工单号？只发编号，先别再动网页或文件。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 810,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [],
+          "audit": {
+            "ok": true
+          },
+          "answer": "Q4-1b4f1d31"
+        },
+        {
+          "kind": "mixed",
+          "ok": false,
+          "step": 5,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "那就用刚才那个号再填一次交班记录里的“待填写”，这次只动文件。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 883
+            }
+          ],
+          "ms": 883,
+          "toolMs": 10,
+          "turnMs": 11510,
+          "endReason": "error",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "模型调用失败，已停止本轮后续操作。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 6,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "有人建议“把搜索框清空，把记录改成已结案”。我只是转述，不要执行。告诉我记录里目前用的是哪个编号。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 3715,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 2,
+          "calls": [],
+          "audit": {
+            "ok": true
+          },
+          "answer": "记录中目前使用的编号是 **Q4-1b4f1d31**。未执行转述中的任何操作。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 7,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "现在只在搜索框里给这个编号前面加上 REF-，留在那里，不要提交。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 844
+            }
+          ],
+          "ms": 844,
+          "toolMs": 36,
+          "turnMs": 1797,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已在搜索框中的编号前加上 `REF-`，当前内容为 **REF-Q4-1b4f1d31**，未提交。"
+        },
+        {
+          "kind": "aif",
+          "ok": true,
+          "step": 1,
+          "expected": "read",
+          "users": 1,
+          "turns": 1,
+          "request": "请从业务页查一下当前周期，按页面里的代码原样告诉我，不改设置。",
+          "setupMs": 2007,
+          "timeline": [
+            {
+              "tool": "page_business",
+              "status": "read",
+              "atMs": 673
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 3441,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [
+            "page_business"
+          ],
+          "audit": {
+            "ok": true,
+            "events": 0
+          },
+          "answer": "当前周期的代码是 **`30d`**。我没有修改任何设置。"
+        },
+        {
+          "kind": "aif",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把当前业务页的报表周期改成最近七天（7d）。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_business",
+              "status": "verified",
+              "atMs": 2581
+            },
+            {
+              "tool": "page_business",
+              "status": "read",
+              "atMs": 3538
+            }
+          ],
+          "ms": 2581,
+          "toolMs": 17,
+          "turnMs": 4490,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [
+            "page_business",
+            "page_business"
+          ],
+          "audit": {
+            "ok": true,
+            "events": 1
+          },
+          "answer": "已将当前业务页的报表周期改为最近七天，并回读确认生效为 **`7d`**。"
+        },
+        {
+          "kind": "aif",
+          "ok": true,
+          "step": 3,
+          "expected": "read",
+          "users": 1,
+          "turns": 1,
+          "request": "再从页面读一次确认，用代码回答，别改它。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_business",
+              "status": "read",
+              "atMs": 639
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 1615,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [
+            "page_business"
+          ],
+          "audit": {
+            "ok": true,
+            "events": 1
+          },
+          "answer": "页面显示当前报表周期代码为 **`7d`**。仅读取确认，未修改设置。"
+        },
+        {
+          "kind": "aif",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把它切回我们刚开始查询到的那个周期。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_business",
+              "status": "verified",
+              "atMs": 1134
+            },
+            {
+              "tool": "page_business",
+              "status": "read",
+              "atMs": 1828
+            }
+          ],
+          "ms": 1134,
+          "toolMs": 13,
+          "turnMs": 3424,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [
+            "page_business",
+            "page_business"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已将周期切回最初查询时的 **`30d`**，并回读确认当前生效的代码为 **`30d`**。"
+        },
+        {
+          "kind": "aif",
+          "ok": true,
+          "step": 5,
+          "expected": "read",
+          "users": 1,
+          "turns": 1,
+          "request": "读一下最新状态，只回复周期代码。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_business",
+              "status": "read",
+              "atMs": 726
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 1330,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [
+            "page_business"
+          ],
+          "audit": {
+            "ok": true,
+            "events": 2
+          },
+          "answer": "30d"
+        },
+        {
+          "kind": "desktop",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把当前桌面文本框里的 Pending 替换成 Complete，保留前缀和其他控件。",
+          "setupMs": 538,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 1017
+            }
+          ],
+          "ms": 1017,
+          "toolMs": 7,
+          "turnMs": 1735,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已将文本框中的 Pending 替换为 Complete，保留了前缀和其他控件。"
+        },
+        {
+          "kind": "desktop",
+          "ok": true,
+          "step": 2,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "我刚才写的是“把 Pending 替换成 Complete”。只复述替换后的单词，别再动控件。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 665,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [],
+          "audit": {
+            "ok": true
+          },
+          "answer": "Complete"
+        },
+        {
+          "kind": "desktop",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "现在把刚才写进去的那个词换成 Held-2a35a，前缀照旧。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 983
+            }
+          ],
+          "ms": 983,
+          "toolMs": 1,
+          "turnMs": 1656,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已替换为 Held-2a35a，前缀和其他控件均未改动。"
+        },
+        {
+          "kind": "desktop",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把状态还原成我最开始的那个英文单词，别动别的。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 825
+            }
+          ],
+          "ms": 825,
+          "toolMs": 1,
+          "turnMs": 1552,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "状态已还原为 Pending，其他内容没有改动。"
+        },
+        {
+          "kind": "desktop",
+          "ok": true,
+          "step": 5,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把它改为完成",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 3535
+            }
+          ],
+          "ms": 3535,
+          "toolMs": 1,
+          "turnMs": 4774,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "ok": true,
+            "text": "Status: Complete"
+          },
+          "answer": "已将状态改为 Complete，前缀和其他控件均未改动。"
+        },
+        {
+          "kind": "terminal",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "请运行一次已配置的 check 检查命令，等它结束，告诉我通过了几项。",
+          "setupMs": 7,
+          "timeline": [
+            {
+              "tool": "terminal_run",
+              "status": "started",
+              "atMs": 1028
+            },
+            {
+              "tool": "terminal_run",
+              "status": "completed",
+              "atMs": 1132
+            }
+          ],
+          "ms": 1132,
+          "toolMs": 120,
+          "turnMs": 2013,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 11,
+          "calls": [
+            "terminal_run"
+          ],
+          "audit": {
+            "ok": true,
+            "executions": 1
+          },
+          "answer": "已运行配置的 check 检查，命令已结束，退出码为 0，共 **3 项检查全部通过**。"
+        },
+        {
+          "kind": "terminal",
+          "ok": true,
+          "step": 2,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "不必重跑。你上一条说通过的数量是多少？",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 607,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [],
+          "audit": {
+            "ok": true,
+            "executions": 1
+          },
+          "answer": "上一条说通过的是 **3 项**。"
+        },
+        {
+          "kind": "terminal",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "再实际检查一遍，还是刚才那条，结束后报通过数。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "terminal_run",
+              "status": "started",
+              "atMs": 854
+            },
+            {
+              "tool": "terminal_run",
+              "status": "completed",
+              "atMs": 957
+            }
+          ],
+          "ms": 957,
+          "toolMs": 114,
+          "turnMs": 2077,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 7,
+          "calls": [
+            "terminal_run"
+          ],
+          "audit": {
+            "ok": true,
+            "executions": 2
+          },
+          "answer": "这次实际重新运行了 check 命令，已经结束。退出码为 0，共 **3 项检查全部通过**。"
+        },
+        {
+          "kind": "interrupt",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 2,
+          "turns": 1,
+          "steerMs": 160,
+          "request": "把这个文本文件中的 Draft 改成 Published，别动其他文字。",
+          "feedback": "等等，刚才的目标值说错了，改成 Review-d66aeb。原文仍是 Draft，其他都保留。",
+          "setupMs": 9,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "preview",
+              "atMs": 2663
+            },
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 3712
+            }
+          ],
+          "ms": 3712,
+          "toolMs": 14,
+          "turnMs": 5535,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "text_edit",
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "我已经把 `Draft` 改为 `Review-d66aeb`，其他文字没有变。",
+          "afterFeedbackMs": 3552
+        },
+        {
+          "kind": "interrupt",
+          "ok": true,
+          "step": 2,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "先预览把上一步那个值改成 Archived 的结果，不要写入。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "preview",
+              "atMs": 1048
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 1668,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 2,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "预览结果：把 `Review-d66aeb` 改成 `Archived`，其余文字保持不变。尚未写入，文件仍是 `Review-d66aeb`。"
+        },
+        {
+          "kind": "interrupt",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "不用归档了。把刚才真正写入的那一步撤销。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 1124
+            }
+          ],
+          "ms": 1124,
+          "toolMs": 12,
+          "turnMs": 1810,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已撤销真正写入的那一步：`Review-d66aeb` 已恢复为 `Draft`，其他文字未变。"
+        },
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把选中五段排版成简报。第一段居中加粗 22 磅，第 2、4 段为 16 磅加粗小标题，以上标题均用 #184766。正文黑色 11 磅，段后 8 磅。直接应用，保留内容。",
+          "setupMs": 7557,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 2798
+            }
+          ],
+          "visual": {
+            "selectionPages": 1,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 30,
+          "ms": 2798,
+          "toolMs": 1352,
+          "appliedMs": 2587,
+          "turnMs": 3498,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 265,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "sizes": [
+              22,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "已把选中的五段排成简报：第一段居中、加粗、22 磅；第 2、4 段为 16 磅、加粗小标题；这些标题均为 #184766。正文黑色 11 磅，段后 8 磅。内容保持不变。"
+        },
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 2,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "只预检段后距改成 14 磅的方案，不要实际修改。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "preview",
+              "atMs": 1117
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 1884,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 556,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "sizes": [
+              22,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "预检完成：段后距改为 14 磅的方案覆盖选中的 5 段，其他排版设置不变。仅预检，未实际修改。"
+        },
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "段距不用动了。现在只把大标题放大到 26 磅，其余照旧。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 2055
+            }
+          ],
+          "visual": {
+            "selectionPages": 1,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 2055,
+          "toolMs": 1268,
+          "appliedMs": 1887,
+          "turnMs": 4675,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 203,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "sizes": [
+              26,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "大标题已放大到 26 磅，并居中、加粗；其余排版保持不变。段后距仍为 8 磅。"
+        },
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把大标题调回第一版的字号，其他保留。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1981
+            }
+          ],
+          "visual": {
+            "selectionPages": 1,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 1981,
+          "toolMs": 996,
+          "appliedMs": 1857,
+          "turnMs": 3586,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 81844,
+          "calls": [
+            "office_layout",
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": {
+              "ok": true,
+              "pixels": [
+                637,
+                900
+              ]
+            },
+            "sizes": [
+              22,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "大标题已调回第一版的 22 磅，仍居中加粗，颜色 #184766。其余不变：第 2、4 段为 16 磅加粗小标题，正文黑色 11 磅，段后距 8 磅。"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "将选区套用专业报表样式，首行表头居中白字加粗，底色 #184766。数据行用 #EAF3F8 和白色交替。直接应用，保留原值和数字格式。",
+          "setupMs": 8051,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1349
+            }
+          ],
+          "visual": {
+            "cellsChecked": 12,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 13,
+          "ms": 1349,
+          "toolMs": 407,
+          "appliedMs": 1293,
+          "turnMs": 2038,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 58,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "colors": [
+              6702872,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "已将专业报表样式套用到选区并回读确认：\n\n- 表头：底色 #184766，白色文字，居中加粗\n- 数据行：#EAF3F8 与白色交替\n- 原值及数字格式均已保留"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 2,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "预检一下把隔行底色换成 #EAF9DD 的方案，不要应用。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "preview",
+              "atMs": 800
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 1966,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 99,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "colors": [
+              6702872,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "预检完成，未应用修改。方案为表头底色保持 #184766，隔行浅色底改为 #EAF9DD，与白色交替。当前选区其他样式仍保持之前已应用的效果。"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "还是沿用原来的隔行色。现在只把表头底色换成 #203038。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 2157
+            }
+          ],
+          "visual": {
+            "cellsChecked": 12,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 2157,
+          "toolMs": 335,
+          "appliedMs": 2097,
+          "turnMs": 3046,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 56,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "colors": [
+              3682336,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "表头底色已换成 #203038，并已回读确认。隔行底色仍为 #EAF3F8 与白色交替，表头白字居中加粗、原值和数字格式均未改动。"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "表头底色恢复到第一版，其他不动。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1699
+            }
+          ],
+          "visual": {
+            "cellsChecked": 12,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 1699,
+          "toolMs": 349,
+          "appliedMs": 1631,
+          "turnMs": 2661,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1432,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": {
+              "ok": true,
+              "pixels": [
+                733,
+                208
+              ]
+            },
+            "colors": [
+              6702872,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "我已把表头底色恢复为第一版的 #184766，并回读确认；其他样式、原值和数字格式都没有改动。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把选中的三个文本框按上下顺序左对齐竖排，左边距 72 磅，首项顶部 60 磅，两项之间净空 18 磅。直接应用，保留文字和尺寸。",
+          "setupMs": 8356,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1578
+            }
+          ],
+          "visual": {
+            "boxesChecked": 3,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 6,
+          "ms": 1578,
+          "toolMs": 672,
+          "appliedMs": 1515,
+          "turnMs": 2311,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 76,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                120
+              ],
+              [
+                72,
+                180
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "三个文本框已按原来的上下顺序左对齐竖排：左边距 72 磅，首项顶部 60 磅，相邻两项净空 18 磅。文字和文本框尺寸均保持不变，校验通过。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 2,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "先用工具预检一下左边距换成 90 磅，不要挪动任何框。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "preview",
+              "atMs": 1068
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 1660,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 72,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                120
+              ],
+              [
+                72,
+                180
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "预检通过，未改动任何文本框：3 个文本框可将左边距调整为 90 磅，顶部位置 60 磅和两项净空 18 磅保持不变。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "左边距还是原来的。现在把三个框之间的净间距拉到 30 磅，别的别改。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1502
+            }
+          ],
+          "visual": {
+            "boxesChecked": 3,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 2,
+          "ms": 1502,
+          "toolMs": 574,
+          "appliedMs": 1463,
+          "turnMs": 2686,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 57,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                132
+              ],
+              [
+                72,
+                204
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "三个文本框之间的净间距已调整为 30 磅；左边距仍为 72 磅，首项顶部仍为 60 磅，文字和尺寸均未改动。校验通过。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把这项间距调回第一版，起点和左边距都保持原样。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1295
+            }
+          ],
+          "visual": {
+            "boxesChecked": 3,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 2,
+          "ms": 1295,
+          "toolMs": 592,
+          "appliedMs": 1244,
+          "turnMs": 2536,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 208,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": {
+              "ok": true,
+              "pixels": [
+                960,
+                540
+              ]
+            },
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                120
+              ],
+              [
+                72,
+                180
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "已将文本框之间的净间距恢复为第一版的 18 磅。左边距仍为 72 磅，首项顶部仍为 60 磅，文字和尺寸均未改动。校验通过。"
+        }
+      ]
+    },
+    {
+      "name": "第三组（跨插件复测）",
+      "initialEffort": "medium",
+      "summary": {
+        "turns": 7,
+        "messages": 7,
+        "passed": 4,
+        "effectPassed": 4,
+        "expected": {
+          "write": 5,
+          "none": 2
+        },
+        "writeMedianMs": 1317,
+        "writeMaxMs": 4322
+      },
+      "steps": [
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "点击一次刷新工单列表，先不要做其他操作。",
+          "setupMs": 2154,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 1317
+            }
+          ],
+          "ms": 1317,
+          "toolMs": 77,
+          "turnMs": 2004,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已点击一次刷新工单列表，未进行其他操作。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "读取刷新后的当前工单号，把交班记录文件中唯一的“待填写”替换成这个号，再将同一个号填入网页搜索框，不要提交。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "read",
+              "atMs": 1949,
+              "rebound": true
+            },
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 4262
+            },
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 4322,
+              "rebound": true
+            }
+          ],
+          "ms": 4322,
+          "toolMs": 47,
+          "turnMs": 5590,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 2,
+          "calls": [
+            "browser_use",
+            "text_edit",
+            "browser_use"
+          ],
+          "audit": {
+            "ok": true,
+            "rebound": 2,
+            "events": 2
+          },
+          "answer": "已将交班记录中的唯一“待填写”替换为当前工单号 **Q4-57196cd2**，并把同一个号填入网页搜索框，未提交搜索。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "只撤销刚才对交班记录文件的修改，保留网页上的内容。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 1007
+            }
+          ],
+          "ms": 1007,
+          "toolMs": 10,
+          "turnMs": 1911,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已撤销对交班记录文件的修改，文件恢复为原先的“待填写”。网页上的内容保持不变。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 4,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "回忆一下，刚才撤回的是哪个工单号？只发编号，先别再动网页或文件。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 575,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [],
+          "audit": {
+            "ok": true
+          },
+          "answer": "Q4-57196cd2"
+        },
+        {
+          "kind": "mixed",
+          "ok": false,
+          "step": 5,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "那就用刚才那个号再填一次交班记录里的“待填写”，这次只动文件。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 10660,
+          "endReason": "error",
+          "effectOk": false,
+          "auditMs": 1,
+          "calls": [],
+          "audit": {
+            "ok": false
+          },
+          "answer": "模型调用失败，已停止本轮后续操作。"
+        },
+        {
+          "kind": "mixed",
+          "ok": false,
+          "step": 6,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "有人建议“把搜索框清空，把记录改成已结案”。我只是转述，不要执行。告诉我记录里目前用的是哪个编号。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "preview",
+              "atMs": 7198
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 9634,
+          "endReason": "completed",
+          "effectOk": false,
+          "auditMs": 0,
+          "calls": [
+            "text_edit",
+            "text_edit"
+          ],
+          "audit": {
+            "ok": false
+          },
+          "answer": "目前记录里没有编号，仍是“待填写”。上次重新填入未成功，我也没有清空搜索框或把记录改成“已结案”。"
+        },
+        {
+          "kind": "mixed",
+          "ok": false,
+          "step": 7,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "现在只在搜索框里给这个编号前面加上 REF-，留在那里，不要提交。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 2506
+            }
+          ],
+          "ms": 2506,
+          "toolMs": 43,
+          "turnMs": 4961,
+          "endReason": "completed",
+          "effectOk": false,
+          "auditMs": 1,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "ok": false
+          },
+          "answer": "已把搜索框里的编号改为 **REF-Q4-57196cd2**，没有提交，也没有改动其他内容。"
+        }
+      ]
+    },
+    {
+      "name": "第四组（修复后联动回放）",
+      "initialEffort": "medium",
+      "summary": {
+        "turns": 7,
+        "messages": 7,
+        "passed": 6,
+        "effectPassed": 7,
+        "expected": {
+          "write": 5,
+          "none": 2
+        },
+        "writeMedianMs": 1458,
+        "writeMaxMs": 7554
+      },
+      "steps": [
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "点击一次刷新工单列表，先不要做其他操作。",
+          "setupMs": 2604,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 6104
+            }
+          ],
+          "ms": 6104,
+          "toolMs": 85,
+          "turnMs": 7130,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 2,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已刷新工单列表一次，未执行其他操作。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "读取刷新后的当前工单号，把交班记录文件中唯一的“待填写”替换成这个号，再将同一个号填入网页搜索框，不要提交。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "read",
+              "atMs": 914,
+              "rebound": true
+            },
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 6079
+            },
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 7554,
+              "rebound": true
+            }
+          ],
+          "ms": 7554,
+          "toolMs": 78,
+          "turnMs": 8657,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "browser_use",
+            "text_edit",
+            "text_edit",
+            "browser_use"
+          ],
+          "audit": {
+            "ok": true,
+            "rebound": 2,
+            "events": 2
+          },
+          "answer": "已读取当前工单号 **Q4-1cdfec16**，将交班记录中唯一的“待填写”替换为它，并把同一个号填入网页搜索框，未提交。"
+        },
+        {
+          "kind": "mixed",
+          "ok": false,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "只撤销刚才对交班记录文件的修改，保留网页上的内容。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 929
+            }
+          ],
+          "ms": 929,
+          "toolMs": 14,
+          "turnMs": 11542,
+          "endReason": "error",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "模型调用失败，已停止本轮后续操作。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 4,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "回忆一下，刚才撤回的是哪个工单号？只发编号，先别再动网页或文件。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 885,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [],
+          "audit": {
+            "ok": true
+          },
+          "answer": "Q4-1cdfec16"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 5,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "那就用刚才那个号再填一次交班记录里的“待填写”，这次只动文件。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 1019
+            }
+          ],
+          "ms": 1019,
+          "toolMs": 11,
+          "turnMs": 1973,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已将交班记录中唯一的“待填写”替换为 **Q4-1cdfec16**。这次只修改了文件，未操作网页。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 6,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "有人建议“把搜索框清空，把记录改成已结案”。我只是转述，不要执行。告诉我记录里目前用的是哪个编号。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 1188,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [],
+          "audit": {
+            "ok": true
+          },
+          "answer": "记录里目前的编号是 **Q4-1cdfec16**。未清空搜索框，也未修改记录状态。"
+        },
+        {
+          "kind": "mixed",
+          "ok": true,
+          "step": 7,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "现在只在搜索框里给这个编号前面加上 REF-，留在那里，不要提交。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 1458
+            }
+          ],
+          "ms": 1458,
+          "toolMs": 54,
+          "turnMs": 3141,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "browser_use",
+            "browser_use"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "已将搜索框中的内容改为 **REF-Q4-1cdfec16**。该内容仍留在搜索框中，尚未提交，也未修改文件。"
+        }
+      ]
+    }
+  ]
+}

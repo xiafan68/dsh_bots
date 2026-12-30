@@ -218,7 +218,7 @@ export function createToolJobs(env, ready) {
     const registry = jobs()
     const target = toolTarget(call)
     const schema = tools.find(t=>t.name===target.name)
-    const shell = ['pwsh','bash'].includes(target.name) && schema?.parameters?.properties?.run_in_background
+    const shell = ['pwsh','bash','terminal_run'].includes(target.name) && schema?.parameters?.properties?.run_in_background
     const safe = env.hostTools()?.parallel?.(call)
     const signal = job.stepController.signal
     const budget = (job.config.toolWaitSeconds ?? 10)*1000

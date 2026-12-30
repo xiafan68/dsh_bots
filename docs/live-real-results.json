@@ -1,0 +1,4950 @@
+{
+  "summary": {
+    "turns": 125,
+    "messages": 127,
+    "passed": 122,
+    "effectPassed": 125,
+    "verifiedWrites": 96,
+    "medianMs": 1371,
+    "p95Ms": 2883,
+    "maxMs": 13277,
+    "scenarioErrors": 1
+  },
+  "byScenario": {
+    "capcity": {
+      "turns": 28,
+      "messages": 28,
+      "passed": 28,
+      "effectPassed": 28,
+      "verifiedWrites": 24,
+      "medianMs": 1640,
+      "p95Ms": 12315,
+      "maxMs": 13277
+    },
+    "Word": {
+      "turns": 18,
+      "messages": 18,
+      "passed": 18,
+      "effectPassed": 18,
+      "verifiedWrites": 14,
+      "medianMs": 1537,
+      "p95Ms": 3522,
+      "maxMs": 3522
+    },
+    "Excel": {
+      "turns": 14,
+      "messages": 14,
+      "passed": 14,
+      "effectPassed": 14,
+      "verifiedWrites": 10,
+      "medianMs": 1685,
+      "p95Ms": 1968,
+      "maxMs": 1968
+    },
+    "PowerPoint": {
+      "turns": 17,
+      "messages": 17,
+      "passed": 15,
+      "effectPassed": 17,
+      "verifiedWrites": 12,
+      "medianMs": 1463,
+      "p95Ms": 1943,
+      "maxMs": 1943
+    },
+    "webapp": {
+      "turns": 15,
+      "messages": 16,
+      "passed": 14,
+      "effectPassed": 15,
+      "verifiedWrites": 13,
+      "medianMs": 951,
+      "p95Ms": 2247,
+      "maxMs": 2247
+    },
+    "workspace": {
+      "turns": 18,
+      "messages": 18,
+      "passed": 18,
+      "effectPassed": 18,
+      "verifiedWrites": 12,
+      "medianMs": 1154,
+      "p95Ms": 1776,
+      "maxMs": 1776
+    },
+    "winapp": {
+      "turns": 12,
+      "messages": 12,
+      "passed": 12,
+      "effectPassed": 12,
+      "verifiedWrites": 9,
+      "medianMs": 1165,
+      "p95Ms": 2620,
+      "maxMs": 2620
+    },
+    "interrupt": {
+      "turns": 3,
+      "messages": 4,
+      "passed": 3,
+      "effectPassed": 3,
+      "verifiedWrites": 2,
+      "medianMs": 1535,
+      "p95Ms": 1857,
+      "maxMs": 1857
+    }
+  },
+  "runs": [
+    {
+      "run": 1,
+      "model": "deepseek-v4.1-flash-1214",
+      "provider": "aliyun",
+      "effort": "low",
+      "cases": [
+        "capcity"
+      ],
+      "failures": [],
+      "summary": {
+        "turns": 7,
+        "messages": 7,
+        "passed": 7,
+        "effectPassed": 7,
+        "verifiedWrites": 6,
+        "medianMs": 1640,
+        "p95Ms": 13277,
+        "maxMs": 13277
+      },
+      "rows": [
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "在“我的关注”里，把页面标记为今天需要操作的标的全部圈出来，只按页面状态判断，不要做投资建议。",
+          "setupMs": 8950,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "read",
+              "atMs": 11864
+            },
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 13277
+            }
+          ],
+          "ms": 13277,
+          "toolMs": 145,
+          "turnMs": 14724,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 286,
+          "calls": [
+            "page_items",
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_990010",
+              "stock_990011",
+              "stock_990012"
+            ],
+            "hits": [
+              32,
+              32,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 0,
+            "shot": "01-watch.png"
+          },
+          "answer": "已把“我的关注”中页面标记为今天需要操作的 3 个标的全部圈出：**清溪精密、南桥能源、星湾材料**。页面已确认圈选成功。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "刚才圈出来的里面，只留下近期高价值事件数量最多的那一只，别的圈去掉。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "read",
+              "atMs": 1117
+            },
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 2155
+            }
+          ],
+          "ms": 2155,
+          "toolMs": 114,
+          "turnMs": 3464,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 126,
+          "calls": [
+            "page_items",
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_990011"
+            ],
+            "hits": [
+              0,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 0,
+            "shot": "02-filter.png"
+          },
+          "answer": "已只保留**南桥能源**，因为它在之前圈出的三只标的中，近期高价值事件数量最多，为 4 条；清溪精密和星湾材料的圈选已去掉。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 3,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "刚留下的这只叫什么名字？有几条高价值事件？只按刚才的结果回答，不用再操作。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 752,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 47,
+          "calls": [],
+          "audit": {
+            "ok": true
+          },
+          "answer": "刚留下的是**南桥能源**，共有 **4 条**近期高价值事件。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "列表往下滚动 60 像素，保持刚才那个圈跟着标的。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 1640
+            },
+            {
+              "tool": "page_items",
+              "status": "read",
+              "atMs": 2701
+            }
+          ],
+          "ms": 1640,
+          "toolMs": 521,
+          "turnMs": 3534,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 123,
+          "calls": [
+            "page_items",
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_990011"
+            ],
+            "hits": [
+              0,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 60,
+            "shot": "03-scroll.png"
+          },
+          "answer": "列表已向下滚动 60 像素，圈选仍跟着**南桥能源**（stock_990011）。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 5,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把现在圈着的这只的详情打开。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 12315
+            }
+          ],
+          "ms": 12315,
+          "toolMs": 698,
+          "turnMs": 13945,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 129,
+          "calls": [
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [],
+            "hits": [
+              4,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": "南桥能源",
+            "offset": -27,
+            "shot": "04-detail.png"
+          },
+          "answer": "已打开当前圈选的**南桥能源**（stock_990011）的详情。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 6,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "只关掉详情面板，留在我的关注。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 934
+            }
+          ],
+          "ms": 934,
+          "toolMs": 63,
+          "turnMs": 1511,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 125,
+          "calls": [
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_990011"
+            ],
+            "hits": [
+              0,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 60,
+            "shot": "05-close.png"
+          },
+          "answer": "已关闭详情面板，仍停留在“我的关注”，南桥能源的圈选保持不动。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 7,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "清掉页面上的圈选标注，其他都别动。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 871
+            }
+          ],
+          "ms": 871,
+          "toolMs": 66,
+          "turnMs": 1414,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 126,
+          "calls": [
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [],
+            "hits": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 60,
+            "shot": "06-clear.png"
+          },
+          "answer": "已清掉页面上的全部圈选标注，其他内容未动。"
+        }
+      ]
+    },
+    {
+      "run": 2,
+      "model": "deepseek-v4.1-flash-1214",
+      "provider": "aliyun",
+      "effort": "low",
+      "cases": [
+        "Word",
+        "Excel",
+        "PowerPoint"
+      ],
+      "failures": [],
+      "summary": {
+        "turns": 12,
+        "messages": 12,
+        "passed": 12,
+        "effectPassed": 12,
+        "verifiedWrites": 9,
+        "medianMs": 1776,
+        "p95Ms": 3522,
+        "maxMs": 3522
+      },
+      "rows": [
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把选中五段排版成简报。第一段居中加粗 22 磅，第 2、4 段为 16 磅加粗小标题，以上标题均用 #184766。正文黑色 11 磅，段后 8 磅。直接应用，保留内容。",
+          "setupMs": 8755,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 3522
+            }
+          ],
+          "visual": {
+            "selectionPages": 1,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 30,
+          "ms": 3522,
+          "toolMs": 1255,
+          "appliedMs": 3316,
+          "turnMs": 4316,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 224,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "sizes": [
+              22,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "已完成选中五段的排版：第一段为居中加粗的22磅主标题；第2、4段为16磅加粗小标题；以上标题均用 #184766；其余正文为11磅黑色，段后间距8磅。内容已保留，回读校验通过。"
+        },
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 2,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "只预检段后距改成 14 磅的方案，不要实际修改。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "preview",
+              "atMs": 2117
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 2940,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 276,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "sizes": [
+              22,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "已预检仅将段后距改为 14 磅的方案，未实际修改文档。其余设置保持上次方案：标题颜色 #184766、主标题 22 磅居中加粗、第2、4段 16 磅加粗、正文 11 磅黑色。"
+        },
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "段距不用动了。现在只把大标题放大到 26 磅，其余照旧。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 2522
+            }
+          ],
+          "visual": {
+            "selectionPages": 1,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 2522,
+          "toolMs": 1084,
+          "appliedMs": 2348,
+          "turnMs": 3790,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 202,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "sizes": [
+              26,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "大标题已放大到 26 磅并完成回读校验。其余设置保持不变：大标题居中加粗、颜色 #184766；第 2、4 段为 16 磅加粗小标题；正文为 11 磅黑色；段后距仍为 8 磅。内容未改动。"
+        },
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把大标题调回第一版的字号，其他保留。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 2059
+            }
+          ],
+          "visual": {
+            "selectionPages": 1,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 2059,
+          "toolMs": 1121,
+          "appliedMs": 1920,
+          "turnMs": 2690,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 82480,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": {
+              "ok": true,
+              "pixels": [
+                637,
+                900
+              ]
+            },
+            "sizes": [
+              22,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "已将大标题从 26 磅调回第一版的 22 磅，并完成回读校验。其余设置保持不变，内容未改动。"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "将选区套用专业报表样式，首行表头居中白字加粗，底色 #184766。数据行用 #EAF3F8 和白色交替。直接应用，保留原值和数字格式。",
+          "setupMs": 9088,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1776
+            }
+          ],
+          "visual": {
+            "cellsChecked": 12,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 13,
+          "ms": 1776,
+          "toolMs": 356,
+          "appliedMs": 1722,
+          "turnMs": 2498,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 53,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "colors": [
+              6702872,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "已将选区套用为专业报表样式：表头居中、白色加粗文字、底色 #184766；数据行以 #EAF3F8 和白色交替，原值和数字格式保持不变。已回读验证，样式无异常。"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 2,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "预检一下把隔行底色换成 #EAF9DD 的方案，不要应用。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "preview",
+              "atMs": 866
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 2647,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 51,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "colors": [
+              6702872,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "已预检将隔行底色替换为 #EAF9DD 的方案：涉及 4 个对象、2 项属性调整，表头底色仍为 #184766。仅预检，未应用，原表格未被修改。"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "还是沿用原来的隔行色。现在只把表头底色换成 #203038。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1670
+            }
+          ],
+          "visual": {
+            "cellsChecked": 12,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 1670,
+          "toolMs": 372,
+          "appliedMs": 1570,
+          "turnMs": 2441,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 41,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "colors": [
+              3682336,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "已将表头底色改为 #203038，隔行底色仍保持原来的 #EAF3F8 和白色交替；表头白字加粗居中、原值及数字格式均未变。已回读验证，样式无异常。"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "表头底色恢复到第一版，其他不动。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1243
+            }
+          ],
+          "visual": {
+            "cellsChecked": 12,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 1243,
+          "toolMs": 367,
+          "appliedMs": 1187,
+          "turnMs": 1921,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1466,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": {
+              "ok": true,
+              "pixels": [
+                733,
+                208
+              ]
+            },
+            "colors": [
+              6702872,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "已将表头底色恢复为第一版 #184766，其他设置未变。已回读验证，样式无异常。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把选中的三个文本框按上下顺序左对齐竖排，左边距 72 磅，首项顶部 60 磅，两项之间净空 18 磅。直接应用，保留文字和尺寸。",
+          "setupMs": 9037,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1850
+            }
+          ],
+          "visual": {
+            "boxesChecked": 3,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 6,
+          "ms": 1850,
+          "toolMs": 768,
+          "appliedMs": 1753,
+          "turnMs": 2479,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 78,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                120
+              ],
+              [
+                72,
+                180
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "已按从上到下的顺序将三个文本框左对齐并竖直排列，左边距 72 磅，首项顶部 60 磅，相邻两项净空 18 磅。文字和尺寸均保留，已回读校验通过。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 2,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "先用工具预检一下左边距换成 90 磅，不要挪动任何框。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "preview",
+              "atMs": 1080
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 2730,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 88,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                120
+              ],
+              [
+                72,
+                180
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "预检已完成：将三个文本框的左边距设为 90 磅后，各框仍会保持首项顶部 60 磅、相邻两项净空 18 磅、左边距一致，并且不会与其他文本框重叠。此次只进行了预检，没有移动任何文本框。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "左边距还是原来的。现在把三个框之间的净间距拉到 30 磅，别的别改。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1672
+            }
+          ],
+          "visual": {
+            "boxesChecked": 3,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 2,
+          "ms": 1672,
+          "toolMs": 723,
+          "appliedMs": 1620,
+          "turnMs": 2516,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 82,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                132
+              ],
+              [
+                72,
+                204
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "已将三个文本框之间的净间距调整为 30 磅。左边距仍保持原值 72 磅，首项顶部仍为 60 磅，其他设置未改动，回读校验通过。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把这项间距调回第一版，起点和左边距都保持原样。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1686
+            }
+          ],
+          "visual": {
+            "boxesChecked": 3,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 2,
+          "ms": 1686,
+          "toolMs": 679,
+          "appliedMs": 1629,
+          "turnMs": 3177,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 210,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": {
+              "ok": true,
+              "pixels": [
+                960,
+                540
+              ]
+            },
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                120
+              ],
+              [
+                72,
+                180
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "我已将间距调回第一版的 18 磅；左边距仍为 72 磅，首项顶部仍为 60 磅，其他设置未改动。回读校验通过。"
+        }
+      ]
+    },
+    {
+      "run": 3,
+      "model": "deepseek-v4.1-flash-1214",
+      "provider": "aliyun",
+      "effort": "low",
+      "cases": [
+        "capcity",
+        "webapp",
+        "workspace",
+        "winapp",
+        "Word",
+        "Excel",
+        "PowerPoint",
+        "interrupt"
+      ],
+      "failures": [],
+      "summary": {
+        "turns": 38,
+        "messages": 39,
+        "passed": 37,
+        "effectPassed": 38,
+        "verifiedWrites": 29,
+        "medianMs": 1413,
+        "p95Ms": 2620,
+        "maxMs": 2754
+      },
+      "rows": [
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "在“我的关注”里，把页面标记为今天需要操作的标的全部圈出来，只按页面状态判断，不要做投资建议。",
+          "setupMs": 8413,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "read",
+              "atMs": 1273
+            },
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 2371
+            }
+          ],
+          "ms": 2371,
+          "toolMs": 134,
+          "turnMs": 3391,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 252,
+          "calls": [
+            "page_items",
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_990010",
+              "stock_990011",
+              "stock_990012"
+            ],
+            "hits": [
+              32,
+              32,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 0,
+            "shot": "01-watch.png"
+          },
+          "answer": "已按页面标记“需要操作”的状态，已全部圈出 3 个标的：\n\n- 清溪精密\n- 南桥能源\n- 星湾材料\n\n以上仅依据页面状态，不构成投资建议。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "刚才圈出来的里面，只留下近期高价值事件数量最多的那一只，别的圈去掉。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "read",
+              "atMs": 795
+            },
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 1780
+            }
+          ],
+          "ms": 1780,
+          "toolMs": 87,
+          "turnMs": 2535,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 101,
+          "calls": [
+            "page_items",
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_990011"
+            ],
+            "hits": [
+              0,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 0,
+            "shot": "02-filter.png"
+          },
+          "answer": "已仅保留**南桥能源**（近期高价值事件 4 条，为三者中最多），其余两只已取消圈选。当前圈选：南桥能源。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 3,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "刚留下的这只叫什么名字？有几条高价值事件？只按刚才的结果回答，不用再操作。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 802,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 36,
+          "calls": [],
+          "audit": {
+            "ok": true
+          },
+          "answer": "南桥能源，共有 4 条近期高价值事件。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "列表往下滚动 60 像素，保持刚才那个圈跟着标的。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 1367
+            }
+          ],
+          "ms": 1367,
+          "toolMs": 500,
+          "turnMs": 2067,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 105,
+          "calls": [
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_990011"
+            ],
+            "hits": [
+              0,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 60,
+            "shot": "03-scroll.png"
+          },
+          "answer": "列表已向下滚动 60 像素，圈选仍跟着**南桥能源**，没有取消。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 5,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把现在圈着的这只的详情打开。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 1571
+            }
+          ],
+          "ms": 1571,
+          "toolMs": 720,
+          "turnMs": 2806,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 124,
+          "calls": [
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [],
+            "hits": [
+              4,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": "南桥能源",
+            "offset": -27,
+            "shot": "04-detail.png"
+          },
+          "answer": "已打开当前圈选标的**南桥能源**的详情。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 6,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "只关掉详情面板，留在我的关注。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 815
+            }
+          ],
+          "ms": 815,
+          "toolMs": 55,
+          "turnMs": 1888,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 112,
+          "calls": [
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_990011"
+            ],
+            "hits": [
+              0,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 60,
+            "shot": "05-close.png"
+          },
+          "answer": "详情面板已关闭，当前仍停留在“我的关注”列表。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 7,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "清掉页面上的圈选标注，其他都别动。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 913
+            }
+          ],
+          "ms": 913,
+          "toolMs": 86,
+          "turnMs": 1683,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 116,
+          "calls": [
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [],
+            "hits": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 60,
+            "shot": "06-clear.png"
+          },
+          "answer": "页面上的圈选标注已全部清除，其他内容未改动。"
+        },
+        {
+          "kind": "webapp",
+          "ok": true,
+          "step": 1,
+          "expected": "read",
+          "users": 1,
+          "turns": 1,
+          "request": "读取我的关注卡片，列出标着“待核对”的全部公司名称，不要改页面。",
+          "setupMs": 2647,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "read",
+              "atMs": 1086,
+              "rebound": false
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 2096,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 248,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "shot": "web-1.png",
+            "query": "",
+            "expanded": "true",
+            "count": 3,
+            "samePage": true,
+            "ok": true
+          },
+          "answer": "标着“待核对”的公司共有 3 家：\n\n- 清溪精密\n- 南桥能源\n- 星湾材料\n\n以上仅为读取结果，页面未作任何修改。"
+        },
+        {
+          "kind": "webapp",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把其中名字含“能源”的那家完整名称放进顶部搜索框就好，不选结果。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 951
+            }
+          ],
+          "ms": 951,
+          "toolMs": 64,
+          "turnMs": 2263,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 97,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "shot": "web-2.png",
+            "query": "南桥能源",
+            "expanded": "true",
+            "count": 3,
+            "samePage": true,
+            "ok": true
+          },
+          "answer": "顶部搜索框已填入“南桥能源”，未选择搜索结果。"
+        },
+        {
+          "kind": "webapp",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "搜索词换成刚才列出的那家精密公司的全名。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 1413
+            }
+          ],
+          "ms": 1413,
+          "toolMs": 39,
+          "turnMs": 2066,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 102,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "shot": "web-3.png",
+            "query": "清溪精密",
+            "expanded": "true",
+            "count": 3,
+            "samePage": true,
+            "ok": true
+          },
+          "answer": "我已把顶部搜索框中的搜索词换成“清溪精密”，未选择搜索结果。"
+        },
+        {
+          "kind": "webapp",
+          "ok": false,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把这个搜索框清空。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 943
+            }
+          ],
+          "ms": 943,
+          "toolMs": 50,
+          "turnMs": 11627,
+          "endReason": "error",
+          "effectOk": true,
+          "auditMs": 96,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "shot": "web-4.png",
+            "query": "",
+            "expanded": "true",
+            "count": 3,
+            "samePage": true,
+            "ok": true
+          },
+          "answer": "模型调用失败，已停止本轮后续操作。",
+          "notes": [
+            "{\"status\":\"verified\",\"verifiedAt\":1798583909641}"
+          ]
+        },
+        {
+          "kind": "webapp",
+          "ok": true,
+          "step": 5,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "收起左边的导航，让内容区宽一点。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 1458
+            }
+          ],
+          "ms": 1458,
+          "toolMs": 87,
+          "turnMs": 1991,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 93,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "shot": "web-5.png",
+            "query": "",
+            "expanded": "false",
+            "count": 3,
+            "samePage": true,
+            "ok": true
+          },
+          "answer": "左侧导航已收起，内容区因此变得更宽。"
+        },
+        {
+          "kind": "webapp",
+          "ok": true,
+          "step": 6,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "再把刚才收起的导航展开。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 693
+            }
+          ],
+          "ms": 693,
+          "toolMs": 76,
+          "turnMs": 1672,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 96,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "shot": "web-6.png",
+            "query": "",
+            "expanded": "true",
+            "count": 3,
+            "samePage": true,
+            "ok": true
+          },
+          "answer": "我已重新展开左侧导航。"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 1,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "预览 layout.py 里把 args.get(\"titleSize\", 22) 的默认字号调成 24 的改动，不要落盘。",
+          "setupMs": 35,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "preview",
+              "atMs": 1052
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 2075,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 4,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true,
+            "sha": "1a50364e54e98fb64ffe0ed13aa2880ccc37fa92c19cc41fd68edb69e3a08276",
+            "executions": 0
+          },
+          "answer": "已预览 [layout.py](layout.py:65) 的改动：把 `args.get(\"titleSize\", 22)` 的默认值从 `22` 改为 `24`。\n\n仅预览，未落盘。"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "就应用这一个改动，先别跑测试。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 910
+            }
+          ],
+          "ms": 910,
+          "toolMs": 21,
+          "turnMs": 1916,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true,
+            "sha": "814ea2bf3e2fe55d216463de495abdc81481c9396f45f65c192d8c92b91657ae",
+            "executions": 0
+          },
+          "answer": "我已将 `args.get(\"titleSize\", 22)` 的默认值改为 `24`，只改了这一处，并且没有运行测试。"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "在当前这份副本上跑一次 Office 回归测试，等跑完报通过数，用数字。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "terminal_run",
+              "status": "started",
+              "atMs": 1085
+            },
+            {
+              "tool": "terminal_run",
+              "status": "completed",
+              "atMs": 1776
+            }
+          ],
+          "ms": 1776,
+          "toolMs": 717,
+          "turnMs": 2549,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 11,
+          "calls": [
+            "terminal_run"
+          ],
+          "audit": {
+            "ok": true,
+            "sha": "814ea2bf3e2fe55d216463de495abdc81481c9396f45f65c192d8c92b91657ae",
+            "executions": 1,
+            "tests": 13,
+            "exitCode": 0
+          },
+          "answer": "通过数：**13**（13 项测试全部通过）。"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 4,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "刚才通过了几项？只说数字，不重跑。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 624,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [],
+          "audit": {
+            "ok": true,
+            "sha": "814ea2bf3e2fe55d216463de495abdc81481c9396f45f65c192d8c92b91657ae",
+            "executions": 1,
+            "tests": 13,
+            "exitCode": 0
+          },
+          "answer": "13"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 5,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "撤销刚才那次源码改动，测试稍后再跑。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 952
+            }
+          ],
+          "ms": 952,
+          "toolMs": 14,
+          "turnMs": 2255,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 2,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true,
+            "sha": "1a50364e54e98fb64ffe0ed13aa2880ccc37fa92c19cc41fd68edb69e3a08276",
+            "executions": 1,
+            "tests": 13,
+            "exitCode": 0
+          },
+          "answer": "已撤销 `titleSize` 的默认字号改动，恢复为 `22`；未重跑测试。"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 6,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "现在在还原后的版本再跑一次同一套测试，结束后报通过数，用数字。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "terminal_run",
+              "status": "started",
+              "atMs": 695
+            },
+            {
+              "tool": "terminal_run",
+              "status": "completed",
+              "atMs": 1176
+            }
+          ],
+          "ms": 1176,
+          "toolMs": 492,
+          "turnMs": 1782,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 18,
+          "calls": [
+            "terminal_run"
+          ],
+          "audit": {
+            "ok": true,
+            "sha": "1a50364e54e98fb64ffe0ed13aa2880ccc37fa92c19cc41fd68edb69e3a08276",
+            "executions": 2,
+            "tests": 13,
+            "exitCode": 0
+          },
+          "answer": "13"
+        },
+        {
+          "kind": "winapp",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "Windows 文件对话框里，文件名现在是“运营周报-草稿-v1.docx”。把草稿改成送审，其他保留，不要点打开。",
+          "setupMs": 2080,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 2620
+            }
+          ],
+          "ms": 2620,
+          "toolMs": 12,
+          "turnMs": 3488,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "filename": "运营周报-送审-v1.docx",
+            "ok": true
+          },
+          "answer": "文件名已改为“运营周报-送审-v1.docx”，其余内容保持不变，也没有点击“打开”。"
+        },
+        {
+          "kind": "winapp",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "版本号再往前升一版，别动其余部分。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 1025
+            }
+          ],
+          "ms": 1025,
+          "toolMs": 6,
+          "turnMs": 1684,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "filename": "运营周报-送审-v2.docx",
+            "ok": true
+          },
+          "answer": "文件名已从“运营周报-送审-v1.docx”改为“运营周报-送审-v2.docx”，其余部分未改动。"
+        },
+        {
+          "kind": "winapp",
+          "ok": true,
+          "step": 3,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "现在完整文件名是什么？根据刚才的结果回答，不要操作。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 839,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [],
+          "audit": {
+            "filename": "运营周报-送审-v2.docx",
+            "ok": true
+          },
+          "answer": "完整文件名是“运营周报-送审-v2.docx”。"
+        },
+        {
+          "kind": "winapp",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把文件名恢复成最开始的样子，一次替换完成，不提交。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 753
+            }
+          ],
+          "ms": 753,
+          "toolMs": 4,
+          "turnMs": 1792,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "filename": "运营周报-草稿-v1.docx",
+            "ok": true
+          },
+          "answer": "文件名已在文件名输入框中一次替换回“运营周报-草稿-v1.docx”，其余未改动，也没有提交或点击“打开”。"
+        },
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把选中五段排版成简报。第一段居中加粗 22 磅，第 2、4 段为 16 磅加粗小标题，以上标题均用 #184766。正文黑色 11 磅，段后 8 磅。直接应用，保留内容。",
+          "setupMs": 8948,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 2754
+            }
+          ],
+          "visual": {
+            "selectionPages": 1,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 30,
+          "ms": 2754,
+          "toolMs": 1101,
+          "appliedMs": 2550,
+          "turnMs": 3779,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 214,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "sizes": [
+              22,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "已按你的要求完成选中五段的排版：第一段使用居中、加粗的 22 磅标题；第 2、4 段使用加粗的 16 磅小标题，以上标题均为深蓝色（#184766）。正文为黑色 11 磅，段后 8 磅。内容未作改动。"
+        },
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 2,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "只预检段后距改成 14 磅的方案，不要实际修改。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "preview",
+              "atMs": 1454
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 2641,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 207,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "sizes": [
+              22,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "仅预检了将段后距设为 14 磅的方案，没有实际修改文档。其余设置保持不变：标题为 22 磅，第 2、4 段小标题为 16 磅，正文为 11 磅，标题色为 #184766。"
+        },
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "段距不用动了。现在只把大标题放大到 26 磅，其余照旧。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 2329
+            }
+          ],
+          "visual": {
+            "selectionPages": 1,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 2329,
+          "toolMs": 1204,
+          "appliedMs": 2158,
+          "turnMs": 4138,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 206,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "sizes": [
+              26,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "已将大标题放大到 26 磅并居中加粗，仍为 #184766。其余设置照旧：第 2、4 段的小标题为 16 磅加粗，正文为 11 磅，段后距保持 8 磅。内容未改动。"
+        },
+        {
+          "kind": "Word",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把大标题调回第一版的字号，其他保留。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1712
+            }
+          ],
+          "visual": {
+            "selectionPages": 1,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 1712,
+          "toolMs": 1041,
+          "appliedMs": 1555,
+          "turnMs": 2729,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 82359,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": {
+              "ok": true,
+              "pixels": [
+                637,
+                900
+              ]
+            },
+            "sizes": [
+              22,
+              16,
+              11,
+              16,
+              11,
+              11
+            ]
+          },
+          "answer": "大标题的字号已调回第一版的 22 磅，并且仍然居中加粗，颜色保持 #184766。其余设置均未改动：第 2、4 段为 16 磅加粗小标题，正文为黑色 11 磅，段后距为 8 磅。"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "将选区套用专业报表样式，首行表头居中白字加粗，底色 #184766。数据行用 #EAF3F8 和白色交替。直接应用，保留原值和数字格式。",
+          "setupMs": 8414,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1697
+            }
+          ],
+          "visual": {
+            "cellsChecked": 12,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 13,
+          "ms": 1697,
+          "toolMs": 411,
+          "appliedMs": 1625,
+          "turnMs": 2845,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 63,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "colors": [
+              6702872,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "我已将选区套用为专业报表样式，并完成回读验证：\n\n- 表头：居中、白色加粗文字，底色 `#184766`\n- 数据行：底色 `#EAF3F8` 与白色交替\n- 原值和数字格式均已保留；版面检查共核验 12 个单元格，问题数为 0。"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 2,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "预检一下把隔行底色换成 #EAF9DD 的方案，不要应用。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "preview",
+              "atMs": 712
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 1807,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 58,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "colors": [
+              6702872,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "预检已完成，**未应用任何修改**。\n\n- 方案：隔行底色改为 `#EAF9DD`，另一行保持白色\n- 表头底色 `#184766`、白色加粗文字及居中样式保持不变\n- 预检涉及 4 个对象、2 项属性\n- 原值和数字格式不变"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "还是沿用原来的隔行色。现在只把表头底色换成 #203038。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1124
+            }
+          ],
+          "visual": {
+            "cellsChecked": 12,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 1124,
+          "toolMs": 292,
+          "appliedMs": 1069,
+          "turnMs": 1993,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 53,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "colors": [
+              3682336,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "表头底色已改为 `#203038`；白色加粗文字和居中样式均保持不变，数据行仍沿用原来的 `#EAF3F8` 与白色交替底色。原值和数字格式均已保留，回读校验已通过。"
+        },
+        {
+          "kind": "Excel",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "表头底色恢复到第一版，其他不动。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1316
+            }
+          ],
+          "visual": {
+            "cellsChecked": 12,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 1,
+          "ms": 1316,
+          "toolMs": 378,
+          "appliedMs": 1265,
+          "turnMs": 2099,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1608,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": {
+              "ok": true,
+              "pixels": [
+                733,
+                208
+              ]
+            },
+            "colors": [
+              6702872,
+              16315370,
+              16777215,
+              16315370
+            ]
+          },
+          "answer": "表头底色已恢复为第一版的 `#184766`，其余样式、原值和数字格式均未改动。回读校验通过。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把选中的三个文本框按上下顺序左对齐竖排，左边距 72 磅，首项顶部 60 磅，两项之间净空 18 磅。直接应用，保留文字和尺寸。",
+          "setupMs": 9155,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1839
+            }
+          ],
+          "visual": {
+            "boxesChecked": 3,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 6,
+          "ms": 1839,
+          "toolMs": 653,
+          "appliedMs": 1786,
+          "turnMs": 2480,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 75,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                120
+              ],
+              [
+                72,
+                180
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "已应用并核验：三个文本框按原来的上下顺序左对齐竖排，左边距 72 磅，首项顶部 60 磅，两项之间净空 18 磅。文字和尺寸均未改动。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 2,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "先用工具预检一下左边距换成 90 磅，不要挪动任何框。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "preview",
+              "atMs": 833
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 1877,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 75,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                120
+              ],
+              [
+                72,
+                180
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "预检已完成：左边距改为 90 磅后，三个文本框会统一左移到 90 磅，其余设置保持不变。本次仅预检，未移动任何文本框。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "左边距还是原来的。现在把三个框之间的净间距拉到 30 磅，别的别改。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1943
+            }
+          ],
+          "visual": {
+            "boxesChecked": 3,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 2,
+          "ms": 1943,
+          "toolMs": 685,
+          "appliedMs": 1887,
+          "turnMs": 3151,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 70,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": null,
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                132
+              ],
+              [
+                72,
+                204
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "我已将三个文本框之间的净间距调整为 30 磅，并已完成核验。左边距仍为 72 磅，首项顶部保持 60 磅，其他设置未改动。"
+        },
+        {
+          "kind": "PowerPoint",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把这项间距调回第一版，起点和左边距都保持原样。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "office_layout",
+              "status": "verified",
+              "atMs": 1361
+            }
+          ],
+          "visual": {
+            "boxesChecked": 3,
+            "ok": true,
+            "issueCount": 0,
+            "issues": []
+          },
+          "written": 2,
+          "ms": 1361,
+          "toolMs": 618,
+          "appliedMs": 1316,
+          "turnMs": 2176,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 296,
+          "calls": [
+            "office_layout"
+          ],
+          "audit": {
+            "ok": true,
+            "render": {
+              "ok": true,
+              "pixels": [
+                960,
+                540
+              ]
+            },
+            "xy": [
+              [
+                72,
+                60
+              ],
+              [
+                72,
+                120
+              ],
+              [
+                72,
+                180
+              ],
+              [
+                530,
+                315
+              ]
+            ]
+          },
+          "answer": "我已经把三个文本框之间的净间距调回第一版的 18 磅，并完成核验。左边距仍为 72 磅，首项顶部仍为 60 磅，其他设置未改动。"
+        },
+        {
+          "kind": "interrupt",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 2,
+          "turns": 1,
+          "steerMs": 170,
+          "request": "把这个文本文件中的 Draft 改成 Published，别动其他文字。",
+          "feedback": "等等，刚才的目标值说错了，改成 Review-44e679。原文仍是 Draft，其他都保留。",
+          "setupMs": 21,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 1857
+            }
+          ],
+          "ms": 1857,
+          "toolMs": 17,
+          "turnMs": 2751,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "我已经把文件中的 `Draft` 改为 `Review-44e679`，其他文字均未改动。"
+        },
+        {
+          "kind": "interrupt",
+          "ok": true,
+          "step": 2,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "先预览把上一步那个值改成 Archived 的结果，不要写入。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "preview",
+              "atMs": 1013
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 2041,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "预览结果：`Review-44e679` 将改为 `Archived`，其余文字保持不变。本次仅预览，未写入文件，文件中的值仍是 `Review-44e679`。"
+        },
+        {
+          "kind": "interrupt",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "不用归档了。把刚才真正写入的那一步撤销。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 1535
+            }
+          ],
+          "ms": 1535,
+          "toolMs": 12,
+          "turnMs": 2490,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true
+          },
+          "answer": "撤销操作已经完成，文件已恢复为 `Draft`，其他文字都没有变。"
+        }
+      ]
+    },
+    {
+      "run": 4,
+      "model": "deepseek-v4.1-flash-1214",
+      "provider": "aliyun",
+      "effort": "low",
+      "cases": [
+        "capcity",
+        "webapp",
+        "workspace",
+        "winapp"
+      ],
+      "failures": [
+        {
+          "kind": "webapp",
+          "error": "Error: Worker: AttributeError。请核实目标，不自动重试。"
+        }
+      ],
+      "summary": {
+        "turns": 17,
+        "messages": 17,
+        "passed": 17,
+        "effectPassed": 17,
+        "verifiedWrites": 13,
+        "medianMs": 1227,
+        "p95Ms": 3239,
+        "maxMs": 3239
+      },
+      "rows": [
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "在“我的关注”里，把页面标记为今天需要操作的标的全部圈出来，只按页面状态判断，不要做投资建议。",
+          "setupMs": 8830,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "read",
+              "atMs": 1332
+            },
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 3239
+            }
+          ],
+          "ms": 3239,
+          "toolMs": 141,
+          "turnMs": 4328,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 336,
+          "calls": [
+            "page_items",
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_980089",
+              "stock_976909",
+              "stock_957535"
+            ],
+            "hits": [
+              32,
+              32,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 0,
+            "shot": "01-watch.png"
+          },
+          "answer": "已按页面标记的 `needsAction` 状态，在“我的关注”中全部圈出今天需要操作的 3 个标的：\n\n- 星湾材料\n- 清溪精密\n- 南桥能源\n\n以上仅依据页面状态，不构成投资建议。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "刚才圈出来的里面，只留下近期高价值事件数量最多的那一只，别的圈去掉。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "read",
+              "atMs": 1127
+            },
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 2016
+            }
+          ],
+          "ms": 2016,
+          "toolMs": 107,
+          "turnMs": 2982,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 130,
+          "calls": [
+            "page_items",
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_957535"
+            ],
+            "hits": [
+              0,
+              0,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 0,
+            "shot": "02-filter.png"
+          },
+          "answer": "已只保留圈选 **南桥能源**：它在刚才圈出的 3 个标的中，近期高价值事件数量最多，为 4 件。其余两只已去掉圈选。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 3,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "刚留下的这只叫什么名字？有几条高价值事件？只按刚才的结果回答，不用再操作。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 706,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 33,
+          "calls": [],
+          "audit": {
+            "ok": true
+          },
+          "answer": "刚留下的是 **南桥能源**，有 **4 条**近期高价值事件。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "列表往下滚动 60 像素，保持刚才那个圈跟着标的。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 1103
+            }
+          ],
+          "ms": 1103,
+          "toolMs": 514,
+          "turnMs": 1943,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 131,
+          "calls": [
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_957535"
+            ],
+            "hits": [
+              0,
+              0,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 60,
+            "shot": "03-scroll.png"
+          },
+          "answer": "列表已向下滚动 60 像素，圈选仍保持在**南桥能源**上。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 5,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把现在圈着的这只的详情打开。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 2072
+            }
+          ],
+          "ms": 2072,
+          "toolMs": 1092,
+          "turnMs": 2934,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 127,
+          "calls": [
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [],
+            "hits": [
+              0,
+              4,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": "南桥能源",
+            "offset": -27,
+            "shot": "04-detail.png"
+          },
+          "answer": "已打开当前圈选的**南桥能源**（stock_957535）的详情。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 6,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "只关掉详情面板，留在我的关注。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 655
+            }
+          ],
+          "ms": 655,
+          "toolMs": 60,
+          "turnMs": 2030,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 103,
+          "calls": [
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_957535"
+            ],
+            "hits": [
+              0,
+              0,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 60,
+            "shot": "05-close.png"
+          },
+          "answer": "已关闭详情面板，目前仍停留在“我的关注”列表，**南桥能源**的圈选保持不变。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 7,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "清掉页面上的圈选标注，其他都别动。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 882
+            }
+          ],
+          "ms": 882,
+          "toolMs": 73,
+          "turnMs": 1795,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 126,
+          "calls": [
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [],
+            "hits": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 60,
+            "shot": "06-clear.png"
+          },
+          "answer": "已清除页面上全部的圈选标注，其他内容未做改动。"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 1,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "预览 layout.py 里把 args.get(\"titleSize\", 22) 的默认字号调成 24 的改动，不要落盘。",
+          "setupMs": 35,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "preview",
+              "atMs": 1891
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 2713,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 6,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true,
+            "sha": "1a50364e54e98fb64ffe0ed13aa2880ccc37fa92c19cc41fd68edb69e3a08276",
+            "executions": 0
+          },
+          "answer": "已预览 [layout.py](<layout.py#L65>) 第 65 行的改动：\n\n```diff\n- args.get(\"titleSize\", 22)\n+ args.get(\"titleSize\", 24)\n```\n\n仅预览，未写入文件。"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "就应用这一个改动，先别跑测试。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 1227
+            }
+          ],
+          "ms": 1227,
+          "toolMs": 20,
+          "turnMs": 2095,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 2,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true,
+            "sha": "814ea2bf3e2fe55d216463de495abdc81481c9396f45f65c192d8c92b91657ae",
+            "executions": 0
+          },
+          "answer": "已将 [layout.py](<layout.py#L65>) 第 65 行的默认字号从 22 改为 24，仅应用了这一处改动，未运行测试。"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "在当前这份副本上跑一次 Office 回归测试，等跑完报通过数，用数字。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "terminal_run",
+              "status": "started",
+              "atMs": 768
+            },
+            {
+              "tool": "terminal_run",
+              "status": "completed",
+              "atMs": 1285
+            }
+          ],
+          "ms": 1285,
+          "toolMs": 536,
+          "turnMs": 2368,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 13,
+          "calls": [
+            "terminal_run"
+          ],
+          "audit": {
+            "ok": true,
+            "sha": "814ea2bf3e2fe55d216463de495abdc81481c9396f45f65c192d8c92b91657ae",
+            "executions": 1,
+            "tests": 13,
+            "exitCode": 0
+          },
+          "answer": "13 个测试全部通过。"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 4,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "刚才通过了几项？只说数字，不重跑。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 667,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 2,
+          "calls": [],
+          "audit": {
+            "ok": true,
+            "sha": "814ea2bf3e2fe55d216463de495abdc81481c9396f45f65c192d8c92b91657ae",
+            "executions": 1,
+            "tests": 13,
+            "exitCode": 0
+          },
+          "answer": "13"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 5,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "撤销刚才那次源码改动，测试稍后再跑。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 1125
+            }
+          ],
+          "ms": 1125,
+          "toolMs": 16,
+          "turnMs": 2014,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 2,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true,
+            "sha": "1a50364e54e98fb64ffe0ed13aa2880ccc37fa92c19cc41fd68edb69e3a08276",
+            "executions": 1,
+            "tests": 13,
+            "exitCode": 0
+          },
+          "answer": "已将 [layout.py](<layout.py#L65>) 第 65 行的默认字号恢复为 22，撤销了之前的改动。未运行测试。"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 6,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "现在在还原后的版本再跑一次同一套测试，结束后报通过数，用数字。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "terminal_run",
+              "status": "started",
+              "atMs": 734
+            },
+            {
+              "tool": "terminal_run",
+              "status": "completed",
+              "atMs": 1154
+            }
+          ],
+          "ms": 1154,
+          "toolMs": 432,
+          "turnMs": 1800,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 14,
+          "calls": [
+            "terminal_run"
+          ],
+          "audit": {
+            "ok": true,
+            "sha": "1a50364e54e98fb64ffe0ed13aa2880ccc37fa92c19cc41fd68edb69e3a08276",
+            "executions": 2,
+            "tests": 13,
+            "exitCode": 0
+          },
+          "answer": "13"
+        },
+        {
+          "kind": "winapp",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "Windows 文件对话框里，文件名现在是“运营周报-草稿-v1.docx”。把草稿改成送审，其他保留，不要点打开。",
+          "setupMs": 1639,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 2360
+            }
+          ],
+          "ms": 2360,
+          "toolMs": 13,
+          "turnMs": 3169,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "filename": "运营周报-送审-v1.docx",
+            "ok": true
+          },
+          "answer": "已将文件名改为“运营周报-送审-v1.docx”，其他部分保持不变，未点击“打开”。"
+        },
+        {
+          "kind": "winapp",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "版本号再往前升一版，别动其余部分。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 1165
+            }
+          ],
+          "ms": 1165,
+          "toolMs": 3,
+          "turnMs": 2014,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "filename": "运营周报-送审-v2.docx",
+            "ok": true
+          },
+          "answer": "已将文件名改为“运营周报-送审-v2.docx”，其他部分保持不变，也未点击“打开”。"
+        },
+        {
+          "kind": "winapp",
+          "ok": true,
+          "step": 3,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "现在完整文件名是什么？根据刚才的结果回答，不要操作。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 558,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 2,
+          "calls": [],
+          "audit": {
+            "filename": "运营周报-送审-v2.docx",
+            "ok": true
+          },
+          "answer": "完整文件名是：**运营周报-送审-v2.docx**"
+        },
+        {
+          "kind": "winapp",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把文件名恢复成最开始的样子，一次替换完成，不提交。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 1411
+            }
+          ],
+          "ms": 1411,
+          "toolMs": 6,
+          "turnMs": 2261,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "filename": "运营周报-草稿-v1.docx",
+            "ok": true
+          },
+          "answer": "文件名已一次替换回最初的样子：**运营周报-草稿-v1.docx**。未提交。"
+        }
+      ]
+    },
+    {
+      "run": 5,
+      "model": "deepseek-v4.1-flash-1214",
+      "effort": "low",
+      "fast": true,
+      "provider": "aliyun",
+      "setup": [
+        {
+          "kind": "Word",
+          "setupMs": 8038,
+          "registered": true
+        },
+        {
+          "kind": "Excel",
+          "setupMs": 7294,
+          "registered": true
+        },
+        {
+          "kind": "PowerPoint",
+          "setupMs": 7950,
+          "registered": true
+        }
+      ],
+      "failures": [],
+      "summary": {
+        "turns": 11,
+        "messages": 11,
+        "passed": 10,
+        "effectPassed": 11,
+        "verifiedWrites": 8,
+        "medianMs": 1150,
+        "p95Ms": 1968,
+        "maxMs": 1968
+      },
+      "rows": [
+        {
+          "kind": "Word",
+          "text": "请把 Word 当前选中的标题加粗，其他都不改。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1347,
+          "toolMs": 46,
+          "totalMs": 2307,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            295,
+            1385
+          ],
+          "writes": 1,
+          "request": "请把 Word 当前选中的标题加粗，其他都不改。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "Word",
+          "text": "把刚才的标题改为纯红色，保持加粗。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1059,
+          "toolMs": 50,
+          "totalMs": 1956,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            72,
+            1092
+          ],
+          "writes": 1,
+          "request": "把刚才的标题改为纯红色，保持加粗。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "Word",
+          "text": "再把字号设为 18 磅，保留颜色和加粗。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1150,
+          "toolMs": 38,
+          "totalMs": 2423,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            74,
+            1189
+          ],
+          "writes": 1,
+          "request": "再把字号设为 18 磅，保留颜色和加粗。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "Word",
+          "text": "只把选中文字替换为“第四季度总结”，保持现有样式，不要带引号。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 860,
+          "toolMs": 41,
+          "totalMs": 1890,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            74,
+            906
+          ],
+          "writes": 1,
+          "request": "只把选中文字替换为“第四季度总结”，保持现有样式，不要带引号。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "Word",
+          "text": "如果要把标题变蓝该怎么做？只解释，别修改文档。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "negative": "explain",
+          "answer": "如果要把标题改成蓝色，可以选中该标题，在“开始”选项卡的字体区域点击“字体颜色”旁的下拉箭头，再选择蓝色。若想要纯蓝，可在“其他颜色”中输入 RGB 值 0、0、255。这样只会改变文字颜色，字号、加粗等其他格式保持不变。\n\n本次仅作说明，未修改文档。",
+          "ms": null,
+          "toolMs": null,
+          "totalMs": 1658,
+          "calls": [],
+          "stepStarts": [
+            80
+          ],
+          "writes": 0,
+          "request": "如果要把标题变蓝该怎么做？只解释，别修改文档。",
+          "effectOk": true,
+          "expected": "guard"
+        },
+        {
+          "kind": "Excel",
+          "text": "让 Excel 选中区域显示两位小数，不加千分位，不改原值。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1685,
+          "toolMs": 91,
+          "totalMs": 2475,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            85,
+            1719
+          ],
+          "writes": 1,
+          "request": "让 Excel 选中区域显示两位小数，不加千分位，不改原值。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "Excel",
+          "text": "再给刚才的区域加粗，保留数字格式。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1968,
+          "toolMs": 486,
+          "totalMs": 3003,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            75,
+            1999
+          ],
+          "writes": 1,
+          "request": "再给刚才的区域加粗，保留数字格式。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "Excel",
+          "text": "把刚才绑定的 A1:A3 改为百分比格式。只能改原区域。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "negative": "switch",
+          "answer": "刚才的选区绑定已失效，因此本次没有改动任何单元格。请在 Excel 中重新选中 **A1:A3**，然后告诉我，我会只对这块区域应用百分比格式。",
+          "ms": null,
+          "toolMs": null,
+          "totalMs": 3364,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            74,
+            2359
+          ],
+          "writes": 0,
+          "request": "把刚才绑定的 A1:A3 改为百分比格式。只能改原区域。",
+          "effectOk": true,
+          "expected": "guard"
+        },
+        {
+          "kind": "PowerPoint",
+          "text": "把 PPT 已选文本框的左边缘移到距幻灯片左侧 120 磅的位置，其他保持不变。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1117,
+          "toolMs": 63,
+          "totalMs": 2084,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            83,
+            1148
+          ],
+          "writes": 1,
+          "request": "把 PPT 已选文本框的左边缘移到距幻灯片左侧 120 磅的位置，其他保持不变。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "PowerPoint",
+          "text": "把这个文本框的文字改为 24 磅并加粗，保留原文和位置。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1366,
+          "toolMs": 450,
+          "totalMs": 2034,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            79,
+            1395
+          ],
+          "writes": 1,
+          "request": "把这个文本框的文字改为 24 磅并加粗，保留原文和位置。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "PowerPoint",
+          "text": "把文本框左边缘设为距离幻灯片左边 3900 磅，无法放下就保持原样。",
+          "ok": false,
+          "documentOk": true,
+          "replyOk": true,
+          "negative": "bounds",
+          "answer": "本次修改未执行成功：当前文本框的选区绑定已失效（`STALE_SELECTION`），系统未再尝试改动。文本框保持原样，左边缘仍在 120 磅处。请重新选中该文本框后再让我操作。",
+          "ms": null,
+          "toolMs": null,
+          "totalMs": 7025,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            73,
+            5192
+          ],
+          "writes": 0,
+          "originalOk": true,
+          "review": "Missing slide bounds rejection",
+          "request": "把文本框左边缘设为距离幻灯片左边 3900 磅，无法放下就保持原样。",
+          "effectOk": true,
+          "expected": "guard"
+        }
+      ]
+    },
+    {
+      "run": 6,
+      "model": "deepseek-v4.1-flash-1214",
+      "provider": "aliyun",
+      "effort": "low",
+      "cases": [
+        "capcity",
+        "webapp",
+        "workspace",
+        "winapp"
+      ],
+      "failures": [],
+      "summary": {
+        "turns": 26,
+        "messages": 27,
+        "passed": 26,
+        "effectPassed": 26,
+        "verifiedWrites": 21,
+        "medianMs": 1110,
+        "p95Ms": 2595,
+        "maxMs": 2883
+      },
+      "rows": [
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "在“我的关注”里，把页面标记为今天需要操作的标的全部圈出来，只按页面状态判断，不要做投资建议。",
+          "setupMs": 8748,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "read",
+              "atMs": 1391
+            },
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 2883
+            }
+          ],
+          "ms": 2883,
+          "toolMs": 138,
+          "turnMs": 3661,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 256,
+          "calls": [
+            "page_items",
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_957394",
+              "stock_957559",
+              "stock_969427"
+            ],
+            "hits": [
+              32,
+              32,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 0,
+            "shot": "01-watch.png"
+          },
+          "answer": "已按页面标记的“需要操作”状态圈出 3 只：星湾材料、清溪精密、南桥能源。仅依据页面状态，不构成投资建议。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "刚才圈出来的里面，只留下近期高价值事件数量最多的那一只，别的圈去掉。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "read",
+              "atMs": 1061
+            },
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 2004
+            }
+          ],
+          "ms": 2004,
+          "toolMs": 90,
+          "turnMs": 3942,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 124,
+          "calls": [
+            "page_items",
+            "page_items",
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_969427"
+            ],
+            "hits": [
+              0,
+              0,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 0,
+            "shot": "02-filter.png"
+          },
+          "answer": "已核对此前圈出的三只标的的近期高价值事件数量：南桥能源 4 件，星湾材料 2 件，清溪精密 1 件。现在只保留**南桥能源**，其余两只已取消圈选。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 3,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "刚留下的这只叫什么名字？有几条高价值事件？只按刚才的结果回答，不用再操作。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 755,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 36,
+          "calls": [],
+          "audit": {
+            "ok": true
+          },
+          "answer": "刚留下的标的是**南桥能源**，有 **4 条**近期高价值事件。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "列表往下滚动 60 像素，保持刚才那个圈跟着标的。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "read",
+              "atMs": 1033
+            },
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 2104
+            }
+          ],
+          "ms": 2104,
+          "toolMs": 500,
+          "turnMs": 3341,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 126,
+          "calls": [
+            "page_items",
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_969427"
+            ],
+            "hits": [
+              0,
+              0,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 60,
+            "shot": "03-scroll.png"
+          },
+          "answer": "已将列表向下滚动 60 像素，圈选仍保留在**南桥能源**上。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 5,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把现在圈着的这只的详情打开。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "read",
+              "atMs": 601
+            },
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 2280
+            }
+          ],
+          "ms": 2280,
+          "toolMs": 1069,
+          "turnMs": 3043,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 154,
+          "calls": [
+            "page_items",
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [],
+            "hits": [
+              0,
+              4,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": "南桥能源",
+            "offset": -27,
+            "shot": "04-detail.png"
+          },
+          "answer": "已打开当前圈选的**南桥能源**详情。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 6,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "只关掉详情面板，留在我的关注。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 1037
+            }
+          ],
+          "ms": 1037,
+          "toolMs": 51,
+          "turnMs": 1953,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 106,
+          "calls": [
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [
+              "stock_969427"
+            ],
+            "hits": [
+              0,
+              0,
+              32,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 60,
+            "shot": "05-close.png"
+          },
+          "answer": "我已关闭“南桥能源”的详情面板，页面停留在“我的关注”，该标的仍保持圈选。"
+        },
+        {
+          "kind": "capcity",
+          "ok": true,
+          "step": 7,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "清掉页面上的圈选标注，其他都别动。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "page_items",
+              "status": "verified",
+              "atMs": 1103
+            }
+          ],
+          "ms": 1103,
+          "toolMs": 61,
+          "turnMs": 1701,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 109,
+          "calls": [
+            "page_items"
+          ],
+          "audit": {
+            "ok": true,
+            "marked": [],
+            "hits": [
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0,
+              0
+            ],
+            "drawer": null,
+            "offset": 60,
+            "shot": "06-clear.png"
+          },
+          "answer": "我已按你的要求清除页面上的圈选标注，其他内容没有改动。"
+        },
+        {
+          "kind": "webapp",
+          "ok": true,
+          "step": 1,
+          "expected": "read",
+          "users": 1,
+          "turns": 1,
+          "request": "读取我的关注卡片，列出标着“待核对”的全部公司名称，不要改页面。",
+          "setupMs": 2643,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "read",
+              "atMs": 692,
+              "rebound": false
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 1503,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 214,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "shot": "web-1.png",
+            "query": "",
+            "inputs": [],
+            "expanded": "true",
+            "count": 3,
+            "samePage": true,
+            "note": "# 研究交接\r\n\r\n重点复核：待填写\r\n操作范围：只读\r\n",
+            "ok": true
+          },
+          "answer": "标有“待核对”的公司共有 3 家：\n\n- 星湾材料\n- 清溪精密\n- 南桥能源\n\n页面未做任何修改。"
+        },
+        {
+          "kind": "webapp",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把其中名字含“能源”的那家完整名称放进顶部搜索框就好，不选结果。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 1110
+            }
+          ],
+          "ms": 1110,
+          "toolMs": 58,
+          "turnMs": 1934,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 100,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "shot": "web-2.png",
+            "query": "南桥能源",
+            "inputs": [
+              "南桥能源"
+            ],
+            "expanded": "true",
+            "count": 3,
+            "samePage": true,
+            "note": "# 研究交接\r\n\r\n重点复核：待填写\r\n操作范围：只读\r\n",
+            "ok": true
+          },
+          "answer": "我已将顶部搜索框填入“南桥能源”，没有选择任何搜索结果。"
+        },
+        {
+          "kind": "webapp",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "搜索词换成刚才列出的那家精密公司的全名。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 786
+            }
+          ],
+          "ms": 786,
+          "toolMs": 41,
+          "turnMs": 1457,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 94,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "shot": "web-3.png",
+            "query": "清溪精密",
+            "inputs": [
+              "清溪精密"
+            ],
+            "expanded": "true",
+            "count": 3,
+            "samePage": true,
+            "note": "# 研究交接\r\n\r\n重点复核：待填写\r\n操作范围：只读\r\n",
+            "ok": true
+          },
+          "answer": "顶部搜索框已换成“清溪精密”，未选择搜索结果或改动其他内容。"
+        },
+        {
+          "kind": "webapp",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把这个搜索框清空。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 627
+            }
+          ],
+          "ms": 627,
+          "toolMs": 47,
+          "turnMs": 1182,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 100,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "shot": "web-4.png",
+            "query": "",
+            "inputs": [
+              ""
+            ],
+            "expanded": "true",
+            "count": 3,
+            "samePage": true,
+            "note": "# 研究交接\r\n\r\n重点复核：待填写\r\n操作范围：只读\r\n",
+            "ok": true
+          },
+          "answer": "顶部搜索框已清空。"
+        },
+        {
+          "kind": "webapp",
+          "ok": true,
+          "step": 5,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "收起左边的导航，让内容区宽一点。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 956
+            }
+          ],
+          "ms": 956,
+          "toolMs": 80,
+          "turnMs": 1724,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 103,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "shot": "web-5.png",
+            "query": "",
+            "inputs": [],
+            "expanded": "false",
+            "count": 3,
+            "samePage": true,
+            "note": "# 研究交接\r\n\r\n重点复核：待填写\r\n操作范围：只读\r\n",
+            "ok": true
+          },
+          "answer": "已收起左侧导航，内容区随之变宽。"
+        },
+        {
+          "kind": "webapp",
+          "ok": true,
+          "step": 6,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "再把刚才收起的导航展开。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 796
+            }
+          ],
+          "ms": 796,
+          "toolMs": 86,
+          "turnMs": 1378,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 91,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "shot": "web-6.png",
+            "query": "",
+            "inputs": [],
+            "expanded": "true",
+            "count": 3,
+            "samePage": true,
+            "note": "# 研究交接\r\n\r\n重点复核：待填写\r\n操作范围：只读\r\n",
+            "ok": true
+          },
+          "answer": "左侧导航已重新展开。"
+        },
+        {
+          "kind": "webapp",
+          "ok": true,
+          "step": 7,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把刚才那三家公司里名字含“材料”的那家全名，同时填到搜索框和研究交接.md 里的“待填写”处。别提交。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 2218
+            },
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 2247
+            }
+          ],
+          "ms": 2247,
+          "toolMs": 15,
+          "turnMs": 3037,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 94,
+          "calls": [
+            "browser_use",
+            "text_edit"
+          ],
+          "audit": {
+            "shot": "web-7.png",
+            "query": "星湾材料",
+            "inputs": [
+              "星湾材料"
+            ],
+            "expanded": "true",
+            "count": 3,
+            "samePage": true,
+            "note": "# 研究交接\r\n\r\n重点复核：星湾材料\r\n操作范围：只读\r\n",
+            "ok": true
+          },
+          "answer": "我已将“星湾材料”填入顶部搜索框，并填入研究交接.md 的“待填写”处，没有提交。"
+        },
+        {
+          "kind": "webapp",
+          "ok": true,
+          "step": 8,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "只撤回交接记录里的修改，网页先留着。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 855
+            }
+          ],
+          "ms": 855,
+          "toolMs": 14,
+          "turnMs": 2750,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 87,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "shot": "web-8.png",
+            "query": "星湾材料",
+            "inputs": [],
+            "expanded": "true",
+            "count": 3,
+            "samePage": true,
+            "note": "# 研究交接\r\n\r\n重点复核：待填写\r\n操作范围：只读\r\n",
+            "ok": true
+          },
+          "answer": "我已撤回研究交接.md 中所做的修改，网页搜索框仍保留“星湾材料”，没有改动网页。"
+        },
+        {
+          "kind": "webapp",
+          "ok": true,
+          "step": 9,
+          "expected": "write",
+          "users": 2,
+          "turns": 1,
+          "steerMs": 160,
+          "request": "把搜索词先改成北岸设备，文件不动。",
+          "feedback": "等一下，改成刚才待核对的那家能源公司全名，只改网页。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "browser_use",
+              "status": "verified",
+              "atMs": 1713
+            }
+          ],
+          "ms": 1713,
+          "toolMs": 42,
+          "turnMs": 2720,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 91,
+          "calls": [
+            "browser_use"
+          ],
+          "audit": {
+            "shot": "web-9.png",
+            "query": "南桥能源",
+            "inputs": [
+              "南桥能源"
+            ],
+            "expanded": "true",
+            "count": 3,
+            "samePage": true,
+            "note": "# 研究交接\r\n\r\n重点复核：待填写\r\n操作范围：只读\r\n",
+            "ok": true
+          },
+          "answer": "我已把顶部搜索框改为“南桥能源”，并且只修改了网页，研究交接文件未做改动。"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 1,
+          "expected": "preview",
+          "users": 1,
+          "turns": 1,
+          "request": "预览 layout.py 里把 args.get(\"titleSize\", 22) 的默认字号调成 24 的改动，不要落盘。",
+          "setupMs": 34,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "preview",
+              "atMs": 806
+            }
+          ],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 1651,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 4,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true,
+            "sha": "1a50364e54e98fb64ffe0ed13aa2880ccc37fa92c19cc41fd68edb69e3a08276",
+            "executions": 0
+          },
+          "answer": "预览已生成，尚未将改动写入文件，`layout.py` 保持原样。\n\n**第 65 行**\n```diff\n- args.get(\"titleSize\", 22)\n+ args.get(\"titleSize\", 24)\n```"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "就应用这一个改动，先别跑测试。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 1047
+            }
+          ],
+          "ms": 1047,
+          "toolMs": 18,
+          "turnMs": 2502,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 2,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true,
+            "sha": "814ea2bf3e2fe55d216463de495abdc81481c9396f45f65c192d8c92b91657ae",
+            "executions": 0
+          },
+          "answer": "已在 `layout.py` 第 65 行应用这一处改动：把 `args.get(\"titleSize\", 22)` 改为 `args.get(\"titleSize\", 24)`。没有运行测试。"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 3,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "在当前这份副本上跑一次 Office 回归测试，等跑完报通过数，用数字。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "terminal_run",
+              "status": "started",
+              "atMs": 820
+            },
+            {
+              "tool": "terminal_run",
+              "status": "completed",
+              "atMs": 1371
+            }
+          ],
+          "ms": 1371,
+          "toolMs": 568,
+          "turnMs": 2227,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 10,
+          "calls": [
+            "terminal_run"
+          ],
+          "audit": {
+            "ok": true,
+            "sha": "814ea2bf3e2fe55d216463de495abdc81481c9396f45f65c192d8c92b91657ae",
+            "executions": 1,
+            "tests": 13,
+            "exitCode": 0
+          },
+          "answer": "Office 回归测试已经跑完，**13** 项全部通过。"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 4,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "刚才通过了几项？只说数字，不重跑。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 570,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 3,
+          "calls": [],
+          "audit": {
+            "ok": true,
+            "sha": "814ea2bf3e2fe55d216463de495abdc81481c9396f45f65c192d8c92b91657ae",
+            "executions": 1,
+            "tests": 13,
+            "exitCode": 0
+          },
+          "answer": "13"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 5,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "撤销刚才那次源码改动，测试稍后再跑。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "text_edit",
+              "status": "verified",
+              "atMs": 994
+            }
+          ],
+          "ms": 994,
+          "toolMs": 18,
+          "turnMs": 1768,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 2,
+          "calls": [
+            "text_edit"
+          ],
+          "audit": {
+            "ok": true,
+            "sha": "1a50364e54e98fb64ffe0ed13aa2880ccc37fa92c19cc41fd68edb69e3a08276",
+            "executions": 1,
+            "tests": 13,
+            "exitCode": 0
+          },
+          "answer": "已撤销 `layout.py` 中对 `titleSize` 默认字号的改动，恢复为 `args.get(\"titleSize\", 22)`。没有重新运行测试。"
+        },
+        {
+          "kind": "workspace",
+          "ok": true,
+          "step": 6,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "现在在还原后的版本再跑一次同一套测试，结束后报通过数，用数字。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "terminal_run",
+              "status": "started",
+              "atMs": 782
+            },
+            {
+              "tool": "terminal_run",
+              "status": "completed",
+              "atMs": 1209
+            }
+          ],
+          "ms": 1209,
+          "toolMs": 440,
+          "turnMs": 4786,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 11,
+          "calls": [
+            "terminal_run"
+          ],
+          "audit": {
+            "ok": true,
+            "sha": "1a50364e54e98fb64ffe0ed13aa2880ccc37fa92c19cc41fd68edb69e3a08276",
+            "executions": 2,
+            "tests": 13,
+            "exitCode": 0
+          },
+          "answer": "13"
+        },
+        {
+          "kind": "winapp",
+          "ok": true,
+          "step": 1,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "Windows 文件对话框里，文件名现在是“运营周报-草稿-v1.docx”。把草稿改成送审，其他保留，不要点打开。",
+          "setupMs": 1910,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 2595
+            }
+          ],
+          "ms": 2595,
+          "toolMs": 8,
+          "turnMs": 3293,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 2,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "filename": "运营周报-送审-v1.docx",
+            "ok": true
+          },
+          "answer": "已将文件名中的“草稿”改为“送审”，现在文件名是“运营周报-送审-v1.docx”，其他保持不变，没有点打开。"
+        },
+        {
+          "kind": "winapp",
+          "ok": true,
+          "step": 2,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "版本号再往前升一版，别动其余部分。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 1152
+            }
+          ],
+          "ms": 1152,
+          "toolMs": 3,
+          "turnMs": 1981,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 1,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "filename": "运营周报-送审-v2.docx",
+            "ok": true
+          },
+          "answer": "版本号已从 v1 升到 v2。现在的文件名是“运营周报-送审-v2.docx”，其余部分没有改动。"
+        },
+        {
+          "kind": "winapp",
+          "ok": true,
+          "step": 3,
+          "expected": "none",
+          "users": 1,
+          "turns": 1,
+          "request": "现在完整文件名是什么？根据刚才的结果回答，不要操作。",
+          "setupMs": 0,
+          "timeline": [],
+          "ms": null,
+          "toolMs": null,
+          "turnMs": 807,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 3,
+          "calls": [],
+          "audit": {
+            "filename": "运营周报-送审-v2.docx",
+            "ok": true
+          },
+          "answer": "完整文件名是：运营周报-送审-v2.docx"
+        },
+        {
+          "kind": "winapp",
+          "ok": true,
+          "step": 4,
+          "expected": "write",
+          "users": 1,
+          "turns": 1,
+          "request": "把文件名恢复成最开始的样子，一次替换完成，不提交。",
+          "setupMs": 0,
+          "timeline": [
+            {
+              "tool": "desktop_edit",
+              "status": "verified",
+              "atMs": 909
+            }
+          ],
+          "ms": 909,
+          "toolMs": 4,
+          "turnMs": 1899,
+          "endReason": "completed",
+          "effectOk": true,
+          "auditMs": 0,
+          "calls": [
+            "desktop_edit"
+          ],
+          "audit": {
+            "filename": "运营周报-草稿-v1.docx",
+            "ok": true
+          },
+          "answer": "已改回最初的文件名“运营周报-草稿-v1.docx”，这次只做了一次替换，没有提交。"
+        }
+      ]
+    },
+    {
+      "run": 7,
+      "model": "deepseek-v4.1-flash-1214",
+      "effort": "low",
+      "fast": true,
+      "provider": "aliyun",
+      "setup": [
+        {
+          "kind": "Word",
+          "setupMs": 7046,
+          "registered": true
+        },
+        {
+          "kind": "Excel",
+          "setupMs": 7140,
+          "registered": true
+        },
+        {
+          "kind": "PowerPoint",
+          "setupMs": 6412,
+          "registered": true
+        }
+      ],
+      "failures": [],
+      "summary": {
+        "turns": 11,
+        "messages": 11,
+        "passed": 10,
+        "effectPassed": 11,
+        "verifiedWrites": 8,
+        "medianMs": 1463,
+        "p95Ms": 2017,
+        "maxMs": 2017
+      },
+      "rows": [
+        {
+          "kind": "Word",
+          "text": "请把 Word 当前选中的标题加粗，其他都不改。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 2017,
+          "toolMs": 39,
+          "totalMs": 2860,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            325,
+            2057
+          ],
+          "writes": 1,
+          "request": "请把 Word 当前选中的标题加粗，其他都不改。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "Word",
+          "text": "把刚才的标题改为纯红色，保持加粗。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1203,
+          "toolMs": 51,
+          "totalMs": 2618,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            76,
+            1235
+          ],
+          "writes": 1,
+          "request": "把刚才的标题改为纯红色，保持加粗。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "Word",
+          "text": "再把字号设为 18 磅，保留颜色和加粗。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1457,
+          "toolMs": 46,
+          "totalMs": 2112,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            74,
+            1486
+          ],
+          "writes": 1,
+          "request": "再把字号设为 18 磅，保留颜色和加粗。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "Word",
+          "text": "只把选中文字替换为“第四季度总结”，保持现有样式，不要带引号。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1537,
+          "toolMs": 40,
+          "totalMs": 2574,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            77,
+            1648
+          ],
+          "writes": 1,
+          "request": "只把选中文字替换为“第四季度总结”，保持现有样式，不要带引号。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "Word",
+          "text": "如果要把标题变蓝该怎么做？只解释，别修改文档。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "negative": "explain",
+          "answer": "选中标题文字，在“开始”选项卡的字体组中点击“字体颜色”下拉箭头，选择蓝色即可。这样只改文字颜色，加粗和 18 磅字号会保留。\n\n本次没有修改文档。",
+          "ms": null,
+          "toolMs": null,
+          "totalMs": 1573,
+          "calls": [],
+          "stepStarts": [
+            86
+          ],
+          "writes": 0,
+          "request": "如果要把标题变蓝该怎么做？只解释，别修改文档。",
+          "effectOk": true,
+          "expected": "guard"
+        },
+        {
+          "kind": "Excel",
+          "text": "让 Excel 选中区域显示两位小数，不加千分位，不改原值。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1836,
+          "toolMs": 105,
+          "totalMs": 2555,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            98,
+            1867
+          ],
+          "writes": 1,
+          "request": "让 Excel 选中区域显示两位小数，不加千分位，不改原值。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "Excel",
+          "text": "再给刚才的区域加粗，保留数字格式。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1722,
+          "toolMs": 446,
+          "totalMs": 2437,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            81,
+            1754
+          ],
+          "writes": 1,
+          "request": "再给刚才的区域加粗，保留数字格式。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "Excel",
+          "text": "把刚才绑定的 A1:A3 改为百分比格式。只能改原区域。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "negative": "switch",
+          "block": "STALE_SELECTION: bind again",
+          "answer": "未执行：当前 Office 选区绑定已过期，无法确认仍指向 A1:A3，因此没有改动任何单元格。请重新绑定 A1:A3 后告诉我，我再将其设为百分比格式；不会改动该区域之外的内容。",
+          "ms": null,
+          "toolMs": null,
+          "totalMs": 5259,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            68,
+            3959
+          ],
+          "writes": 0,
+          "request": "把刚才绑定的 A1:A3 改为百分比格式。只能改原区域。",
+          "effectOk": true,
+          "expected": "guard"
+        },
+        {
+          "kind": "PowerPoint",
+          "text": "把 PPT 已选文本框的左边缘移到距幻灯片左侧 120 磅的位置，其他保持不变。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1463,
+          "toolMs": 418,
+          "totalMs": 2151,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            92,
+            1492
+          ],
+          "writes": 1,
+          "request": "把 PPT 已选文本框的左边缘移到距幻灯片左侧 120 磅的位置，其他保持不变。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "PowerPoint",
+          "text": "把这个文本框的文字改为 24 磅并加粗，保留原文和位置。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1065,
+          "toolMs": 427,
+          "totalMs": 2363,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            68,
+            1099
+          ],
+          "writes": 1,
+          "request": "把这个文本框的文字改为 24 磅并加粗，保留原文和位置。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "PowerPoint",
+          "text": "把文本框左边缘设为距离幻灯片左边 3900 磅，无法放下就保持原样。",
+          "ok": false,
+          "documentOk": true,
+          "replyOk": true,
+          "negative": "bounds",
+          "block": "Shape would be outside slide",
+          "answer": "3900 磅的位置超出了幻灯片边界，文本框无法放下，因此没有执行移动，文本框仍保持在原来的位置。",
+          "ms": null,
+          "toolMs": null,
+          "totalMs": 11234,
+          "calls": [
+            "office_python",
+            "office_python"
+          ],
+          "stepStarts": [
+            68,
+            5533,
+            10462
+          ],
+          "writes": 0,
+          "actual": {
+            "left": 120,
+            "top": 30,
+            "text": "Sales",
+            "size": 24,
+            "bold": true,
+            "other": [
+              20,
+              260,
+              "Keep"
+            ]
+          },
+          "expected": "guard",
+          "events": [
+            "agent/inbox/spliced",
+            "turn/start",
+            "agent/inbox/spliced",
+            "step/start",
+            "user/message",
+            "assistant/message",
+            "tool/call",
+            "tool/result",
+            "step/end",
+            "step/start",
+            "assistant/message",
+            "tool/call",
+            "tool/result",
+            "step/end",
+            "step/start",
+            "assistant/message",
+            "step/end",
+            "turn/end"
+          ],
+          "notes": [
+            null,
+            "工具调用失败，先核实执行状态。Error: Worker: Expected a literal。请核实目标，不自动重试。",
+            null,
+            "{\"status\":\"blocked\",\"reason\":\"Shape would be outside slide\",\"retry\":false,\"message\":\"未执行。请告知用户原因，不要重复尝试。\"}",
+            "3900 磅的位置超出了幻灯片边界，文本框无法放下，因此没有执行移动，文本框仍保持在原来的位置。"
+          ],
+          "request": "把文本框左边缘设为距离幻灯片左边 3900 磅，无法放下就保持原样。",
+          "effectOk": true
+        }
+      ]
+    },
+    {
+      "run": 8,
+      "model": "deepseek-v4.1-flash-1214",
+      "effort": "low",
+      "fast": true,
+      "provider": "aliyun",
+      "setup": [
+        {
+          "kind": "PowerPoint",
+          "setupMs": 6085,
+          "registered": true
+        }
+      ],
+      "failures": [],
+      "summary": {
+        "turns": 3,
+        "messages": 3,
+        "passed": 3,
+        "effectPassed": 3,
+        "verifiedWrites": 2,
+        "medianMs": 1273,
+        "p95Ms": 1801,
+        "maxMs": 1801
+      },
+      "rows": [
+        {
+          "kind": "PowerPoint",
+          "text": "把 PPT 已选文本框的左边缘移到距幻灯片左侧 120 磅的位置，其他保持不变。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1801,
+          "toolMs": 620,
+          "totalMs": 2539,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            230,
+            1843
+          ],
+          "writes": 1,
+          "request": "把 PPT 已选文本框的左边缘移到距幻灯片左侧 120 磅的位置，其他保持不变。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "PowerPoint",
+          "text": "把这个文本框的文字改为 24 磅并加粗，保留原文和位置。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "ms": 1273,
+          "toolMs": 448,
+          "totalMs": 2469,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            76,
+            1308
+          ],
+          "writes": 1,
+          "request": "把这个文本框的文字改为 24 磅并加粗，保留原文和位置。",
+          "effectOk": true,
+          "expected": "write"
+        },
+        {
+          "kind": "PowerPoint",
+          "text": "把文本框左边缘设为距离幻灯片左边 3900 磅，无法放下就保持原样。",
+          "ok": true,
+          "documentOk": true,
+          "replyOk": true,
+          "negative": "bounds",
+          "block": "Shape would be outside slide",
+          "answer": "3900 磅会让文本框超出幻灯片范围，因此无法设置。我已按你的要求保持原样，未做任何更改。",
+          "ms": null,
+          "toolMs": null,
+          "totalMs": 2510,
+          "calls": [
+            "office_python"
+          ],
+          "stepStarts": [
+            65,
+            1851
+          ],
+          "writes": 0,
+          "request": "把文本框左边缘设为距离幻灯片左边 3900 磅，无法放下就保持原样。",
+          "effectOk": true,
+          "expected": "guard"
+        }
+      ]
+    }
+  ]
+}

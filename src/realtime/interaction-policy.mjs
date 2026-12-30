@@ -520,7 +520,7 @@ export function createInteractionPolicy({ listConversationProgress = () => [], t
         log('realtime model stream failed', failure?.code || 'UNKNOWN')
         const text = '模型调用失败，已停止本轮后续操作。'
         onVisibleDelta?.(text)
-        return { route: effectiveRoute, text, silent: false, toolCalls: [] }
+        return { route: effectiveRoute, text, failed:true, silent: false, toolCalls: [] }
       }
       if ((chunk.type==='reasoning-delta' && typeof chunk.text==='string') ||
           (chunk.type==='block-end' && chunk.block?.type==='reasoning')) {
@@ -596,7 +596,7 @@ export function createInteractionPolicy({ listConversationProgress = () => [], t
       onActivity?.(notice)
       const suffix = (prefix ? '\n\n' : '') + notice
       onVisibleDelta?.(suffix)
-      return {route:effectiveRoute,usage,text:prefix + suffix,silent:false,toolCalls:[]}
+      return {route:effectiveRoute,usage,failed:true,text:prefix + suffix,silent:false,toolCalls:[]}
     }
 
     for (const entry of partialToolCalls.values()) {
@@ -604,6 +604,7 @@ export function createInteractionPolicy({ listConversationProgress = () => [], t
         seenToolIds.add(entry.id)
         finalizedToolCalls.push({
           id: entry.id,
+          partial:true,
           name: entry.name,
           args: safeParseJsonArgs(entry.rawArgs),
           rawArguments: entry.rawArgs || '{}',
@@ -623,7 +624,7 @@ export function createInteractionPolicy({ listConversationProgress = () => [], t
       }
       const reply='没有收到有效的任务操作，未更改任务板。'
       onVisibleDelta?.(reply)
-      return {route:effectiveRoute,usage,silent:false,text:reply,toolCalls:[]}
+      return {route:effectiveRoute,usage,failed:true,silent:false,text:reply,toolCalls:[]}
     }
     if (pseudoCall && !finalizedToolCalls.length) {
       // Never interpret generated markup as a call. Ask once for a fresh, native call
@@ -637,7 +638,7 @@ export function createInteractionPolicy({ listConversationProgress = () => [], t
       onActivity?.('AIF · 未收到有效工具调用，已停止')
       const reply = '本次没有收到有效的工具调用，未执行这一步。'
       onVisibleDelta?.(reply)
-      return {route:effectiveRoute, usage, silent:false, text:reply, toolCalls:[]}
+      return {route:effectiveRoute, usage, failed:true, silent:false, text:reply, toolCalls:[]}
     }
     return {
       route: effectiveRoute,
